@@ -10,6 +10,11 @@ settings:
     MARKETING_VERSION: "0.1"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
+  configs:
+    # Swift's runtime exclusivity checks off in Release only (Debug keeps them): about 7% of a frame of the
+    # translated game, 64 -> 60 ms in the optimized harness (js2swift workflow runs 50604305187, 50609112892)
+    Release:
+      SWIFT_ENFORCE_EXCLUSIVITY: unchecked
 targets:
   Phosphor:
     type: application
