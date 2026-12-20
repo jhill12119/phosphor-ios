@@ -142,13 +142,13 @@ if let n = parityFrames {
 }
 let seconds = Double(CommandLine.arguments.dropFirst().first ?? "15") ?? 15
 let end = Date().addingTimeInterval(seconds)
-var frames = 0, busy = 0.0, worst = 0.0
+var frames = 0, busy = 0.0, worst = 0.0, each: [Double] = []
 while Date() < end {
     RunLoop.main.run(until: Date().addingTimeInterval(1.0 / 60))
     let f0 = jsNow()
     JSHost.frame(now: f0)
     let ms = jsNow() - f0
-    busy += ms; worst = max(worst, ms); frames += 1
+    busy += ms; worst = max(worst, ms); frames += 1; each.append(ms)
     if frames == 60 { shot?("frame-60") }
     if frames % 300 == 0 { print("frames \(frames), renders \(JSHost.renders), meshes per render \(JSHost.renders > 0 ? JSHost.meshesDrawn / JSHost.renders : 0), frame \(String(format: "%.2f", busy / Double(frames))) ms avg, \(String(format: "%.1f", worst)) worst") }
 }
@@ -163,6 +163,12 @@ do {
     }
     let s = ms.sorted()
     print(String(format: "steady: %.2f ms median, %.2f ms mean, %.2f ms p90 over 120 frames", s[60], ms.reduce(0, +) / 120, s[108]))
+    // the start's loading as fixed work: frame time summed up to the last frame of the window that took more than
+    // three times the steady median (plus 5 ms); "not settled" when that is the window's last frame
+    let cut = 3 * s[60] + 5
+    if let last = each.lastIndex(where: { $0 > cut }) {
+        print(String(format: "loading: %.0f ms of frame time over %d frames%@", each[...last].reduce(0, +), last + 1, last == each.count - 1 ? " (not settled within the window)" : ""))
+    } else { print("loading: none above \(Int(cut)) ms") }
 }
 shot?("end")
 print("missing from the host (count):")
