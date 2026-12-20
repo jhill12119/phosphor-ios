@@ -51,6 +51,10 @@ final class JSNums {
     enum Kind { case f64, f32, i32, i16, u8, u16, u32 }
     var a: [Double]
     let kind: Kind
+    // A plain array the translator made for numbers that JS code then gave something else ([1, 2].push('x')): from
+    // then on its items live here, as any JS array's, and every JS-level read and write goes here (JS.norm).
+    var gen: JSArray?
+    func upgrade() -> JSArray { if let g = gen { return g }; let g = JSArray(a.map { .num($0) }); gen = g; return g }
     init(_ a: [Double] = [], kind: Kind = .f64) { self.kind = kind; self.a = kind == .f64 ? a : a.map { JSNums.store($0, kind) } }
     init(count: Int, kind: Kind) { self.kind = kind; a = [Double](repeating: 0, count: max(0, count)) }
     static func store(_ v: Double, _ k: Kind) -> Double {
@@ -64,16 +68,20 @@ final class JSNums {
         case .u8: return Double(UInt8(truncatingIfNeeded: jsToInt32(v)))
         }
     }
-    var length: Double { Double(a.count) }
+    var length: Double { gen.map { Double($0.a.count) } ?? Double(a.count) }
     subscript(_ i: Double) -> Double {
-        get { if let k = jsIndex(i), k < a.count { return a[k] }; return .nan }
+        get {
+            if let g = gen { if let k = jsIndex(i), k < g.a.count { return g.a[k].n }; return .nan }
+            if let k = jsIndex(i), k < a.count { return a[k] }; return .nan
+        }
         set {
             guard let k = jsIndex(i) else { return }
+            if let g = gen { while g.a.count <= k { g.a.append(.undefined) }; g.a[k] = .num(newValue); return }
             if k < a.count { a[k] = JSNums.store(newValue, kind) }
             else if kind == .f64 { while a.count < k { a.append(.nan) }; a.append(newValue) }   // plain arrays grow, typed ones do not
         }
     }
-    @discardableResult func push(_ v: Double...) -> Double { for x in v { a.append(JSNums.store(x, kind)) }; return length }
+    @discardableResult func push(_ v: Double...) -> Double { if let g = gen { g.a += v.map { .num($0) }; return length }; for x in v { a.append(JSNums.store(x, kind)) }; return length }
     func pop() -> Double { a.popLast() ?? .nan }
     func fill(_ v: Double) -> JSNums { for i in a.indices { a[i] = JSNums.store(v, kind) }; return self }
     func slice(_ s: Double = 0, _ e: Double? = nil) -> JSNums {
@@ -158,7 +166,7 @@ enum JS {
 
     // ToNumber
     var n: Double {
-        switch self {
+        switch norm {
         case .num(let v): return v
         case .bool(let b): return b ? 1 : 0
         case .null: return 0
@@ -178,10 +186,12 @@ enum JS {
         default: return true
         }
     }
+    // a number array that took other values is a JS array from then on (JSNums.gen)
+    @inline(__always) var norm: JS { if case .nums(let a) = self, let g = a.gen { return .arr(g) }; return self }
     var isNullish: Bool { if case .undefined = self { return true }; if case .null = self { return true }; return false }
     // ToString
     var s: String {
-        switch self {
+        switch norm {
         case .undefined: return "undefined"
         case .null: return "null"
         case .num(let v): return jsNumberToString(v)
@@ -216,7 +226,7 @@ enum JS {
     // property read: obj.k, a[i], s.length
     subscript(_ k: JS) -> JS {
         get {
-            switch self {
+            switch norm {
             case .obj(let o): return o[k.s]
             case .arr(let a):
                 if case .num(let i) = k { if let j = jsIndex(i), j < a.a.count { return a.a[j] }; return .undefined }
@@ -236,7 +246,7 @@ enum JS {
             }
         }
         nonmutating set {
-            switch self {
+            switch norm {
             case .obj(let o): o[k.s] = newValue
             case .arr(let a):
                 if case .str("length") = k { let n = jsIndex(newValue.n) ?? a.a.count; if n < a.a.count { a.a.removeLast(a.a.count - n) } else { while a.a.count < n { a.a.append(.undefined) } }; return }
@@ -244,6 +254,7 @@ enum JS {
                 while a.a.count <= i { a.a.append(.undefined) }
                 a.a[i] = newValue
             case .nums(let a):
+                if a.kind == .f64, case .num = k { if case .num = newValue {} else { JS.arr(a.upgrade())[k] = newValue; return } }
                 if case .str("length") = k { let n = jsIndex(newValue.n) ?? a.a.count; if n < a.a.count { a.a.removeLast(a.a.count - n) } else if a.kind == .f64 { while a.a.count < n { a.a.append(.nan) } }; return }
                 a[k.n] = newValue.n
             default: break
@@ -281,7 +292,14 @@ enum JS {
             if jsLenientCalls, f.asObj?.call == nil { jsHostMissingSeen["." + m + "() is " + f.typeOf + jsCallerName(), default: 0] += 1; return .undefined }
             return f.callArgs(args)
         case .arr(let a): return jsArrayMethod(a, m, args)
-        case .nums(let a): return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)
+        case .nums(let a):
+            if let g = a.gen { return jsArrayMethod(g, m, args) }
+            // a plain number array given other values (push, unshift, splice, fill) becomes a JS array
+            if a.kind == .f64 {
+                let given: ArraySlice<JS> = m == "push" || m == "unshift" ? args[...] : m == "splice" ? args.dropFirst(2) : m == "fill" ? args.prefix(1) : []
+                if given.contains(where: { if case .num = $0 { return false }; return true }) { return jsArrayMethod(a.upgrade(), m, args) }
+            }
+            return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)
         case .map(let mp):
             switch m {
             case "get": return mp.get(args.first ?? .undefined)
@@ -349,7 +367,7 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
         let lo = s < 0 ? max(0, n + s) : min(n, s), hi = e < 0 ? max(0, n + e) : min(n, e)
         if let t = typed { return .nums(JSNums(lo < hi ? Array(t.a[lo..<hi]) : [], kind: t.kind)) }
         return .array(lo < hi ? Array(a.a[lo..<hi]) : [])
-    case "concat": return .array(a.a + args.flatMap { if case .arr(let b) = $0 { return b.a }; return [$0] })
+    case "concat": return .array(a.a + args.flatMap { v -> [JS] in switch v.norm { case .arr(let b): return b.a; case .nums(let b): return b.a.map { .num($0) }; default: return [v] } })
     case "sort":
         let cmp: (JS, JS) -> Bool = f.isNullish ? { $0.s < $1.s } : { f.call($0, $1).n < 0 }
         a.a.sort(by: cmp)
@@ -360,7 +378,7 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
     case "subarray": return jsArrayMethod(a, "slice", args, typed: typed)
     case "flatMap", "flat":
         var out: [JS] = []
-        func add(_ v: JS, _ depth: Int) { if depth > 0, case .arr(let b) = v { for x in b.a { add(x, depth - 1) } } else if depth > 0, case .nums(let b) = v { out += b.a.map { .num($0) } } else { out.append(v) } }
+        func add(_ v: JS, _ depth: Int) { if depth > 0, case .arr(let b) = v.norm { for x in b.a { add(x, depth - 1) } } else if depth > 0, case .nums(let b) = v { out += b.a.map { .num($0) } } else { out.append(v) } }
         if m == "flatMap" { for (i, v) in a.a.enumerated() { add(f.call(v, .num(Double(i))), 1) } }
         else { let d = args.isEmpty ? 1 : jsInt(f.n.isInfinite ? 1000 : f.n); for v in a.a { add(v, d) } }
         return .array(out)
@@ -480,7 +498,7 @@ func jsLess(_ a: JS, _ b: JS) -> Bool { if case .str(let x) = a, case .str(let y
 @discardableResult @inline(__always) func jsPreDec(_ v: inout Double) -> Double { v -= 1; return v }
 // a JS for-of over any iterable value
 func jsIter(_ v: JS) -> [JS] {
-    switch v {
+    switch v.norm {
     case .arr(let a): return a.a
     case .nums(let a): return a.a.map { .num($0) }
     case .str(let s): return s.map { .str(String($0)) }
@@ -489,7 +507,7 @@ func jsIter(_ v: JS) -> [JS] {
     }
 }
 func jsKeys(_ v: JS) -> [String] {
-    switch v {
+    switch v.norm {
     case .obj(let o): return o.keys
     case .arr(let a): return a.a.indices.map { String($0) }
     case .nums(let a): return a.a.indices.map { String($0) }

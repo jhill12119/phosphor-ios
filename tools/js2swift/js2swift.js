@@ -84,7 +84,10 @@ class Binding {
     }
 }
 class Scope {
-    constructor(parent, fnScope, node) { this.parent = parent; this.vars = new Map(); this.fnScope = fnScope || this; this.node = node; this.all = parent ? null : []; }
+    constructor(parent, fnScope, node) {
+        this.parent = parent; this.vars = new Map(); this.fnScope = fnScope || this; this.node = node; this.all = parent ? null : [];
+        this.inLoop = !!(parent && parent.fnScope === this.fnScope && parent.inLoop);   // inside a loop of its own function
+    }
     declare(name, kind, node) {
         const target = kind === 'var' || kind === 'function' && this.fnScope === this ? this.fnScope : this;
         let b = target.vars.get(name);
@@ -170,16 +173,17 @@ function analyse(root, rootScope) {
             case 'FunctionExpression': case 'ArrowFunctionExpression': fnOf(n, scope, n.id ? n.id.name : '(anon)'); return;
             case 'BlockStatement': {
                 if (n._scope) { visitAll(n.body, n._scope); return; }
-                const s = new Scope(scope, scope.fnScope, n); n._scope = s; declareBlock(n.body, s); visitAll(n.body, s); return;
+                const s = new Scope(scope, scope.fnScope, n); n._scope = s; if (n._loopBody) s.inLoop = true; declareBlock(n.body, s); visitAll(n.body, s); return;
             }
+            case 'WhileStatement': case 'DoWhileStatement': n.body._loopBody = true; children(n).forEach(c => visit(c, scope)); return;
             case 'ForStatement': case 'ForOfStatement': case 'ForInStatement': {
-                const s = new Scope(scope, scope.fnScope, n); n._scope = s;
+                const s = new Scope(scope, scope.fnScope, n); n._scope = s; s.inLoop = true;
                 const init = n.init || n.left;
                 if (init && init.type === 'VariableDeclaration') declareBlock([init], s);
                 children(n).forEach(c => visit(c, s)); return;
             }
             case 'CatchClause': { const s = new Scope(scope, scope.fnScope, n); n._scope = s; if (n.param) for (const id of patternNames(n.param, [])) s.declare(id.name, 'let', n); visit(n.body, s); return; }
-            case 'Identifier': n._b = scope.lookup(n.name); return;
+            case 'Identifier': n._b = scope.lookup(n.name); if (n._b && n._b.scope.fnScope !== scope.fnScope) n._b.captured = true; return;
             case 'MemberExpression': visit(n.object, scope); if (n.computed) visit(n.property, scope); return;
             case 'Property': if (n.computed) visit(n.key, scope); visit(n.value, scope); return;
             case 'MethodDefinition': visit(n.value, scope); return;
@@ -535,6 +539,11 @@ function cond(n) {                          // an expression as a Swift Bool
     return c.startsWith('{') ? `(${c})` : c;            // if { ... }() { would read the closure as the if's body
 }
 
+// a let or const of a loop that a closure captures: JS makes a new one each iteration, so it is a Swift variable
+// declared where the JS one is (inside the loop) and not with the function's other variables
+function perIter(b) {
+    return !!(b && b.captured && b.scope.inLoop && (b.kind === 'let' || b.kind === 'const') && !bindingFn(b) && b.scope !== b.scope.fnScope);
+}
 function bindingName(b) {
     if (!b.swift) b.swift = swiftName(b.name);
     return b.swift;
@@ -996,7 +1005,7 @@ function body(F, ind, isUnitTop) {
     for (const b of own) {
         const Fb = bindingFn(b);
         if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; }
-        lines.push(ind + varDecl(b));
+        if (!perIter(b)) lines.push(ind + varDecl(b));
     }
     F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...paramPattern(p, `p${i}`).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
@@ -1064,7 +1073,7 @@ function closureValue(F) {                      // an anonymous function as a JS
         const d = F.node.params[i];
         if (d && d.type === 'AssignmentPattern') lines.push(`${ind}if case .undefined = ${bindingName(p)} { ${bindingName(p)} = ${conv(ex(d.right), T.js)} }`);
     });
-    for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } lines.push(ind + varDecl(b)); }
+    for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } if (!perIter(b)) lines.push(ind + varDecl(b)); }
     F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...paramPattern(p, p.type === 'RestElement' ? `JS.array(Array(jsA.dropFirst(${i})))` : `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
     lines.push(...hoistedFnInits(own, ind));
@@ -1120,6 +1129,7 @@ function stmt(s, ind, F) {
         }
         case 'VariableDeclaration': {
             const out = [];
+            for (const d of s.declarations) for (const id of patternNames(d.id, [])) if (perIter(id._b)) out.push(ind + varDecl(id._b));
             for (const d of s.declarations) {
                 if (d.id.type === 'Identifier') {
                     const b = d.id._b;
@@ -1151,6 +1161,11 @@ function stmt(s, ind, F) {
         case 'BlockStatement': return s.body.flatMap(x => stmt(x, ind, F));
         case 'ForStatement': {
             const out = [];
+            // for (let i ...) with i captured: the head works on i_loop, and each iteration's body on its own i,
+            // copied in at the top and back out when the iteration ends (defer: also on continue)
+            const heads = s.init && s.init.type === 'VariableDeclaration' ? s.init.declarations.flatMap(d => patternNames(d.id, [])).map(id => id._b).filter(perIter) : [];
+            const saved = heads.map(b => [b, bindingName(b)]);
+            for (const [b, nm] of saved) b.swift = nm.replace(/`/g, '') + '_loop';
             if (s.init) out.push(...(s.init.type === 'VariableDeclaration' ? stmt(s.init, ind, F) : stmt({ type: 'ExpressionStatement', expression: s.init }, ind, F)));
             const first = `_first${++loopN}`;
             const label = s._label ? `${s._label}: ` : '';
@@ -1158,6 +1173,7 @@ function stmt(s, ind, F) {
             if (s.update) out.push(`${ind}${IND}if !${first} {`, ...stmt({ type: 'ExpressionStatement', expression: s.update }, ind + IND + IND, F), `${ind}${IND}}`);
             out.push(`${ind}${IND}${first} = false`);
             if (s.test) out.push(`${ind}${IND}if !${paren(cond(s.test))} { break }`);
+            for (const [b, nm] of saved) { const lp = b.swift; b.swift = nm; out.push(`${ind}${IND}${varDecl(b).replace(/ = [^=]*$/, ` = ${lp}`)}`, `${ind}${IND}defer { ${lp} = ${nm} }`); b._loopName = lp; }
             out.push(...stmt(s.body, ind + IND, F), `${ind}}`);
             return out;
         }
@@ -1170,7 +1186,8 @@ function stmt(s, ind, F) {
             if (s.type === 'ForInStatement') { head = `for ${it} in jsKeys(${conv(r, T.js)})`; item = { code: `JS.str(${it})`, t: T.js }; }
             else if (rt.k === 'nums') { head = `for ${it} in ${paren(r.code)}.a`; item = { code: it, t: T.num }; }
             else { head = `for ${it} in jsIter(${conv(r, T.js)})`; item = { code: it, t: T.js }; }
-            const binds = left.type === 'Identifier' ? [`${bindingName(left._b)} = ${conv(item, fin(left._b.tv.t))}`] : bindPattern(left, item);
+            const fresh = patternNames(left, []).map(id => id._b).filter(perIter).map(varDecl);
+            const binds = [...fresh, ...(left.type === 'Identifier' ? [`${bindingName(left._b)} = ${conv(item, fin(left._b.tv.t))}`] : bindPattern(left, item))];
             return [`${ind}${label}${head} {`, ...binds.map(b => ind + IND + b), ...stmt(s.body, ind + IND, F), `${ind}}`];
         }
         case 'WhileStatement': return [`${ind}${s._label ? s._label + ': ' : ''}while ${cond(s.test)} {`, ...stmt(s.body, ind + IND, F), `${ind}}`];
@@ -1323,7 +1340,7 @@ function emitUnit(U) {
     // inner block scopes of the factory body (rare): hoisted too
     const inner = declaredBindings(F).filter(b => !own.includes(b) && !F.params.includes(b));
     nameBindings(inner, new Set(own.map(bindingName)));
-    for (const b of inner) lines.push(IND + varDecl(b));
+    for (const b of inner) if (!perIter(b)) lines.push(IND + varDecl(b));
     lines.push('');
     lines.push(`${IND}init(${ctor.join(', ')}) {`);
     F.params.forEach(b => { if (b && b.unit) lines.push(`${IND}${IND}self.${bindingName(b)} = ${bindingName(b)}`); });
@@ -1355,7 +1372,7 @@ function emitSplit(U) {
     for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) head.push(`${IND}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } head.push(IND + varDecl(b)); }
     const inner = declaredBindings(F).filter(b => !own.includes(b));
     nameBindings(inner, new Set(own.map(bindingName)));
-    for (const b of inner) head.push(IND + varDecl(b));
+    for (const b of inner) if (!perIter(b)) head.push(IND + varDecl(b));
     // the init's statements, in chunks of about the same size
     const chunks = []; let cur = hoistedFnInits([...own, ...inner], IND + IND);
     for (const s of F.node.body.body) {

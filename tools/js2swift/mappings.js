@@ -20,7 +20,7 @@ const MATH = {
     exp: ['Foundation.exp($0)'], log: ['Foundation.log($0)'], log2: ['Foundation.log2($0)'], log10: ['Foundation.log10($0)'],
     pow: ['jsPow($0, $1)'], sign: ['jsSign($0)'], imul: ['jsImul($0, $1)'], fround: ['jsFround($0)'],
     min: ['jsMin($*)', 'variadic'], max: ['jsMax($*)', 'variadic'], hypot: ['jsHypot($*)', 'variadic'],
-    random: ['Double.random(in: 0..<1)'],
+    random: ['jsRandom()'],
 };
 const MATH_CONST = { PI: 'Double.pi', E: 'M_E', LN2: 'M_LN2', LN10: 'M_LN10', SQRT2: '2.0.squareRoot()', SQRT1_2: '(0.5).squareRoot()', LOG2E: 'M_LOG2E' };
 

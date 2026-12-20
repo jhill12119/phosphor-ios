@@ -64,16 +64,22 @@ if (cmd === 'expect') {
             .filter(l => !/^case "C_/.test(l) || names.some(n => l.startsWith(`case "${n}"`)));
         fs.writeFileSync(path.join(dir, 'main.swift'), m.join('\n'));
     };
-    const runtime = ['Phosphor/JSPort/*.swift', 'Phosphor/Water.swift'];
+    // on the Mac runner the whole runtime; on Linux (a local build: SWIFTC names the compiler) the runtime without
+    // the Metal engine, kept to a few cores at low priority
+    const ROOT = path.resolve(HERE, '../../..');
+    const linux = process.platform === 'linux';
+    const runtime = linux ? ['JSRuntime', 'JSStd', 'JSPromise', 'JSRegExp', 'JSHost'].map(f => `${ROOT}/Phosphor/JSPort/${f}.swift`).concat(path.join(HERE, 'linux-stubs.swift'))
+                          : [`${ROOT}/Phosphor/JSPort/*.swift`, `${ROOT}/Phosphor/Water.swift`];
+    const swiftc = (linux ? 'nice -n 19 taskset -c 0-3 ' : '') + (process.env.SWIFTC || 'swiftc');
     for (let round = 0; round < 8; round++) {
         writeMain();
         const files = [...names.map(n => path.join(dir, n + '.swift')), path.join(dir, 'main.swift')];
-        const r = cp.spawnSync('sh', ['-c', `swiftc -Onone -j3 -o conf-bin ${runtime.join(' ')} ${files.map(f => JSON.stringify(f)).join(' ')}`], { encoding: 'utf8', maxBuffer: 1 << 28 });
+        const r = cp.spawnSync('sh', ['-c', `${swiftc} -Onone -j${linux ? 4 : 3} -o conf-bin ${runtime.join(' ')} ${files.map(f => JSON.stringify(f)).join(' ')}`], { encoding: 'utf8', maxBuffer: 1 << 28 });
         const log = (r.stdout || '') + (r.stderr || '');
         fs.appendFileSync('conf-build.txt', `---- round ${round + 1}: ${names.length} cases\n` + log);
         if (r.status === 0) break;
         const bad = new Set();
-        for (const m of log.matchAll(/conf\/(C_[A-Za-z0-9_]+)\.swift:\d+:\d+: error: (.*)/g)) { bad.add(m[1]); (dropped[m[1]] = dropped[m[1]] || []).push(m[0].replace(/^.*?conf\//, '')); }
+        for (const m of log.matchAll(/\/(C_[A-Za-z0-9_]+)\.swift:\d+:\d+: error: (.*)/g)) { bad.add(m[1]); (dropped[m[1]] = dropped[m[1]] || []).push(m[0].replace(/^.*\//, '')); }
         if (!bad.size) { console.log('the build failed outside the cases: see conf-build.txt'); break; }
         names = names.filter(n => !bad.has(n));
     }
@@ -87,10 +93,10 @@ if (cmd === 'expect') {
         if (dropped[cls(c.name)]) { lines.push(`FAIL ${c.name} (its Swift does not compile)`, ...dropped[cls(c.name)].slice(0, 4).map(e => '   ' + e)); continue; }
         const want = fs.readFileSync(path.join(EXP, c.name + '.txt'), 'utf8');
         let got, why = '';
-        const r = cp.spawnSync(bin, [cls(c.name)], { encoding: 'utf8', timeout: 20000 });
+        const r = cp.spawnSync(bin, [cls(c.name)], { encoding: 'utf8', timeout: 20000, env: { ...process.env, SWIFT_BACKTRACE: 'enable=no' } });
         got = (r.stdout || '');
         if (r.error) why = 'did not finish: ' + r.error.code;
-        else if (r.status !== 0) why = `exit ${r.status}${r.signal ? ' ' + r.signal : ''}: ` + (r.stderr || '').split('\n').filter(Boolean).slice(-3).join(' | ');
+        else if (r.status !== 0) why = `exit ${r.status}${r.signal ? ' ' + r.signal : ''}: ` + ((r.stderr || '').split('\n').find(l => /Fatal error|error:/.test(l)) || (r.stderr || '').split('\n').filter(Boolean).slice(-1)[0] || '').replace(/^.*?Fatal error: /, '');
         if (!why && got === want) { pass++; lines.push(`PASS ${c.name}`); continue; }
         lines.push(`FAIL ${c.name}${why ? ' (' + why + ')' : ''}`);
         const w = want.split('\n'), g = got.split('\n');

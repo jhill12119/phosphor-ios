@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // The browser the translated game runs in: window (jsGlobal), document and its elements, the 2D canvas context,
 // timers and animation frames, localStorage, fetch, Image and the other constructors the game uses, and PH_Engine,

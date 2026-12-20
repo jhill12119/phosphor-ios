@@ -4,8 +4,22 @@ import Foundation
 // translator's mapping tables do not write directly: o.method("assign", ...) on these reaches the functions here.
 
 private let jsStart = ProcessInfo.processInfo.systemUptime
-func jsNow() -> Double { (ProcessInfo.processInfo.systemUptime - jsStart) * 1000 }
-func jsDateNow() -> Double { (Date().timeIntervalSince1970 * 1000).rounded(.down) }
+func jsNow() -> Double { jsClock ?? (ProcessInfo.processInfo.systemUptime - jsStart) * 1000 }
+func jsDateNow() -> Double { jsClock.map { (jsClockEpoch + $0).rounded(.down) } ?? (Date().timeIntervalSince1970 * 1000).rounded(.down) }
+// Reproducible runs (parity with the web game): a clock set by the runner instead of the real one (performance.now
+// in ms; Date.now is jsClockEpoch + it), and Math.random from a seed. The web side (tools/parity/web) uses the
+// same generator (mulberry32) and the same clock, so the same seed gives the same game.
+var jsClock: Double? = nil
+var jsClockEpoch: Double = 1_800_000_000_000
+private var jsRandomState: UInt32? = nil
+func jsSeedRandom(_ seed: UInt32) { jsRandomState = seed }
+func jsRandom() -> Double {
+    guard var a = jsRandomState else { return Double.random(in: 0..<1) }
+    a = a &+ 0x6D2B79F5; jsRandomState = a
+    var t = (a ^ (a >> 15)) &* (1 | a)
+    t = (t &+ ((t ^ (t >> 7)) &* (61 | t))) ^ t
+    return Double(t ^ (t >> 14)) / 4294967296
+}
 
 private func arg(_ a: [JS], _ i: Int) -> JS { i < a.count ? a[i] : .undefined }
 private func ns(_ fns: [(String, ([JS]) -> JS)]) -> JS { let o = JSObject(); for (k, f) in fns { o[k] = JS.fn(f) }; return .obj(o) }
@@ -48,7 +62,7 @@ let jsNS_Number: JS = ns([
     ("parseFloat", { a in .num(jsParseNumber(arg(a, 0).s)) }),
 ])
 let jsNS_String: JS = ns([("fromCharCode", { a in .str(String(utf16CodeUnits: a.map { UInt16(truncatingIfNeeded: jsToInt32($0.n)) }, count: a.count)) })])
-let jsNS_Math: JS = ns([("random", { _ in .num(Double.random(in: 0..<1)) })])
+let jsNS_Math: JS = ns([("random", { _ in .num(jsRandom()) })])
 let jsNS_JSON: JS = ns([
     ("stringify", { a in
         let ind = arg(a, 2), gap = { () -> String in if case .num(let n) = ind { return String(repeating: " ", count: max(0, min(10, Int(n)))) }; if case .str(let s) = ind { return s }; return "" }()
@@ -56,11 +70,33 @@ let jsNS_JSON: JS = ns([
     ("parse", { a in var p = JSONReader(arg(a, 0).s); return p.value() }),
 ])
 
-func jsDescribe(_ v: JS) -> String {
-    switch v {
-    case .str(let s): return s
-    case .obj(let o) where o.call == nil && o.re == nil && o.promise == nil: return jsJSONString(v, gap: "", at: "") ?? "[object]"
-    case .arr: return jsJSONString(v, gap: "", at: "") ?? v.s
+// console.log's formatting (node's util.inspect, on one line): strings bare at the top and quoted inside,
+// [ 1, 'a' ], { a: 1, 'b-c': 2 }, -0, [Function: name], nesting past depth 2 as [Array] / [Object]
+func jsDescribe(_ v: JS) -> String { if case .str(let s) = v { return s }; return jsInspect(v, depth: 0) }
+func jsInspect(_ v: JS, depth: Int) -> String {
+    switch v.norm {
+    case .str(let s): return "'" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'").replacingOccurrences(of: "\n", with: "\\n") + "'"
+    case .num(let n): return n == 0 && n.sign == .minus ? "-0" : jsNumberToString(n)
+    case .arr, .nums:
+        let items = jsIter(v)
+        if items.isEmpty { return "[]" }
+        if depth > 2 { return "[Array]" }
+        return "[ " + items.map { jsInspect($0, depth: depth + 1) }.joined(separator: ", ") + " ]"
+    case .map(let m):
+        let kind = m.isSet ? "Set" : "Map"
+        if m.order.isEmpty { return "\(kind)(0) {}" }
+        let items = m.isSet ? m.order.map { jsInspect($0.v, depth: depth + 1) } : m.order.map { jsInspect($0.v, depth: depth + 1) + " => " + jsInspect(m.d[$0] ?? .undefined, depth: depth + 1) }
+        return "\(kind)(\(m.order.count)) { " + items.joined(separator: ", ") + " }"
+    case .obj(let o):
+        if o.call != nil { let nm = o["name"].s; return nm.isEmpty || o["name"].isNullish ? "[Function (anonymous)]" : "[Function: \(nm)]" }
+        if o.re != nil || o.promise != nil { return v.s }
+        if o.keys.isEmpty { return "{}" }
+        if depth > 2 { return "[Object]" }
+        let ident = try! NSRegularExpression(pattern: "^[A-Za-z_$][A-Za-z0-9_$]*$")
+        return "{ " + o.keys.map { k in
+            let key = ident.firstMatch(in: k, range: NSRange(k.startIndex..., in: k)) != nil ? k : "'" + k + "'"
+            return key + ": " + jsInspect(o[k], depth: depth + 1)
+        }.joined(separator: ", ") + " }"
     default: return v.s
     }
 }
