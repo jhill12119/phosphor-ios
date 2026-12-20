@@ -782,7 +782,7 @@ function assignment(n) {
     const op = n.operator;
     if (n.left.type === 'ArrayPattern' || n.left.type === 'ObjectPattern') {
         const t = tmp(), r = ex(n.right);
-        return { stmt: [`let ${t} = ${conv(r, fin(r.t))}`].concat(destructure(n.left, { code: t, t: fin(r.t) })).join('; '), value: t, t: fin(r.t) };
+        return { stmt: [`let ${t}: ${swiftType(fin(r.t))} = ${conv(r, fin(r.t))}`].concat(destructure(n.left, { code: t, t: fin(r.t) })).join('; '), value: t, t: fin(r.t) };
     }
     const lv = lvalue(n.left);
     if (!lv) { const u = unsupported(n, 'assignment target'); return { stmt: `_ = ${u.code}`, value: 'JS.undefined', t: T.js }; }
@@ -927,7 +927,7 @@ function indexScopes(n, parentScope) {
 function nameBindings(list, taken) {
     for (const b of list) {
         let nm = swiftName(b.name), k = 2;
-        while (taken.has(nm)) nm = swiftName(b.name) + '_' + k++;
+        while (taken.has(nm)) nm = swiftName(b.name).replace(/`/g, '') + '_' + k++;
         taken.add(nm); b.swift = nm;
     }
 }
@@ -981,7 +981,12 @@ function funcDecl(F, name, ind) {
         // the body runs as a task on the main actor; the caller gets its promise at once
         const b = body(F, ind + IND + IND);
         out.push(`${ind}${IND}return jsAsync { [self] () async -> JS in`, ...asyncIifes(b.join('\n')).split('\n'), `${ind}${IND}${IND}return JS.undefined`, `${ind}${IND}}`);
-    } else out.push(...body(F, ind + IND));
+    } else {
+        out.push(...body(F, ind + IND));
+        const rt = F.hasReturnValue ? fin(F.ret.t) : T.void, last = !F.isArrowExpr && F.node.body.body[F.node.body.body.length - 1];
+        if (rt.k !== 'void' && !F.isArrowExpr && !(last && /ReturnStatement|ThrowStatement/.test(last.type)))
+            out.push(`${ind}${IND}return ${conv({ code: 'JS.undefined', t: T.js }, rt)}`);
+    }
     out.push(`${ind}}`);
     return out;
 }
@@ -1018,7 +1023,7 @@ function closureValue(F) {                      // an anonymous function as a JS
     const lines = [];
     const own = declaredBindings(F).filter(b => !F.params.includes(b));
     const taken = new Set();
-    F.params.forEach((p, i) => { if (p) { let nm = swiftName(p.name); let k = 2; while (taken.has(nm)) nm = swiftName(p.name) + '_' + k++; taken.add(nm); p.swift = nm; } });
+    F.params.forEach((p, i) => { if (p) { let nm = swiftName(p.name); let k = 2; while (taken.has(nm)) nm = swiftName(p.name).replace(/`/g, '') + '_' + k++; taken.add(nm); p.swift = nm; } });
     nameBindings(own, taken);
     const ind = IND;
     F.params.forEach((p, i) => { if (p) lines.push(`${ind}var ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`); });
@@ -1078,7 +1083,7 @@ function stmt(s, ind, F) {
                     else if (s.kind !== 'var') out.push(`${ind}${bindingName(b)} = ${defaultFor(b.tv.t) === null ? 'nil' : (fin(b.tv.t).k === 'num' ? 'Double.nan' : defaultFor(b.tv.t))}`);
                 } else if (d.init) {
                     const t = tmp(), r = ex(d.init);
-                    out.push(`${ind}let ${t} = ${r.code}`, ...destructure(d.id, { code: t, t: fin(r.t) }).map(x => ind + x));
+                    out.push(`${ind}let ${t}: ${swiftType(fin(r.t))} = ${r.code}`, ...destructure(d.id, { code: t, t: fin(r.t) }).map(x => ind + x));
                 }
             }
             return out;
