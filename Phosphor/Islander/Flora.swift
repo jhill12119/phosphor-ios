@@ -145,7 +145,7 @@ final class LowPoly {
     }
 
     func diamond(_ c: V, _ rx: Double, _ ry: Double, _ rz: Double, _ k: V) {
-        let P: [V] = [[rx, 0, 0], [0, 0, rz], [-rx, 0, 0], [0, 0, -rz]].map { V(c.x + $0.x, c.y, c.z + $0.z) }
+        let P: [V] = ([[rx, 0, 0], [0, 0, rz], [-rx, 0, 0], [0, 0, -rz]] as [V]).map { V(c.x + $0.x, c.y, c.z + $0.z) }
         let T = V(c.x, c.y + ry, c.z), B = V(c.x, c.y - ry * 0.7, c.z)
         for i in 0..<4 { tri(P[i], P[(i + 1) % 4], T, k, c); tri(P[i], P[(i + 1) % 4], B, k, c) }
     }
