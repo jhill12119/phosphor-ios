@@ -52,10 +52,23 @@ struct ProjectsView: View {
     @State private var problem: String?
     @State private var playing: Playing?
     @State private var opening: String?
+    @State private var islander = false
 
     var body: some View {
         NavigationStack {
             List {
+                Section("Games") {
+                    Button { islander = true } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Islander").font(.headline)
+                                Text("The open world: islands, forests and lakes").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "play.fill").foregroundStyle(.tint)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
                 if let p = problem { Text(p).foregroundStyle(.red) }
                 if !loading && items.isEmpty && problem == nil {
                     Text("No projects yet. Make one in the Phosphor editor on the web, and it shows up here.").foregroundStyle(.secondary)
@@ -86,6 +99,7 @@ struct ProjectsView: View {
             .refreshable { await load() }
             .task { await account.loadMe(); await load() }
         }
+        .fullScreenCover(isPresented: $islander) { IslanderScreen { islander = false } }
         .fullScreenCover(item: $playing) { p in
             PlayerScreen(project: p.project) { playing = nil }
         }
@@ -251,8 +265,15 @@ struct MetalView: UIViewRepresentable {
 }
 
 // Left half: a move stick where you put your thumb. Right half: drag to look. A jump button bottom right.
-struct TouchControls: View {
-    @ObservedObject var host: GameHost
+protocol PlayInput: ObservableObject {
+    var stick: SIMD2<Float> { get set }
+    var touchJump: Bool { get set }
+    func drag(_ d: CGSize)
+}
+extension GameHost: PlayInput {}
+
+struct TouchControls<H: PlayInput>: View {
+    @ObservedObject var host: H
     @State private var origin: CGPoint?
     @State private var knob: CGPoint = .zero
     @State private var lastLook: CGSize = .zero

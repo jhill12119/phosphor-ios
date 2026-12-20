@@ -65,6 +65,15 @@ final class IslanderWorld {
     var target: SIMD3<Double> = [-3700, 95, 2500]
     let water = 0.0, snow = 760.0, treeline = 560.0
     private(set) var drawNodes: [TerrainManager.Node] = []
+    lazy var player = IslanderPlayer(pos: IslanderWorld.SPAWN, yaw: IslanderWorld.SPAWN_YAW)
+
+    // play: the player moves, the camera is their eyes
+    func play(_ dt: Double) {
+        if player.pos == IslanderWorld.SPAWN { player.pos.y = terrain.surfaceAt(player.pos.x, player.pos.z) }
+        player.tick(dt, self)
+        eye = player.eyePos; target = player.lookTarget
+        update(Float(dt))
+    }
 
     init() {
         world = TerrainWorld(seed: IslanderWorld.SEED, islands: (x: -3700, z: 2500))

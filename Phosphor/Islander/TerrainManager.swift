@@ -113,3 +113,59 @@ final class TerrainManager {
         for n in old.prefix(nodes.count - CACHE) { onDrop?(n); nodes[n.key] = nil }
     }
 }
+
+// Walking the island: the web player's numbers (creator.html mainTick, as Game.swift has them), standing on the
+// drawn terrain (terrPlayer: surfaceAt), pushed out of tree trunks (flora.collide). Fly mode moves freely.
+final class IslanderPlayer {
+    var pos: SIMD3<Double>                   // world meters, the feet
+    var vel: SIMD3<Double> = .zero
+    var yaw: Double, pitch: Double = -0.05
+    var onGround = false, flying = false
+    let half = 0.32, eye = 1.55
+    var move: SIMD2<Float> = .zero, lookRate: SIMD2<Float> = .zero, lookDrag: SIMD2<Float> = .zero, jump = false, down = false
+
+    init(pos: SIMD3<Double>, yaw: Double) { self.pos = pos; self.yaw = yaw }
+
+    var eyePos: SIMD3<Double> { [pos.x, pos.y + eye, pos.z] }
+    var lookTarget: SIMD3<Double> { let e = eyePos; return [e.x - sin(yaw) * cos(pitch), e.y + sin(pitch), e.z - cos(yaw) * cos(pitch)] }
+
+    func tick(_ dtIn: Double, _ W: IslanderWorld) {
+        let dt = min(dtIn, 0.1)
+        yaw -= Double(lookDrag.x) * 0.006 + Double(lookRate.x) * 2.8 * dt
+        pitch = min(1.5, max(-1.5, pitch - Double(lookDrag.y) * 0.006 - Double(lookRate.y) * 1.9 * dt))
+        lookDrag = .zero
+        let f = Double(move.y), s = Double(move.x)
+        let sy = sin(yaw), cy = cos(yaw)
+        if flying {
+            // free flight: forward follows the view, up and down on jump and crouch, fast over the island
+            let fwd = SIMD3(-sy * cos(pitch), sin(pitch), -cy * cos(pitch)), right = SIMD3(cy, 0, -sy)
+            var v = fwd * f + right * s
+            v.y += (jump ? 1 : 0) - (down ? 1 : 0)
+            let sp = 60.0
+            vel += (v * sp - vel) * min(1, 6 * dt)
+            pos += vel * dt
+            let g = W.terrain.surfaceAt(pos.x, pos.z)
+            if pos.y < g { pos.y = g }
+            onGround = false
+            return
+        }
+        let wx = f * -sy + s * cy, wz = f * -cy + s * -sy
+        let len = hypot(wx, wz)
+        if len > 0.001 {
+            let k = min(1, (onGround ? 40 : 14) * dt), sp = 6.2 * min(1, len)
+            vel.x += ((wx / len) * sp - vel.x) * k
+            vel.z += ((wz / len) * sp - vel.z) * k
+        } else if onGround {
+            let spd = hypot(vel.x, vel.z)
+            if spd > 0.01 { let ns = max(0, spd - 26 * dt); vel.x *= ns / spd; vel.z *= ns / spd } else { vel.x = 0; vel.z = 0 }
+        }
+        if jump && onGround { vel.y = 8.6; onGround = false }
+        vel.y -= 22 * dt
+        onGround = false
+        pos += vel * dt
+        let g = W.terrain.surfaceAt(pos.x, pos.z)
+        if pos.y <= g { pos.y = g; if vel.y < 0 { vel.y = 0 }; onGround = true }
+        let p = W.flora.collide(pos.x, pos.z, half + 0.08)
+        pos.x = p.0; pos.z = p.1
+    }
+}
