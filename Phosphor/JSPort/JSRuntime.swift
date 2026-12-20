@@ -294,6 +294,7 @@ enum JS {
             if m == "toString" { let r = Int(args.first.map { $0.isNullish ? 10 : $0.n } ?? 10); return .str(r == 10 || v != v.rounded() ? jsNumberToString(v) : String(Int64(v), radix: r)) }
             if m == "toPrecision" { return .str(String(format: "%.\(Int(args.first?.n ?? 6))g", v)) }
             if m == "valueOf" { return self }
+            if m == "toLocaleString" { let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 3; return .str(f.string(from: NSNumber(value: v)) ?? jsNumberToString(v)) }
         case .bool(let b):
             if m == "toString" { return .str(b ? "true" : "false") }
         default: break
@@ -346,7 +347,36 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
     case "reverse": a.a.reverse(); return .arr(a)
     case "fill": if let t = typed { return .nums(t.fill(f.n)) }; for i in a.a.indices { a.a[i] = f }; return .arr(a)
     case "subarray": return jsArrayMethod(a, "slice", args, typed: typed)
-    default: fatalError("js2swift: no array method \(m)")
+    case "flatMap", "flat":
+        var out: [JS] = []
+        func add(_ v: JS, _ depth: Int) { if depth > 0, case .arr(let b) = v { for x in b.a { add(x, depth - 1) } } else if depth > 0, case .nums(let b) = v { out += b.a.map { .num($0) } } else { out.append(v) } }
+        if m == "flatMap" { for (i, v) in a.a.enumerated() { add(f.call(v, .num(Double(i))), 1) } }
+        else { let d = args.isEmpty ? 1 : Int(f.n.isInfinite ? 1000 : f.n); for v in a.a { add(v, d) } }
+        return .array(out)
+    case "at": let n = a.a.count, i0 = Int(f.n.isNaN ? 0 : f.n), i = i0 < 0 ? n + i0 : i0; return i >= 0 && i < n ? a.a[i] : .undefined
+    case "lastIndexOf": return .num(Double(a.a.lastIndex { jsStrictEq($0, f) } ?? -1))
+    case "findLast": return a.a.enumerated().reversed().first { f.call($1, .num(Double($0))).truthy }?.element ?? .undefined
+    case "findLastIndex": return .num(Double(a.a.enumerated().reversed().first { f.call($1, .num(Double($0))).truthy }?.offset ?? -1))
+    case "shift": if let t = typed { return t.a.isEmpty ? .undefined : .num(t.a.removeFirst()) }; return a.a.isEmpty ? .undefined : a.a.removeFirst()
+    case "unshift": if let t = typed { t.a.insert(contentsOf: args.map { $0.n }, at: 0); return .num(t.length) }; a.a.insert(contentsOf: args, at: 0); return .num(Double(a.a.count))
+    case "splice":
+        let n = a.a.count, s0 = args.isEmpty ? 0 : Int(f.n.isNaN ? 0 : f.n), st = s0 < 0 ? max(0, n + s0) : min(n, s0)
+        let dc = args.count < 2 ? n - st : max(0, min(n - st, Int(args[1].n.isNaN ? 0 : args[1].n)))
+        let removed = Array(a.a[st..<st + dc])
+        a.a.replaceSubrange(st..<st + dc, with: args.dropFirst(2))
+        if let t = typed { t.a = a.a.map { $0.n } }
+        return .array(removed)
+    case "keys": return .array(a.a.indices.map { .num(Double($0)) })
+    case "values": return .array(a.a)
+    case "entries": return .array(a.a.enumerated().map { .array([.num(Double($0)), $1]) })
+    case "toString": return .str(JS.arr(a).s)
+    case "toSorted", "toReversed": let c = JSArray(a.a); return jsArrayMethod(c, m == "toSorted" ? "sort" : "reverse", args)
+    case "copyWithin", "set":
+        if let t = typed, m == "set" { t.set(f.asNums, args.count > 1 ? args[1].n : 0); return .undefined }
+        return .arr(a)
+    default:
+        if jsLenientCalls { jsHostMissingSeen["array." + m, default: 0] += 1; return .undefined }
+        fatalError("js2swift: no array method \(m)")
     }
 }
 func jsStringMethod(_ s: String, _ m: String, _ args: [JS]) -> JS {
@@ -360,7 +390,13 @@ func jsStringMethod(_ s: String, _ m: String, _ args: [JS]) -> JS {
     case "toUpperCase": return .str(s.uppercased())
     case "toLowerCase": return .str(s.lowercased())
     case "trim": return .str(s.trimmingCharacters(in: .whitespacesAndNewlines))
-    case "split": return .array(s.components(separatedBy: args.first?.s ?? "").map { .str($0) })
+    case "split":
+        if let a0 = args.first, a0.asObj?.re != nil { return jsStringRegexMethod(s, m, args)! }
+        if args.first?.isNullish ?? true { return .array([.str(s)]) }
+        let sep = args.first!.s
+        var parts: [JS] = sep.isEmpty ? u.map { .str(String(utf16CodeUnits: [$0], count: 1)) } : s.components(separatedBy: sep).map { .str($0) }
+        if args.count > 1, !args[1].isNullish { parts = Array(parts.prefix(max(0, Int(args[1].n)))) }
+        return .array(parts)
     case "slice", "substring":
         let n = u.count, a0 = Int(args.first?.n ?? 0), b0 = args.count > 1 ? Int(args[1].n) : n
         let lo = a0 < 0 ? max(0, n + a0) : min(n, a0), hi = b0 < 0 ? max(0, n + b0) : min(n, b0)
@@ -369,8 +405,26 @@ func jsStringMethod(_ s: String, _ m: String, _ args: [JS]) -> JS {
         let w = Int(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
         var out = s; while out.utf16.count < w { out = p + out }; return .str(String(out.suffix(max(w, s.count))))
     case "repeat": return .str(String(repeating: s, count: max(0, Int(args.first?.n ?? 0))))
+    case "at": let i0 = Int(args.first?.n ?? 0), i = i0 < 0 ? u.count + i0 : i0; return i >= 0 && i < u.count ? .str(String(utf16CodeUnits: [u[i]], count: 1)) : .undefined
+    case "charAt": let i = Int(args.first?.n.isNaN == false ? args.first!.n : 0); return .str(i >= 0 && i < u.count ? String(utf16CodeUnits: [u[i]], count: 1) : "")
+    case "codePointAt": let i = Int(args.first?.n ?? 0); return i >= 0 && i < u.count ? .num(Double(u[i])) : .undefined
+    case "lastIndexOf": return .num(Double(s.range(of: args.first?.s ?? "", options: .backwards).map { s.utf16.distance(from: s.startIndex, to: $0.lowerBound) } ?? -1))
+    case "trimStart": return .str(String(s.drop { $0.isWhitespace }))
+    case "trimEnd": return .str(String(s.reversed().drop { $0.isWhitespace }.reversed()))
+    case "padEnd":
+        let w = Int(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
+        var out = s; while out.utf16.count < w, !p.isEmpty { out += p }; return .str(String(out.prefix(max(w, s.count))))
+    case "localeCompare": let o = args.first?.s ?? ""; return .num(s < o ? -1 : s > o ? 1 : 0)
+    case "normalize": return .str(s.precomposedStringWithCanonicalMapping)
+    case "concat": return .str(s + args.map { $0.s }.joined())
+    case "substr":
+        let n = u.count, a0 = Int(args.first?.n ?? 0), st = a0 < 0 ? max(0, n + a0) : min(n, a0), ln = args.count > 1 ? max(0, Int(args[1].n)) : n - st
+        let hi = min(n, st + ln); return .str(st < hi ? String(utf16CodeUnits: Array(u[st..<hi]), count: hi - st) : "")
+    case "toString", "valueOf": return .str(s)
+    case "toLocaleString", "toLocaleUpperCase", "toLocaleLowerCase": return .str(m == "toLocaleUpperCase" ? s.uppercased() : m == "toLocaleLowerCase" ? s.lowercased() : s)
     default:
         if let r = jsStringRegexMethod(s, m, args) { return r }
+        if jsLenientCalls { jsHostMissingSeen["string." + m, default: 0] += 1; return .undefined }
         fatalError("js2swift: no string method \(m)")
     }
 }

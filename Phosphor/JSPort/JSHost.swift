@@ -54,6 +54,12 @@ enum JSHost {
 
     // ------------------------------------------------------------------ elements
     private static var byId: [String: JS] = [:]
+    // the page's elements that have an id: tag and attributes (tools/js2swift/fetch.js writes creator-dom.json)
+    static var staticDom: [String: (tag: String, attrs: [String: String])] = [:]
+    static func loadDom(_ data: Data) {
+        guard let d = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else { return }
+        for (id, e) in d { staticDom[id] = ((e["tag"] as? String) ?? "div", (e["attrs"] as? [String: String]) ?? [:]) }
+    }
     static func element(_ tag: String, id: String = "") -> JS {
         let o = obj("Element", [("tagName", .str(tag.uppercased())), ("nodeName", .str(tag.uppercased())), ("id", .str(id)),
                                 ("className", ""), ("textContent", ""), ("innerHTML", ""), ("innerText", ""), ("value", ""),
@@ -139,10 +145,28 @@ enum JSHost {
     }
     static func byIdOrNew(_ id: String) -> JS {
         if let e = byId[id] { return e }
-        let e = element(id.lowercased().contains("canvas") || id == "c" ? "canvas" : "div", id: id)
+        let e: JS
+        if let st = staticDom[id] {
+            e = element(st.tag, id: id)
+            for (k, v) in st.attrs {
+                switch k {
+                case "class": e["className"] = .str(v); for c in v.split(separator: " ") { e["classList"].method("add", .str(String(c))) }
+                case "checked", "disabled", "hidden", "multiple", "selected": e[k] = true
+                case "style": for part in v.split(separator: ";") { let kv = part.split(separator: ":", maxSplits: 1); if kv.count == 2 { e["style"][kv[0].trimmingCharacters(in: .whitespaces)] = .str(kv[1].trimmingCharacters(in: .whitespaces)) } }
+                case "id": break
+                default:
+                    if k.hasPrefix("data-") { e["dataset"][jsCamel(String(k.dropFirst(5)))] = .str(v) } else { e[k] = .str(v) }
+                    e.method("setAttribute", .str(k), .str(v))
+                }
+            }
+        } else {
+            e = element("div", id: id)        // made by the page's script later (innerHTML is not parsed yet)
+            jsHostMissingSeen["element #" + id, default: 0] += 1
+        }
         byId[id] = e
         return e
     }
+    static func jsCamel(_ s: String) -> String { let p = s.split(separator: "-"); return p.enumerated().map { $0 == 0 ? String($1) : $1.prefix(1).uppercased() + $1.dropFirst() }.joined() }
 
     // the 2D context: it keeps its state; drawing is not done yet (a CoreGraphics one replaces this)
     static func context2D(_ canvas: JS) -> JS {

@@ -6,6 +6,7 @@ import Foundation
 setvbuf(stdout, nil, _IOLBF, 0)
 jsLenientCalls = true
 JSHost.install()
+if let d = FileManager.default.contents(atPath: "tools/js2swift/src/creator-dom.json") { JSHost.loadDom(d) } else { print("no creator-dom.json") }
 let t0 = jsNow()
 let game = IslanderJS()
 print("loaded: \(Int(jsNow() - t0)) ms")
