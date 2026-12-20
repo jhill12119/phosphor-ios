@@ -8,7 +8,7 @@ jobs:
       - name: Swift samples
         run: swiftc -O -o par tools/parity/main.swift Phosphor/Islander/TerrainCore.swift && ./par > swift.txt
       - name: Web samples
-        run: curl -sf -o terrain.js https://dev.aqua-studios.com/editor/3-world/terrain.js && node tools/parity/terrain.js ./terrain.js > web.txt
+        run: node tools/parity/terrain.js ./tools/parity/terrain.web.js > web.txt
       - name: Compare
         run: |
           python3 - <<'PY'
