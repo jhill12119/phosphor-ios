@@ -179,6 +179,10 @@ function shim(seed) {
     console.log('page:', JSON.stringify(facts));
     // the water meshes' materials (run/main.swift prints the same)
     console.log(await page.evaluate(() => { try { return `scene: reflections=${scene.reflections} sky=${scene.sky && scene.sky.mode} envMap=${scene.envMap ? 'set' : 'none'} fog=${scene.fog.on},${scene.fog.density}`; } catch (e) { return 'scene: ' + e.message; } }));
+    console.log(await page.evaluate(() => { try {
+        const L = 'lights: ambient=[' + scene.ambient + '] ' + scene.lights.map(l => `${l.type} color=[${l.color}] dir=[${l.dir}] intensity=${l.intensity}`).join('; ');
+        const W = scene.meshes.filter(m => m.material && m.material.refract2 > 0).map(m => `water mesh: matrix=[${Array.from(m.matrix)}] nor0=[${m.geo.nor[0]},${m.geo.nor[1]},${m.geo.nor[2]}] tiling=${m.tiling}`);
+        return [L, ...W].join('\n'); } catch (e) { return 'lights: ' + e.message; } }));
     const waters = await page.evaluate(() => {
         try {
             return scene.meshes.filter(m => m.material && m.material.waveAmp > 0).map(m => {
