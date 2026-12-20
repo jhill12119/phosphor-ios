@@ -387,6 +387,9 @@ enum JSHost {
     static func install() {
         let g = jsGlobal
         g["window"] = g; g["self"] = g; g["globalThis"] = g
+        // the standard namespaces, for code that reaches them through the global object (global.performance.now())
+        for (k, v) in [("performance", jsNS_performance), ("console", jsNS_console), ("JSON", jsNS_JSON), ("Math", jsNS_Math),
+                       ("Object", jsNS_Object), ("Date", jsNS_Date), ("Array", jsNS_Array), ("String", jsNS_String)] where g[k].isNullish { g[k] = v }
         g["innerWidth"] = .num(viewport.w); g["innerHeight"] = .num(viewport.h); g["devicePixelRatio"] = .num(viewport.scale)
         let orient = obj("ScreenOrientation", [("type", "landscape-primary"), ("angle", 90)]); addEvents(orient)
         orient["lock"] = fn { _ in resolved(.undefined) }
