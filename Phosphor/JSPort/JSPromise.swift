@@ -1,0 +1,101 @@
+import Foundation
+
+// JavaScript promises and async functions. A promise is a JSObject with `promise` set. Everything runs on the main
+// actor, so translated code stays single-threaded, as JS is. Reactions run on a later turn of the main queue, which
+// stands in for JS's microtask queue. An async function's body is a Task on the main actor (jsAsync); `await e` is
+// `await jsAwait(e)`. A rejection nobody handles is printed; an await on a rejected promise gives undefined (the
+// translator does not raise JS exceptions).
+
+final class JSPromiseState {
+    var settled = false, rejected = false, handled = false
+    var value: JS = .undefined
+    var reactions: [(JS, Bool) -> Void] = []
+    func settle(_ v: JS, rejected r: Bool) {
+        if settled { return }
+        settled = true; rejected = r; value = v
+        let rs = reactions; reactions = []
+        DispatchQueue.main.async { for f in rs { f(v, r) } }
+        if r { DispatchQueue.main.async { [self] in if !handled { print("js2swift: unhandled rejection: \(v.s)") } } }
+    }
+    // resolve(v): a promise passed to resolve is followed
+    func resolve(_ v: JS) {
+        if case .obj(let o) = v, let p = o.promise, p !== self { p.handled = true; p.whenSettled { self.settle($0, rejected: $1) }; return }
+        settle(v, rejected: false)
+    }
+    func whenSettled(_ f: @escaping (JS, Bool) -> Void) {
+        if settled { let v = value, r = rejected; DispatchQueue.main.async { f(v, r) } } else { reactions.append(f) }
+    }
+}
+func jsNewPromise() -> (JS, JSPromiseState) {
+    let st = JSPromiseState(), o = JSObject()
+    o.promise = st
+    return (.obj(o), st)
+}
+func jsResolved(_ v: JS) -> JS { if case .obj(let o) = v, o.promise != nil { return v }; let (p, st) = jsNewPromise(); st.resolve(v); return p }
+
+func jsAsync(_ body: @escaping @MainActor () async -> JS) -> JS {
+    let (p, st) = jsNewPromise()
+    Task { @MainActor in st.resolve(await body()) }
+    return p
+}
+@MainActor func jsAwait(_ v: JS) async -> JS {
+    guard case .obj(let o) = v, let st = o.promise else { return v }
+    st.handled = true
+    let (val, rej): (JS, Bool) = await withCheckedContinuation { c in st.whenSettled { c.resume(returning: ($0, $1)) } }
+    if rej { print("js2swift: awaited a rejected promise: \(val.s)"); return .undefined }
+    return val
+}
+
+// p.then(f, g), p.catch(g), p.finally(f)
+func jsPromiseMethod(_ o: JSObject, _ m: String, _ args: [JS]) -> JS? {
+    guard let st = o.promise, m == "then" || m == "catch" || m == "finally" else { return nil }
+    st.handled = true
+    let onOk: JS = m == "then" ? (args.first ?? .undefined) : .undefined
+    let onErr: JS = m == "then" ? (args.count > 1 ? args[1] : .undefined) : m == "catch" ? (args.first ?? .undefined) : .undefined
+    let fin: JS = m == "finally" ? (args.first ?? .undefined) : .undefined
+    let (p, next) = jsNewPromise()
+    st.whenSettled { v, rej in
+        if fin.asObj?.call != nil { _ = fin.call(); next.settle(v, rejected: rej); return }
+        let h = rej ? onErr : onOk
+        if h.asObj?.call != nil { next.resolve(h.call(v)) } else { next.settle(v, rejected: rej) }
+    }
+    return p
+}
+
+// the Promise constructor and its statics, on jsGlobal
+func jsPromiseConstructor() -> JS {
+    let ctor = JS.fn { a in
+        let (p, st) = jsNewPromise()
+        let res = JS.fn { st.resolve($0.first ?? .undefined); return .undefined }
+        let rej = JS.fn { st.settle($0.first ?? .undefined, rejected: true); return .undefined }
+        (a.first ?? .undefined).call(res, rej)
+        return p
+    }
+    ctor["resolve"] = JS.fn { jsResolved($0.first ?? .undefined) }
+    ctor["reject"] = JS.fn { let (p, st) = jsNewPromise(); st.settle($0.first ?? .undefined, rejected: true); return p }
+    func combine(_ name: String) -> JS {
+        JS.fn { a in
+            let items = jsIter(a.first ?? .undefined), (p, st) = jsNewPromise()
+            var out = [JS](repeating: .undefined, count: items.count), left = items.count
+            if items.isEmpty { st.resolve(.array([])); return p }
+            for (i, it) in items.enumerated() {
+                guard case .obj(let o) = jsResolved(it), let s = o.promise else { continue }
+                s.handled = true
+                s.whenSettled { v, rej in
+                    switch name {
+                    case "race": st.settle(v, rejected: rej)
+                    case "allSettled":
+                        out[i] = .object([("status", .str(rej ? "rejected" : "fulfilled")), (rej ? "reason" : "value", v)])
+                        left -= 1; if left == 0 { st.resolve(.array(out)) }
+                    default:
+                        if rej { st.settle(v, rejected: true); return }
+                        out[i] = v; left -= 1; if left == 0 { st.resolve(.array(out)) }
+                    }
+                }
+            }
+            return p
+        }
+    }
+    ctor["all"] = combine("all"); ctor["race"] = combine("race"); ctor["allSettled"] = combine("allSettled")
+    return ctor
+}

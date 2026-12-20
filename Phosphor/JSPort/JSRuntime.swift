@@ -92,6 +92,7 @@ final class JSObject {
     private var index: [String: Int]?
     var call: (([JS]) -> JS)?                     // set for functions (a JS function is an object too)
     var re: NSRegularExpression?                  // set for regular expressions (see JSRegExp.swift)
+    var promise: JSPromiseState?                  // set for promises (see JSPromise.swift)
     init(_ p: [(String, JS)] = []) { keys.reserveCapacity(p.count); vals.reserveCapacity(p.count); for (k, v) in p { self[k] = v } }
     @inline(__always) private func find(_ k: String) -> Int? {
         if let ix = index { return ix[k] }
@@ -257,6 +258,7 @@ enum JS {
         switch self {
         case .obj(let o):
             if o.re != nil, let r = jsRegExpMethod(o, m, args) { return r }
+            if o.promise != nil, let r = jsPromiseMethod(o, m, args) { return r }
             return o[m].callArgs(args)
         case .arr(let a): return jsArrayMethod(a, m, args)
         case .nums(let a): return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)
@@ -433,6 +435,26 @@ func jsNewMap(_ src: JS, set: Bool) -> JS {
 }
 // new C(args) for a constructor the host provides: a function on jsGlobal that returns the new object
 func jsConstruct(_ c: JS, _ args: [JS]) -> JS { c.callArgs(args) }
+func jsObjectRest(_ src: JS, _ named: [String]) -> JS {
+    let o = JSObject()
+    if case .obj(let s) = src { for k in s.keys where !named.contains(k) { o[k] = s[k] } }
+    return .obj(o)
+}
+// x instanceof C, for the built-in kinds the runtime knows; anything else is false
+func jsInstanceOf(_ v: JS, _ c: String) -> Bool {
+    switch (v, c) {
+    case (.arr, "Array"), (.nums, "Array"), (.obj, "Object"), (.arr, "Object"), (.map, "Object"): return true
+    case (.map(let m), "Map"), (.map(let m), "WeakMap"): return !m.isSet
+    case (.map(let m), "Set"), (.map(let m), "WeakSet"): return m.isSet
+    case (.nums(let a), _): return c == "Float32Array" && a.kind == .f32 || c == "Float64Array" && a.kind == .f64 || c == "Int32Array" && a.kind == .i32 ||
+        c == "Uint8Array" && a.kind == .u8 || c == "Uint16Array" && a.kind == .u16 || c == "Int16Array" && a.kind == .i16 || c == "Uint32Array" && a.kind == .u32
+    case (.obj(let o), "RegExp"): return o.re != nil
+    case (.obj(let o), "Promise"): return o.promise != nil
+    case (.obj(let o), "Function"): return o.call != nil
+    case (.obj(let o), "Error"): return o.has("message") && o.has("name")
+    default: return false
+    }
+}
 func jsAtob(_ s: String) -> String {
     guard let d = Data(base64Encoded: s, options: .ignoreUnknownCharacters) else { return "" }
     return String(d.map { Character(Unicode.Scalar($0)) })
@@ -452,7 +474,7 @@ func jsHypotA(_ a: [Double]) -> Double { var s = 0.0; for v in a { s += v * v };
 func jsNumsRange(_ n: Double) -> JSNums { JSNums((0..<max(0, Int(n))).map(Double.init)) }
 
 // the browser's global object (self, window): a host can put data on it before running translated code
-let jsGlobal = JS.object([])
+let jsGlobal: JS = { let g = JS.object([]); g["Promise"] = jsPromiseConstructor(); return g }()
 extension JSMap {
     convenience init(set: Bool) { self.init(); isSet = set }
 }

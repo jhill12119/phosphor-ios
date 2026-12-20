@@ -34,7 +34,7 @@ jobs:
       - name: Compile and check against the JavaScript
         if: steps.fetch.outputs.changed == 'yes'
         run: |
-          swiftc -O -o t2s tools/js2swift/test/main.swift Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift Phosphor/JSPort/Generated/*.swift
+          swiftc -O -o t2s tools/js2swift/test/main.swift Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift Phosphor/JSPort/JSPromise.swift Phosphor/JSPort/Generated/*.swift
           ./t2s > swift.txt
           node tools/parity/terrain.js ./tools/js2swift/src/terrain.js ./tools/js2swift/src/flora.js > web.txt
           cmp web.txt swift.txt && echo "The Swift matches the JavaScript: $(wc -l < web.txt) lines."

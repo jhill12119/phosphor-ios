@@ -20,14 +20,14 @@ jobs:
         run: |
           start=$(date +%s)
           swiftc -typecheck -Xfrontend -warn-long-function-bodies=2000 -Xfrontend -warn-long-expression-type-checking=1000 \
-            Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift prog/*.swift > typecheck.txt 2>&1 || true
+            Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift Phosphor/JSPort/JSPromise.swift prog/*.swift > typecheck.txt 2>&1 || true
           echo "type-check took $(( $(date +%s) - start )) s" | tee -a typecheck.txt
           echo "errors: $(grep -c 'error:' typecheck.txt)  slow: $(grep -c 'took [0-9]*ms' typecheck.txt)"
           grep 'error:' typecheck.txt | sed -E 's/^[^:]*:[0-9]+:[0-9]+: //' | sort | uniq -c | sort -rn | head -40
       - name: Compile
         run: |
           start=$(date +%s)
-          swiftc -emit-library -Onone -j3 -module-name IslanderJS -o libislander.dylib Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift prog/*.swift > compile.txt 2>&1 || true
+          swiftc -emit-library -Onone -j3 -module-name IslanderJS -o libislander.dylib Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift Phosphor/JSPort/JSPromise.swift prog/*.swift > compile.txt 2>&1 || true
           echo "compile took $(( $(date +%s) - start )) s; library: $(ls -l libislander.dylib 2>/dev/null | awk '{print $5}')" | tee -a compile.txt
           grep -c 'error:' compile.txt || true
       - uses: actions/upload-artifact@v4
@@ -42,7 +42,7 @@ jobs:
         run: node tools/js2swift/js2swift.js tools/js2swift/test/units.json gen --report report.txt
       - name: Compile
         run: |
-          swiftc -O -o t2s tools/js2swift/test/main.swift Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift gen/*.swift > build.txt 2>&1 || true
+          swiftc -O -o t2s tools/js2swift/test/main.swift Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift Phosphor/JSPort/JSPromise.swift gen/*.swift > build.txt 2>&1 || true
           grep -E "error" build.txt | head -80
           test -x t2s
       - name: Run

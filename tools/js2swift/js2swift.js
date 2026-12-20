@@ -300,6 +300,7 @@ function infer(n) {                          // returns a type
         case 'CallExpression': return inferCall(n);
         case 'NewExpression': { n.arguments.forEach(infer); const m = MAP.construct(n, n.arguments.map(a => a.type === 'SpreadElement' ? T.js : typeOfCached(a))); return m ? m.t : T.js; }
         case 'SpreadElement': infer(n.argument); return T.js;
+        case 'AwaitExpression': infer(n.argument); return T.js;
         case 'ChainExpression': return infer(n.expression) && T.js;
         default: children(n).forEach(infer); return T.js;
     }
@@ -440,6 +441,7 @@ function inferFn(F) {
     if (F.isArrowExpr) { const t = infer(F.node.body); F.hasReturnValue = true; F.ret.add(t); }
     else inferStmts(F.node.body.body, F);
     if (F.hasReturnValue && F.hasBareReturn) F.ret.add(T.js);
+    if (F.node.async) { F.hasReturnValue = true; F.ret.add(T.js); }        // an async function returns a promise
     inferring.delete(F);
 }
 function inferStmts(ss, F) { for (const s of ss) inferStmt(s, F); }
@@ -670,7 +672,9 @@ function ex(n) {                             // -> { code, t }
             if (n.callee.type === 'Identifier' && /^(Float|Int|Uint|BigInt|BigUint)\w*Array$/.test(n.callee.name)) return unsupported(n, 'new ' + n.callee.name + ' (a view over a buffer)');
             return { code: `jsConstruct(${conv(ex(n.callee), T.js)}, [${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js };
         }
-        case 'ChainExpression': return unsupported(n, 'optional chaining');
+        case '_Code': return { code: n.code, t: n.t };
+        case 'AwaitExpression': return { code: `(await jsAwait(${conv(ex(n.argument), T.js)}))`, t: T.js };
+        case 'ChainExpression': return ex(n.expression);       // each o?.p link below gives undefined when o is nullish
         case 'ThisExpression': return unsupported(n, 'this outside a class');
         default: return unsupported(n, n.type);
     }
@@ -682,6 +686,11 @@ function nsObj(n) { return n.type === 'Identifier' && !n._b && NAMESPACES.has(n.
 function memberKey(m) { return m.computed ? conv(ex(m.property), T.js) : str(m.property.name); }
 
 function member(n) {
+    if (n.optional) {
+        const o = conv(ex(n.object), T.js), t = tmp();
+        const rest = member({ ...n, optional: false, object: { type: '_Code', code: t, t: T.js } });
+        return { code: `{ () -> JS in let ${t} = ${o}; return ${t}.isNullish ? JS.undefined : ${conv(rest, T.js)} }()`, t: T.js };
+    }
     const prop = n.computed ? null : n.property.name;
     const o = nsObj(n.object) || ex(n.object), ot = fin(o.t);
     if (ot.k === 'unit') {
@@ -748,6 +757,7 @@ function binary(n) {
         const f = strict ? 'jsStrictEq' : 'jsLooseEq';
         return { code: `${neg ? '!' : ''}${f}(${conv(a, T.js)}, ${conv(b, T.js)})`, t: T.bool };
     }
+    if (op === 'instanceof') return { code: `jsInstanceOf(${conv(a, T.js)}, ${swiftStrLit(n.right.type === 'Identifier' ? n.right.name : '?')})`, t: T.bool };
     if (op === 'in') return { code: `(${paren(conv(b, T.js))}.asObj?.has(${paren(conv(a, T.js))}.s) == true)`, t: T.bool };
     return unsupported(n, 'operator ' + op);
 }
@@ -779,7 +789,11 @@ function destructure(p, src) {
         out.push(...bindPattern(e, item));
     });
     else if (p.type === 'ObjectPattern') for (const q of p.properties) {
-        if (q.type === 'RestElement') { out.push(unsupported(q, 'rest in a pattern').code); continue; }
+        if (q.type === 'RestElement') {          // const { a, b, ...rest } = o: the other own properties
+            const named = p.properties.filter(x => x.type !== 'RestElement').map(x => swiftStrLit(x.key.type === 'Identifier' ? x.key.name : String(x.key.value)));
+            out.push(...bindPattern(q.argument, { code: `jsObjectRest(${conv(src, T.js)}, [${named.join(', ')}])`, t: T.js }));
+            continue;
+        }
         const k = q.key.type === 'Identifier' ? q.key.name : String(q.key.value);
         out.push(...bindPattern(q.value, { code: `${paren(conv(src, T.js))}[${str(k)}]`, t: T.js }));
     }
@@ -947,9 +961,42 @@ function body(F, ind, isUnitTop) {
 }
 function funcDecl(F, name, ind) {
     const out = [`${ind}${signature(F, name)} {`];
-    out.push(...body(F, ind + IND));
+    if (F.node.async) {
+        // the body runs as a task on the main actor; the caller gets its promise at once
+        const b = body(F, ind + IND + IND);
+        out.push(`${ind}${IND}return jsAsync { [self] () async -> JS in`, ...asyncIifes(b.join('\n')).split('\n'), `${ind}${IND}${IND}return JS.undefined`, `${ind}${IND}}`);
+    } else out.push(...body(F, ind + IND));
     out.push(`${ind}}`);
     return out;
+}
+// The translator writes some expressions as closures called at once ({ () -> JS in ... }()). In an async body, one
+// that holds an await must itself be async and awaited. Closures that are values (JS.fn, jsAsync) start a new context.
+function asyncIifes(code) {
+    const open = [];                // stack of { start, awaits, boundary }
+    const edits = [];               // [position, text to insert]
+    for (let i = 0; i < code.length; i++) {
+        const ch = code[i];
+        if (ch === '"') { i++; while (i < code.length && code[i] !== '"') { if (code[i] === '\\') i++; i++; } continue; }
+        if (ch === '{') {
+            const before = code.slice(Math.max(0, i - 12), i);
+            open.push({ start: i, awaits: false, boundary: /(JS\.fn|jsAsync) $/.test(before) });
+        } else if (ch === '}') {
+            const b = open.pop(); if (!b) continue;
+            const iife = code.startsWith('()', i + 1);
+            if (iife && b.awaits) {
+                edits.push([b.start, 'await ']);
+                const sig = /^\{ \(\) -> /.exec(code.slice(b.start, b.start + 8));
+                if (sig) edits.push([b.start + 5, 'async ']);
+            }
+            const up = open[open.length - 1];
+            if (up && b.awaits && !b.boundary) up.awaits = true;
+        } else if (ch === 'a' && code.startsWith('await ', i) && !/\w/.test(code[i - 1] || '')) {
+            if (open.length) open[open.length - 1].awaits = true;
+        }
+    }
+    edits.sort((x, y) => y[0] - x[0]);
+    for (const [p, t] of edits) code = code.slice(0, p) + t + code.slice(p);
+    return code;
 }
 function closureValue(F) {                      // an anonymous function as a JS value: parameters arrive as JS
     const lines = [];
@@ -967,6 +1014,7 @@ function closureValue(F) {                      // an anonymous function as a JS
     if (F.isArrowExpr) lines.push(`${ind}return ${conv(ex(F.node.body), T.js)}`);
     else { for (const s of F.node.body.body) lines.push(...stmt(s, ind, F)); lines.push(`${ind}return JS.undefined`); }
     F._closureRet = false;
+    if (F.node.async) return `JS.fn { [self] a in jsAsync { [self] () async -> JS in\n${asyncIifes(lines.map(l => '    ' + l).join('\n'))}\n    } }`;
     return `JS.fn { [self] a in\n${lines.map(l => '    ' + l).join('\n')}\n    }`;
 }
 
