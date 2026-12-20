@@ -14,15 +14,11 @@ async function main() {
             const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
             text = blocks.sort((a, b) => b.length - a.length)[0];
             if (!text || text.length < 100000) throw new Error('creator.html: the inline game script was not found');
-            // the page's elements that have an id (tag and attributes), so the host makes the right element for each
-            const dom = {};
-            for (const m of html.matchAll(/<([a-zA-Z][\w-]*)\s([^>]*\bid="([^"]+)"[^>]*)>/g)) {
-                const attrs = {};
-                for (const a of m[2].matchAll(/([\w-:]+)(?:="([^"]*)")?/g)) attrs[a[1]] = a[2] === undefined ? '' : a[2];
-                dom[m[3]] = { tag: m[1].toLowerCase(), attrs };
-            }
-            fs.writeFileSync(path.resolve(dir, 'src/creator-dom.json'), JSON.stringify(dom));
-            console.log('creator-dom.json', Object.keys(dom).length);
+            // the page's body without its scripts: the host builds the page's elements from it
+            const bm = html.match(/<body[^>]*>([\s\S]*)<\/body>/i);
+            const body = (bm ? bm[1] : '').replace(/<script[\s\S]*?<\/script>/gi, '');
+            fs.writeFileSync(path.resolve(dir, 'src/creator-body.html'), body);
+            console.log('creator-body.html', body.length);
         } else text = await get(cfg.source + name);
         fs.writeFileSync(out, text);
         console.log(name, text.length);

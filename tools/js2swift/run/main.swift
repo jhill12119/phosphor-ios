@@ -6,7 +6,8 @@ import Foundation
 setvbuf(stdout, nil, _IOLBF, 0)
 jsLenientCalls = true
 JSHost.install()
-if let d = FileManager.default.contents(atPath: "tools/js2swift/src/creator-dom.json") { JSHost.loadDom(d) } else { print("no creator-dom.json") }
+JSHost.allowWrites = false     // a test run reads from the servers, never writes
+if let d = FileManager.default.contents(atPath: "tools/js2swift/src/creator-body.html") { JSHost.loadBody(String(decoding: d, as: UTF8.self)) } else { print("no creator-body.html") }
 let t0 = jsNow()
 let game = IslanderJS()
 print("loaded: \(Int(jsNow() - t0)) ms")
@@ -21,7 +22,7 @@ while Date() < end {
     busy += ms; worst = max(worst, ms); frames += 1
     if frames % 300 == 0 { print("frames \(frames), renders \(JSHost.renders), meshes per render \(JSHost.renders > 0 ? JSHost.meshesDrawn / JSHost.renders : 0), frame \(String(format: "%.2f", busy / Double(frames))) ms avg, \(String(format: "%.1f", worst)) worst") }
 }
-print("done: \(frames) frames, \(JSHost.renders) renders, frame \(String(format: "%.2f", busy / Double(max(1, frames)))) ms avg, \(String(format: "%.1f", worst)) ms worst")
+print("done: \(frames) frames, \(JSHost.renders) renders, \(JSHost.renders > 0 ? JSHost.meshesDrawn / JSHost.renders : 0) meshes per render, \(JSHost.fetches) fetches, frame \(String(format: "%.2f", busy / Double(max(1, frames)))) ms avg, \(String(format: "%.1f", worst)) ms worst")
 print("missing from the host (count):")
 for (k, n) in jsHostMissingSeen.sorted(by: { $0.value > $1.value }).prefix(80) { print("  \(k) \(n)") }
 withExtendedLifetime(game) {}

@@ -54,12 +54,6 @@ enum JSHost {
 
     // ------------------------------------------------------------------ elements
     private static var byId: [String: JS] = [:]
-    // the page's elements that have an id: tag and attributes (tools/js2swift/fetch.js writes creator-dom.json)
-    static var staticDom: [String: (tag: String, attrs: [String: String])] = [:]
-    static func loadDom(_ data: Data) {
-        guard let d = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else { return }
-        for (id, e) in d { staticDom[id] = ((e["tag"] as? String) ?? "div", (e["attrs"] as? [String: String]) ?? [:]) }
-    }
     static func element(_ tag: String, id: String = "") -> JS {
         let o = obj("Element", [("tagName", .str(tag.uppercased())), ("nodeName", .str(tag.uppercased())),
                                 ("className", ""), ("textContent", ""), ("innerText", ""), ("value", ""),
@@ -74,11 +68,7 @@ enum JSHost {
         o.defineSetter("innerHTML", fn { a in
             html = arg(a, 0).s
             if case .arr(let k) = o["children"] { k.a = [] }
-            for (cid, tag, attrs) in parseIds(html) where byId[cid] == nil {
-                let c = makeElement(cid, tag, attrs)
-                if case .obj(let co) = c { co["parentNode"] = .obj(o); co["parentElement"] = .obj(o) }
-                if case .arr(let k) = o["children"] { k.a.append(c) }
-            }
+            parseHTML(html, into: .obj(o))
             return .undefined
         })
         let style = obj("Style")
@@ -124,17 +114,18 @@ enum JSHost {
             if case .obj(let p) = o["parentNode"], case .arr(let pk) = p["children"] { pk.a.removeAll { if case .obj(let x) = $0 { return x === o }; return false } }
             o["parentNode"] = .null; return .undefined
         }
-        o["contains"] = fn { a in .bool(kids.a.contains { jsStrictEq($0, arg(a, 0)) }) }
-        o["querySelector"] = fn { a in
-            let sel = arg(a, 0).s
-            if sel.hasPrefix("#"), !sel.contains(" ") { return byIdOrNull(String(sel.dropFirst())) }
-            jsHostMissingSeen["querySelector " + sel, default: 0] += 1
+        o["contains"] = fn { a in
+            guard case .obj(var x) = arg(a, 0) else { return false }
+            while true { if x === o { return true }; guard case .obj(let p) = x["parentNode"] else { return false }; x = p }
+        }
+        addQueries(o)
+        o["closest"] = fn { a in
+            let chains = parseSelector(arg(a, 0).s)
+            var x: JSObject? = o
+            while let e = x { if chains.contains(where: { matches(e, $0) }) { return .obj(e) }; if case .obj(let p) = e["parentNode"] { x = p } else { x = nil } }
             return .null
         }
-        o["querySelectorAll"] = fn { _ in .array([]) }
-        o["getElementsByTagName"] = fn { _ in .array([]) }
-        o["closest"] = fn { _ in .null }
-        o["matches"] = fn { _ in false }
+        o["matches"] = fn { a in .bool(parseSelector(arg(a, 0).s).contains { matches(o, $0) }) }
         o["getBoundingClientRect"] = fn { _ in
             let w = o["width"].isNullish ? viewport.w : o["clientWidth"].n, h = o["height"].isNullish ? viewport.h : o["clientHeight"].n
             return .object([("x", 0), ("y", 0), ("left", 0), ("top", 0), ("width", .num(w)), ("height", .num(h)), ("right", .num(w)), ("bottom", .num(h))])
@@ -159,47 +150,126 @@ enum JSHost {
         }
         return .obj(o)
     }
-    // getElementById: the page's elements (staticDom), those the script made with an id, else null as in a browser
+    // getElementById: an element with that id (from the page's HTML, innerHTML, or given by the script), else null
     static func byIdOrNull(_ id: String) -> JS {
         if let e = byId[id] { return e }
-        if let st = staticDom[id] { let e = makeElement(id, st.tag, st.attrs); return e }
         jsHostMissingSeen["no element #" + id, default: 0] += 1
         return .null
     }
-    // the elements with an id in some HTML: (id, tag, attributes)
-    static func parseIds(_ html: String) -> [(String, String, [String: String])] {
-        guard html.contains("id=") else { return [] }
-        var out: [(String, String, [String: String])] = []
-        let tagRe = try! NSRegularExpression(pattern: #"<([a-zA-Z][\w-]*)\s([^>]*\bid=["']([^"']+)["'][^>]*)>"#)
-        let attrRe = try! NSRegularExpression(pattern: #"([\w:-]+)(?:=["']([^"']*)["'])?"#)
-        let ns = html as NSString
-        for m in tagRe.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
-            var attrs: [String: String] = [:]
-            let body = ns.substring(with: m.range(at: 2)) as NSString
-            for a in attrRe.matches(in: body as String, range: NSRange(location: 0, length: body.length)) {
-                attrs[body.substring(with: a.range(at: 1))] = a.range(at: 2).location == NSNotFound ? "" : body.substring(with: a.range(at: 2))
+    static func applyAttrs(_ e: JS, _ attrs: [(String, String)]) {
+        for (k, v) in attrs {
+            switch k {
+            case "class": for c in v.split(separator: " ") { e["classList"].method("add", .str(String(c))) }
+            case "checked", "disabled", "hidden", "multiple", "selected": e[k] = true
+            case "style": for part in v.split(separator: ";") { let kv = part.split(separator: ":", maxSplits: 1); if kv.count == 2 { e["style"][jsCamel(kv[0].trimmingCharacters(in: .whitespaces))] = .str(kv[1].trimmingCharacters(in: .whitespaces)) } }
+            case "id": e["id"] = .str(v)
+            default: if k.hasPrefix("data-") { e["dataset"][jsCamel(String(k.dropFirst(5)))] = .str(v) } else if !k.hasPrefix("on") { e[k] = .str(v) }
             }
-            out.append((ns.substring(with: m.range(at: 3)), ns.substring(with: m.range(at: 1)).lowercased(), attrs))
+            if k != "id" { e.method("setAttribute", .str(k), .str(v)) }
         }
+    }
+
+    // ------------------------------------------------------------------ HTML (the page's body, innerHTML): a tolerant parser
+    static let voidTags: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
+    static let tokenRe = try! NSRegularExpression(pattern: #"<!--[\s\S]*?-->|<(/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|[^<]+|<"#)
+    static let attrRe = try! NSRegularExpression(pattern: #"([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?"#)
+    static func entities(_ t: String) -> String {
+        guard t.contains("&") else { return t }
+        return t.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&nbsp;", with: "\u{a0}").replacingOccurrences(of: "&amp;", with: "&")
+    }
+    static func parseHTML(_ html: String, into root: JS) {
+        let ns = html as NSString
+        var stack: [JS] = [root]
+        for m in tokenRe.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            let tok = ns.substring(with: m.range)
+            if tok.hasPrefix("<!--") { continue }
+            if m.range(at: 2).location == NSNotFound {           // text
+                let t = entities(tok), top = stack.last!
+                if !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { top["textContent"] = .str(top["textContent"].s + t); top["innerText"] = top["textContent"] }
+                continue
+            }
+            let tag = ns.substring(with: m.range(at: 2)).lowercased()
+            if ns.substring(with: m.range(at: 1)) == "/" {
+                if let i = stack.lastIndex(where: { $0["tagName"].s == tag.uppercased() }), i > 0 { stack.removeSubrange(i...) }
+                continue
+            }
+            let body = m.range(at: 3).location == NSNotFound ? "" : ns.substring(with: m.range(at: 3))
+            var attrs: [(String, String)] = []
+            let bs = body as NSString
+            for a in attrRe.matches(in: body, range: NSRange(location: 0, length: bs.length)) {
+                let v = (2...4).lazy.map { a.range(at: $0) }.first { $0.location != NSNotFound }.map { bs.substring(with: $0) } ?? ""
+                attrs.append((bs.substring(with: a.range(at: 1)).lowercased(), entities(v)))
+            }
+            let e = element(tag)
+            applyAttrs(e, attrs)
+            stack.last!.method("appendChild", e)
+            if !voidTags.contains(tag), !body.hasSuffix("/") { stack.append(e) }
+        }
+    }
+    // the page's body (tools/js2swift/fetch.js writes it beside the scripts)
+    static func loadBody(_ html: String) { parseHTML(html, into: jsGlobal["document"]["body"]) }
+
+    // ------------------------------------------------------------------ selectors: tag, #id, .class, [attr], [attr=v], :checked; descendants
+    struct SelPart { var tag: String?; var id: String?; var classes: [String] = []; var attrs: [(String, String?)] = []; var checked = false }
+    static let partRe = try! NSRegularExpression(pattern: #"([#.]?)([\w-]+)|\[\s*([\w-]+)\s*(?:[~^$*|]?=\s*["']?([^"'\]]*)["']?)?\s*\]|:([\w-]+)(\([^)]*\))?"#)
+    static var selCache: [String: [[SelPart]]] = [:]
+    static func parseSelector(_ sel: String) -> [[SelPart]] {
+        if let c = selCache[sel] { return c }
+        let chains: [[SelPart]] = sel.split(separator: ",").map { one in
+            one.replacingOccurrences(of: ">", with: " ").replacingOccurrences(of: "+", with: " ").replacingOccurrences(of: "~", with: " ")
+                .split(separator: " ").map { comp in
+                    var p = SelPart(); let cs = String(comp), ns = cs as NSString
+                    for m in partRe.matches(in: cs, range: NSRange(location: 0, length: ns.length)) {
+                        func g(_ i: Int) -> String? { m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i)) }
+                        if let name = g(2) { switch g(1) { case "#": p.id = name; case ".": p.classes.append(name); default: p.tag = name.uppercased() } }
+                        else if let an = g(3) { p.attrs.append((an, g(4))) }
+                        else if g(5) == "checked" { p.checked = true }
+                    }
+                    return p
+                }
+        }
+        selCache[sel] = chains
+        return chains
+    }
+    static func matchPart(_ o: JSObject, _ p: SelPart) -> Bool {
+        if let t = p.tag, o["tagName"].s != t { return false }
+        if let i = p.id, o["id"].s != i { return false }
+        if !p.classes.isEmpty { let cl = o["className"].s.split(separator: " "); if !p.classes.allSatisfy({ c in cl.contains { $0 == c } }) { return false } }
+        for (an, av) in p.attrs {
+            let v = JS.obj(o).method("getAttribute", .str(an))
+            if v.isNullish { return false }
+            if let av = av, v.s != av { return false }
+        }
+        if p.checked, !o["checked"].truthy { return false }
+        return true
+    }
+    static func matches(_ o: JSObject, _ chain: [SelPart]) -> Bool {
+        guard let last = chain.last, o["nodeType"].n == 1, matchPart(o, last) else { return false }
+        var i = chain.count - 2, cur: JSObject? = o["parentNode"].asObj
+        while i >= 0, let c = cur { if matchPart(c, chain[i]) { i -= 1 }; cur = c["parentNode"].asObj }
+        return i < 0
+    }
+    static func query(_ root: JSObject, _ sel: String, all: Bool) -> [JSObject] {
+        let chains = parseSelector(sel)
+        var out: [JSObject] = []
+        func walk(_ o: JSObject) -> Bool {
+            guard case .arr(let k) = o["children"] else { return false }
+            for c in k.a {
+                guard case .obj(let co) = c, co["nodeType"].n == 1 else { continue }
+                if chains.contains(where: { matches(co, $0) }) { out.append(co); if !all { return true } }
+                if walk(co) { return true }
+            }
+            return false
+        }
+        _ = walk(root)
         return out
     }
-    static func makeElement(_ id: String, _ tag: String, _ attrs: [String: String]) -> JS {
-        let e = element(tag, id: id)
-        byId[id] = e
-        do {
-            for (k, v) in attrs {
-                switch k {
-                case "class": e["className"] = .str(v); for c in v.split(separator: " ") { e["classList"].method("add", .str(String(c))) }
-                case "checked", "disabled", "hidden", "multiple", "selected": e[k] = true
-                case "style": for part in v.split(separator: ";") { let kv = part.split(separator: ":", maxSplits: 1); if kv.count == 2 { e["style"][kv[0].trimmingCharacters(in: .whitespaces)] = .str(kv[1].trimmingCharacters(in: .whitespaces)) } }
-                case "id": break
-                default:
-                    if k.hasPrefix("data-") { e["dataset"][jsCamel(String(k.dropFirst(5)))] = .str(v) } else { e[k] = .str(v) }
-                    e.method("setAttribute", .str(k), .str(v))
-                }
-            }
-        }
-        return e
+    static func addQueries(_ o: JSObject) {
+        o["querySelector"] = fn { a in query(o, arg(a, 0).s, all: false).first.map { .obj($0) } ?? .null }
+        o["querySelectorAll"] = fn { a in .array(query(o, arg(a, 0).s, all: true).map { .obj($0) }) }
+        o["getElementsByTagName"] = fn { a in .array(query(o, arg(a, 0).s, all: true).map { .obj($0) }) }
+        o["getElementsByClassName"] = fn { a in .array(query(o, arg(a, 0).s.split(separator: " ").map { "." + $0 }.joined(), all: true).map { .obj($0) }) }
     }
     static func jsCamel(_ s: String) -> String { let p = s.split(separator: "-"); return p.enumerated().map { $0 == 0 ? String($1) : $1.prefix(1).uppercased() + $1.dropFirst() }.joined() }
 
@@ -295,6 +365,21 @@ enum JSHost {
             return ee
         }
     }
+    static var allowWrites = true, fetches = 0
+    static func response(_ data: Data, _ status: Int, _ url: String, _ headers: [String: String]) -> JS {
+        let r = obj("Response", [("ok", .bool(status >= 200 && status < 300)), ("status", .num(Double(status))), ("url", .str(url))])
+        let text = { String(decoding: data, as: UTF8.self) }
+        r["text"] = fn { _ in resolved(.str(text())) }
+        r["json"] = fn { _ in
+            var p = JSONReader(text())
+            return resolved(p.value())
+        }
+        r["arrayBuffer"] = fn { _ in resolved(.nums(JSNums(data.map(Double.init), kind: .u8))) }
+        r["blob"] = fn { _ in resolved(.obj(obj("Blob", [("size", .num(Double(data.count)))]))) }
+        let h = obj("Headers"); h["get"] = fn { a in headers[arg(a, 0).s.lowercased()].map { .str($0) } ?? .null }; h["has"] = fn { a in .bool(headers[arg(a, 0).s.lowercased()] != nil) }
+        r["headers"] = .obj(h)
+        return .obj(r)
+    }
     static func requestFrame(_ f: JS) -> JS { let id = nextRaf; nextRaf += 1; rafs.append((id, f)); return .num(Double(id)) }
     static func cancelFrame(_ id: JS) { rafs.removeAll { Double($0.0) == id.n } }
 
@@ -303,11 +388,18 @@ enum JSHost {
         let g = jsGlobal
         g["window"] = g; g["self"] = g; g["globalThis"] = g
         g["innerWidth"] = .num(viewport.w); g["innerHeight"] = .num(viewport.h); g["devicePixelRatio"] = .num(viewport.scale)
-        g["screen"] = .object([("width", .num(viewport.w)), ("height", .num(viewport.h)), ("orientation", .object([("type", "landscape-primary")]))])
+        let orient = obj("ScreenOrientation", [("type", "landscape-primary"), ("angle", 90)]); addEvents(orient)
+        orient["lock"] = fn { _ in resolved(.undefined) }
+        g["screen"] = .obj(obj("Screen", [("width", .num(viewport.w)), ("height", .num(viewport.h)), ("orientation", .obj(orient))]))
+        let vv = obj("VisualViewport", [("width", .num(viewport.w)), ("height", .num(viewport.h)), ("scale", 1), ("offsetTop", 0), ("offsetLeft", 0)]); addEvents(vv)
+        g["visualViewport"] = .obj(vv)
         g["location"] = .obj(obj("Location", [("href", "https://dev.aqua-studios.com/editor/3-world/creator.html"), ("search", ""), ("hash", ""),
                                                ("pathname", "/editor/3-world/creator.html"), ("origin", "https://dev.aqua-studios.com"),
                                                ("host", "dev.aqua-studios.com"), ("hostname", "dev.aqua-studios.com"), ("protocol", "https:")]))
-        g["history"] = .obj(obj("History", [("length", 1), ("state", .null)]))
+        let hist = obj("History", [("length", 1), ("state", .null)])
+        hist["pushState"] = fn { a in hist["state"] = arg(a, 0); return .undefined }
+        hist["replaceState"] = fn { a in hist["state"] = arg(a, 0); return .undefined }
+        g["history"] = .obj(hist)
         g["navigator"] = .obj(obj("Navigator", [("userAgent", "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) PhosphorApp"), ("platform", "iPad"),
                                                  ("maxTouchPoints", 5), ("language", "en-US"), ("languages", .array(["en-US"])), ("onLine", true),
                                                  ("hardwareConcurrency", 6)]))
@@ -318,6 +410,7 @@ enum JSHost {
 
         // document
         let body = element("body"), head = element("head"), html = element("html")
+        html.method("appendChild", head); html.method("appendChild", body)
         let d = obj("Document", [("body", body), ("head", head), ("documentElement", html), ("hidden", false), ("visibilityState", "visible"),
                                  ("readyState", "complete"), ("title", "Islander"), ("cookie", ""), ("activeElement", body),
                                  ("fullscreenElement", .null), ("pointerLockElement", .null)])
@@ -326,15 +419,7 @@ enum JSHost {
         d["createElementNS"] = fn { a in element(arg(a, 1).s) }
         d["createTextNode"] = fn { a in .object([("nodeType", 3), ("textContent", arg(a, 0))]) }
         d["createDocumentFragment"] = fn { _ in element("fragment") }
-        d["querySelector"] = fn { a in
-            let sel = arg(a, 0).s
-            if sel.hasPrefix("#"), !sel.contains(" ") { return byIdOrNull(String(sel.dropFirst())) }
-            jsHostMissingSeen["querySelector " + sel, default: 0] += 1
-            return .null
-        }
-        d["querySelectorAll"] = fn { _ in .array([]) }
-        d["getElementsByTagName"] = fn { _ in .array([]) }
-        d["getElementsByClassName"] = fn { _ in .array([]) }
+        for m in ["querySelector", "querySelectorAll", "getElementsByTagName", "getElementsByClassName"] { d[m] = html[m] }
         d["fonts"] = .object([("ready", resolved(.undefined))])
         d["fonts"]["load"] = fn { _ in resolved(.array([])) }
         d["fonts"]["add"] = fn { _ in .undefined }
@@ -418,7 +503,14 @@ enum JSHost {
         g["URL"]["createObjectURL"] = fn { _ in "blob:islander" }
         g["URL"]["revokeObjectURL"] = fn { _ in .undefined }
         g["createImageBitmap"] = fn { a in resolved(arg(a, 0)) }
-        g["indexedDB"] = .obj(obj("IDBFactory"))
+        // IndexedDB is not there yet: open fails (onerror), so the game falls back to what it does without it
+        let idb = obj("IDBFactory")
+        idb["open"] = fn { _ in
+            let req = obj("IDBOpenDBRequest", [("error", .object([("name", "NotSupportedError"), ("message", "IndexedDB is not available")]))]); addEvents(req)
+            DispatchQueue.main.async { let f = req["onerror"]; if f.asObj?.call != nil { f.call(.object([("type", "error"), ("target", .obj(req))])) } }
+            return .obj(req)
+        }
+        g["indexedDB"] = .obj(idb)
 
         // typed arrays as values (typeof Float32Array, new on a value)
         let kinds: [(String, JSNums.Kind)] = [("Float32Array", .f32), ("Float64Array", .f64), ("Int32Array", .i32), ("Int16Array", .i16),
@@ -432,16 +524,35 @@ enum JSHost {
         g["ArrayBuffer"] = fn { a in .nums(JSNums(count: Int(arg(a, 0).n), kind: .u8)) }
         g["DataView"] = fn { a in .obj(obj("DataView", [("buffer", arg(a, 0))])) }
 
-        // fetch: the host's files (fetchHandler), else a 404
+        // fetch: the host's own files first (fetchHandler), else the network. With allowWrites off (the CI runner),
+        // only GET goes out; a POST or the like is noted and answered 204, so a test run never writes to the servers.
         g["fetch"] = fn { a in
-            let url = arg(a, 0).s, data = fetchHandler?(url)
-            let r = obj("Response", [("ok", .bool(data != nil)), ("status", .num(data != nil ? 200 : 404)), ("url", .str(url))])
-            let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            r["text"] = fn { _ in resolved(.str(text)) }
-            r["json"] = fn { _ in var p = JSONReader(text); return resolved(data == nil ? .null : p.value()) }
-            r["arrayBuffer"] = fn { _ in resolved(.nums(JSNums((data.map { Array($0) } ?? []).map(Double.init), kind: .u8))) }
-            r["blob"] = fn { _ in resolved(.obj(obj("Blob"))) }
-            return resolved(.obj(r))
+            let in0 = arg(a, 0), urlS = in0.asObj != nil && !in0["url"].isNullish ? in0["url"].s : in0.s, opts = arg(a, 1)
+            let (p, st) = jsNewPromise()
+            if let d = fetchHandler?(urlS) { st.resolve(response(d, 200, urlS, [:])); return p }
+            let base = URL(string: jsGlobal["location"]["href"].s)
+            guard let u = URL(string: urlS, relativeTo: base)?.absoluteURL, ["http", "https", "data"].contains(u.scheme ?? "") else {
+                st.settle(.object([("name", "TypeError"), ("message", .str("Failed to fetch \(urlS)"))]), rejected: true); return p
+            }
+            let method = opts["method"].isNullish ? "GET" : opts["method"].s.uppercased()
+            if method != "GET", !allowWrites {
+                jsHostMissingSeen["fetch " + method + " (not sent) " + (u.host ?? "") + u.path, default: 0] += 1
+                st.resolve(response(Data(), 204, u.absoluteString, [:])); return p
+            }
+            var req = URLRequest(url: u); req.httpMethod = method
+            if case .obj(let h) = opts["headers"] { for k in jsKeys(opts["headers"]) { req.setValue(h[k].s, forHTTPHeaderField: k) } }
+            if !opts["body"].isNullish { req.httpBody = opts["body"].s.data(using: .utf8) }
+            fetches += 1
+            URLSession.shared.dataTask(with: req) { d, r, e in
+                DispatchQueue.main.async {
+                    if let e = e { st.settle(.object([("name", "TypeError"), ("message", .str("Failed to fetch: \(e.localizedDescription)"))]), rejected: true); return }
+                    let hr = r as? HTTPURLResponse
+                    var hs: [String: String] = [:]
+                    for (k, v) in hr?.allHeaderFields ?? [:] { hs[String(describing: k).lowercased()] = String(describing: v) }
+                    st.resolve(response(d ?? Data(), hr?.statusCode ?? 200, r?.url?.absoluteString ?? u.absoluteString, hs))
+                }
+            }.resume()
+            return p
         }
 
         g["PH_Engine"] = engineConstructor()
