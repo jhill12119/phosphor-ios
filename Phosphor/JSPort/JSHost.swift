@@ -71,8 +71,75 @@ enum JSHost {
         o["_listeners"] = .obj(ls)
     }
 
+    // an event from outside the page (the app's own buttons and touches over the game's HTML): it reaches the element,
+    // then its parents in turn until one stops it, as a click or pointer event does in a browser
+    @discardableResult
+    static func fire(_ el: JS, _ type: String, _ props: [(String, JS)] = []) -> JS {
+        var stop = false
+        let e = obj("Event", [("type", .str(type)), ("target", el), ("bubbles", true), ("defaultPrevented", false)] + props)
+        e["stopPropagation"] = fn { _ in stop = true; return .undefined }
+        e["stopImmediatePropagation"] = e["stopPropagation"]
+        e["preventDefault"] = fn { _ in e["defaultPrevented"] = true; return .undefined }
+        var x = el
+        while case .obj(let o) = x, !stop {
+            e["currentTarget"] = x
+            if o["dispatchEvent"].asObj?.call != nil { _ = x.method("dispatchEvent", .obj(e)) }
+            x = o["parentNode"]
+        }
+        jsReportPending(); jsDrainMicrotasks()
+        return .obj(e)
+    }
+
     // ------------------------------------------------------------------ elements
     private static var byId: [String: JS] = [:]
+    // ---- the page's CSS, as far as sizes go: px lengths of an element's inline style and of #id rules in <style>
+    // elements (with @media (max-width) rules where the viewport is that narrow; later rules win, as in CSS)
+    private final class Weak { weak var o: JSObject?; init(_ o: JSObject) { self.o = o } }
+    private static var styleEls: [Weak] = []
+    private static var cssCache: (key: String, rules: [(sel: String, decl: String)])?
+    static func cssRules() -> [(sel: String, decl: String)] {
+        styleEls.removeAll { $0.o == nil }
+        let text = styleEls.compactMap { $0.o?["textContent"].s }.joined(separator: "\n")
+        let key = "\(text.count):\(text.hashValue):\(viewport.w)"
+        if let c = cssCache, c.key == key { return c.rules }
+        var rules: [(String, String)] = []
+        func parse(_ s: Substring) {
+            var i = s.startIndex
+            while i < s.endIndex {
+                guard let open = s[i...].firstIndex(of: "{") else { break }
+                let prelude = s[i..<open].trimmingCharacters(in: .whitespacesAndNewlines)
+                var depth = 1, j = s.index(after: open)
+                while j < s.endIndex && depth > 0 { if s[j] == "{" { depth += 1 } else if s[j] == "}" { depth -= 1 }; j = s.index(after: j) }
+                let inner = s[s.index(after: open)..<(depth == 0 ? s.index(before: j) : j)]
+                if prelude.hasPrefix("@media") {
+                    if let r = prelude.range(of: #"max-width:\s*(\d+)px"#, options: .regularExpression),
+                       let n = Double(prelude[r].filter(\.isNumber)), viewport.w <= n { parse(inner) }
+                } else if !prelude.hasPrefix("@") {
+                    for sel in prelude.split(separator: ",") { rules.append((sel.trimmingCharacters(in: .whitespacesAndNewlines), String(inner))) }
+                }
+                i = j
+            }
+        }
+        parse(Substring(text))
+        cssCache = (key, rules)
+        return rules
+    }
+    static func cssOf(_ o: JSObject) -> [String: Double] {
+        var out: [String: Double] = [:]
+        func take(_ decl: String) {
+            for d in decl.split(separator: ";") {
+                let kv = d.split(separator: ":", maxSplits: 1); guard kv.count == 2 else { continue }
+                let k = kv[0].trimmingCharacters(in: .whitespaces), v = kv[1].trimmingCharacters(in: .whitespaces)
+                guard ["width", "height", "left", "top"].contains(k), v.hasSuffix("px"), let n = Double(v.dropLast(2)) else { continue }
+                out[k] = n
+            }
+        }
+        let id = o["id"].s
+        if !id.isEmpty { for r in cssRules() where r.sel == "#" + id { take(r.decl) } }
+        if case .obj(let st) = o["style"] { for k in ["width", "height", "left", "top"] { let v = st[k]; if case .str(let s) = v, s.hasSuffix("px"), let n = Double(s.dropLast(2)) { out[k] = n } } }
+        return out
+    }
+
     static func element(_ tag: String, id: String = "") -> JS {
         let o = obj("Element", [("tagName", .str(tag.uppercased())), ("nodeName", .str(tag.uppercased())),
                                 ("className", ""), ("textContent", ""), ("innerText", ""), ("value", ""),
@@ -172,8 +239,13 @@ enum JSHost {
         }
         o["matches"] = fn { a in .bool(parseSelector(arg(a, 0).s).contains { matches(o, $0) }) }
         o["getBoundingClientRect"] = fn { _ in
-            let w = o["width"].isNullish ? viewport.w : o["clientWidth"].n, h = o["height"].isNullish ? viewport.h : o["clientHeight"].n
-            return .object([("x", 0), ("y", 0), ("left", 0), ("top", 0), ("width", .num(w)), ("height", .num(h)), ("right", .num(w)), ("bottom", .num(h))])
+            var w = o["width"].isNullish ? viewport.w : o["clientWidth"].n, h = o["height"].isNullish ? viewport.h : o["clientHeight"].n
+            var x = 0.0, y = 0.0
+            // a size and place the page's CSS gives it (its inline style, or a #id rule in a <style>): the minimap's 150 px
+            let css = cssOf(o)
+            if let v = css["width"] { w = v }; if let v = css["height"] { h = v }
+            if let v = css["left"] { x = v }; if let v = css["top"] { y = v }
+            return .object([("x", .num(x)), ("y", .num(y)), ("left", .num(x)), ("top", .num(y)), ("width", .num(w)), ("height", .num(h)), ("right", .num(x + w)), ("bottom", .num(y + h))])
         }
         o["cloneNode"] = fn { _ in element(tag) }
         o["focus"] = fn { _ in .undefined }; o["blur"] = fn { _ in .undefined }
@@ -181,6 +253,7 @@ enum JSHost {
         o["clientWidth"] = .num(viewport.w); o["clientHeight"] = .num(viewport.h)
         o["offsetWidth"] = .num(viewport.w); o["offsetHeight"] = .num(viewport.h)
         addEvents(o)
+        if tag.lowercased() == "style" { styleEls.append(Weak(o)) }
         if tag.lowercased() == "canvas" {
             o["width"] = 300; o["height"] = 150
             var ctx2d: JS?, gl: JS?

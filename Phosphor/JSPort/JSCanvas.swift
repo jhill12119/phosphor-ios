@@ -152,7 +152,7 @@ enum JSCanvas {
         }
         func changed(_ b: Backing) { b.version &+= 1 }
         // the transform: CoreGraphics' CTM is kept as (the canvas's transform) x (the y flip)
-        func setT(_ b: Backing, _ m: CGAffineTransform) { b.ctx.concatenateCTM(m.concatenating(b.transform.inverted())); b.transform = m }
+        func setT(_ b: Backing, _ m: CGAffineTransform) { b.ctx.concatenate(m.concatenating(b.transform.inverted())); b.transform = m }
         func mul(_ t: CGAffineTransform) { guard let b = B() else { return }; setT(b, t.concatenating(b.transform)) }
         c["save"] = fn { _ in if let b = B() { b.ctx.saveGState(); b.stack.append(b.transform) }; return .undefined }
         c["restore"] = fn { _ in if let b = B(), let t = b.stack.popLast() { b.ctx.restoreGState(); b.transform = t }; return .undefined }
