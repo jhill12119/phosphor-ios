@@ -15,7 +15,7 @@ jobs:
           grep -E "error" build.txt | head -80
           test -x t2s
       - name: Run
-        run: ./t2s > swift.txt && node tools/parity/terrain.js ./tools/parity/terrain.web.js ./tools/parity/flora.web.js > web.txt
+        run: ./t2s > swift.txt && node tools/parity/terrain.js ./tools/js2swift/src/terrain.js ./tools/js2swift/src/flora.js > web.txt
       - name: The hand port, for speed
         run: |
           swiftc -O -o par tools/parity/main.swift Phosphor/Islander/TerrainCore.swift Phosphor/Islander/Flora.swift

@@ -1,0 +1,53 @@
+# Keeps the app's translated game code in step with the web game. Every day (and by hand) it fetches the
+# game's JavaScript from dev.aqua-studios.com, and when it changed: translates it to Swift (tools/js2swift),
+# compiles it, checks the Swift gives exactly what the JavaScript gives, commits it and starts a new app build.
+# A change that does not translate or does not match is not committed; the run fails and says why.
+name: islander-sync
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Translate and build even if the JavaScript did not change
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  actions: write
+jobs:
+  sync:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the web game's JavaScript
+        id: fetch
+        run: |
+          base=$(python3 -c "import json; print(json.load(open('tools/js2swift/units.json'))['source'])")
+          for f in terrain flora; do curl -fsSL "$base$f.js" -o "tools/js2swift/src/$f.js"; done
+          if git diff --quiet -- tools/js2swift/src && [ "${{ inputs.force }}" != "true" ]; then echo "changed=no" >> $GITHUB_OUTPUT; echo "No change."; else echo "changed=yes" >> $GITHUB_OUTPUT; git diff --stat -- tools/js2swift/src; fi
+      - name: Translate
+        if: steps.fetch.outputs.changed == 'yes'
+        run: |
+          node tools/js2swift/js2swift.js tools/js2swift/units.json Phosphor/JSPort/Generated --report tools/js2swift/report.txt
+      - name: Compile and check against the JavaScript
+        if: steps.fetch.outputs.changed == 'yes'
+        run: |
+          swiftc -O -o t2s tools/js2swift/test/main.swift Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/Generated/*.swift
+          ./t2s > swift.txt
+          node tools/parity/terrain.js ./tools/js2swift/src/terrain.js ./tools/js2swift/src/flora.js > web.txt
+          cmp web.txt swift.txt && echo "The Swift matches the JavaScript: $(wc -l < web.txt) lines."
+      - name: Commit and build
+        if: steps.fetch.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "Van Hill"; git config user.email noreply@vhproduct.com
+          git add tools/js2swift/src tools/js2swift/report.txt Phosphor/JSPort/Generated
+          git diff --cached --quiet || git commit -m "Islander: translated the web game's latest JavaScript"
+          git push
+          gh workflow run build.yml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: islander-sync, path: "*.txt\ntools/js2swift/report.txt" }

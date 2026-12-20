@@ -104,7 +104,7 @@ struct GameOverCard: View {
             ZStack {
                 Color(hsl: h, 50, 7)
                 RadialGradient(colors: [Color(hsl: h, 100, 55, 0.25), .clear], center: .top, startRadius: 0, endRadius: 170)
-            }, in: RoundedRectangle(cornerRadius: 18))
+            }.clipShape(RoundedRectangle(cornerRadius: 18)))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color(hsl: h, 80, 55, 0.7), lineWidth: 1))
         .shadow(color: Color(hsl: h, 100, 60, 0.35), radius: 23)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

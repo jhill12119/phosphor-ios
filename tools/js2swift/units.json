@@ -1,0 +1,7 @@
+{
+  "source": "https://dev.aqua-studios.com/editor/3-world/",
+  "units": [
+    { "file": "src/terrain.js", "factory": "core", "name": "TerrainCoreJS" },
+    { "file": "src/flora.js", "factory": "floraCore", "name": "FloraCoreJS", "params": ["TerrainCoreJS"] }
+  ]
+}
