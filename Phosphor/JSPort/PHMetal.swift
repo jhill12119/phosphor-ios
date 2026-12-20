@@ -50,6 +50,7 @@ final class PHMetal {
     }
     private var geos: [ObjectIdentifier: GeoGPU] = [:]
     private var skyRefl = false
+    static var debugWater: Float = 0                // the parity harness's water diagnostic (waterFS, misc.w)
     // the water's depth map (waterdepth.js uploads it with texImage2D; JSHost keeps the numbers): one texture per
     // WebGL texture object, filled again when the game uploads again
     private var depthMaps: [ObjectIdentifier: (tex: MTLTexture, ver: Double)] = [:]
@@ -330,7 +331,7 @@ final class PHMetal {
                            peak: num("waveTint", 0), refract: num("refract2", 0), cloud: num("cloud", 0),
                            cloudColor: cloudC.count >= 3 ? SIMD3(cloudC[0], cloudC[1], cloudC[2]) : nil,
                            tint: tint.count >= 3 ? SIMD3(tint[0], tint[1], tint[2]) : nil, reflect: num("reflect", 1))
-            U.refl.w = num("specular", 1.4); U.misc.x = num("shininess", 120); U.refl.x = skyRefl ? 1 : 0
+            U.refl.w = num("specular", 1.4); U.misc.x = num("shininess", 120); U.refl.x = skyRefl ? 1 : 0; U.misc.w = PHMetal.debugWater
             U.misc.y = vp.x; U.misc.z = vp.y
             // the depth map as phosphor.js gives it (uWDepthO: its corner x, z, 1 / span, on)
             let dm = mat["depthMap"], dtex = dm.isNullish ? nil : depthMap(dm["tex"])

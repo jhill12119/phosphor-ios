@@ -90,6 +90,9 @@ if let n = parityFrames {
         for m in ms.a where m["material"]["refract2"].n > 0 { m["visible"] = .bool(true); m["material"]["opacity"] = .num(0.999); m["material"]["refract2"] = .num(0) }
         let t2 = Double(n + 2) * 1000 / 60
         JSHost.advance(to: t2); JSHost.frame(now: t2); settle(); shot?("parity-wet")
+        PHMetal.debugWater = 1          // the water's N.L, normal and sun as colors (Swift only, not compared)
+        let t3 = Double(n + 3) * 1000 / 60
+        JSHost.advance(to: t3); JSHost.frame(now: t3); settle(); shot?("debug-water"); PHMetal.debugWater = 0
     }
     print("parity: \(n) frames, \(JSHost.renders) renders, \(JSHost.fetches) fetches")
     // the water meshes' materials, as the web side prints them (shoot.js), to compare what the engine is given

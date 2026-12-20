@@ -387,6 +387,9 @@ fragment float4 waterFS(WOut i [[stage_in]], constant Frame& F [[buffer(1)]], co
         float sp = pow(max(dot(N, H), 0.0), shin) * specStr;
         lit += F.fillColor.xyz * att * (dif * nl + specCol * sp * step(0.001, nl));
     }
+    if (U.misc.w > 0.5) {   // a diagnostic (the js2swift parity harness): the sun's N.L, the normal's y, the sun's red, raw
+        return float4(max(dot(N, normalize(-F.sunDir.xyz)), 0.0), N.y * 0.5 + 0.5, F.sunColor.x * 0.5, 1.0);
+    }
     if (U.refl.x > 0.5 || U.refl.y > 0.5) {   // sky mirroring, or a live mirrored-camera feed
         float uReflect = U.refl.z;
         float mirror = clamp((shin - 8.0) / 92.0, 0.0, 1.0);
