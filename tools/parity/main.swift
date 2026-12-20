@@ -19,3 +19,20 @@ for (mode, isl) in [("isl", (x: -3700.0, z: 2500.0) as (x: Double, z: Double)?),
     for i in n.idx { s += Double(i % 13) }
     print(mode, "node", n.verts.count / TerrainMesh.stride * 3, n.idx.count, String(format: "%.1f", s))
 }
+// trees and grass (flora.js placement) on tiles round the spawn
+do {
+    let w = TerrainWorld(seed: seed, islands: (x: -3700.0, z: 2500.0)), lv = (0.0, 760.0, 560.0)
+    func sum(_ a: [Float]) -> Double { var s = 0.0; for (i, v) in a.enumerated() { s += Double(v) * Double((i % 5) + 1) }; return s }
+    let bx = Int((-3700.0 / 128).rounded(.down)), bz = Int((2500.0 / 128).rounded(.down))
+    for j in -3...3 { for i in -3...3 {
+        let x0 = Double((bx + i * 5) * 128), z0 = Double((bz + j * 5) * 128)
+        let t = FloraCore.trees(w, x0, z0, 128, 7, lv)
+        print("flora", "trees", Int(x0), Int(z0), t.map { String($0.count / 8) }.joined(separator: ","), String(format: "%.1f", t.map(sum).reduce(0, +)))
+    } }
+    let gx = Int((-3700.0 / 32).rounded(.down)), gz = Int((2500.0 / 32).rounded(.down))
+    for j in -2...2 { for i in -2...2 {
+        let x0 = Double((gx + i * 3) * 32), z0 = Double((gz + j * 3) * 32)
+        let g = FloraCore.grass(w, x0, z0, 32, 0.9, lv)
+        print("flora", "grass", Int(x0), Int(z0), g.count / 8, String(format: "%.1f", sum(g)))
+    } }
+}

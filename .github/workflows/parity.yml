@@ -6,9 +6,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Swift samples
-        run: swiftc -O -o par tools/parity/main.swift Phosphor/Islander/TerrainCore.swift && ./par > swift.txt
+        run: swiftc -O -o par tools/parity/main.swift Phosphor/Islander/TerrainCore.swift Phosphor/Islander/Flora.swift && ./par > swift.txt
       - name: Web samples
-        run: node tools/parity/terrain.js ./tools/parity/terrain.web.js > web.txt
+        run: node tools/parity/terrain.js ./tools/parity/terrain.web.js ./tools/parity/flora.web.js > web.txt
       - name: Compare
         run: |
           python3 - <<'PY'
@@ -17,6 +17,9 @@ jobs:
           for a, b in zip(w, s):
               A, B = a.split(), b.split()
               if not A: continue
+              if A[0] == 'flora':
+                  if A != B: bad += 1; print('FLORA web', a, '| swift', b)
+                  continue
               if A[1] == 'node':
                   print('node web', A[2:], 'swift', B[2:]); continue
               for u, v in zip(A[3:], B[3:]):
