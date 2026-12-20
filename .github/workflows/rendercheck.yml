@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build the render check
-        run: swiftc -O -o rc tools/rendercheck/main.swift Phosphor/Project.swift Phosphor/Game.swift Phosphor/Renderer.swift Phosphor/Water.swift Phosphor/Materials.swift Phosphor/Islander/*.swift
+        run: swiftc -O -o rc tools/rendercheck/main.swift Phosphor/Project.swift Phosphor/Game.swift Phosphor/Renderer.swift Phosphor/Water.swift Phosphor/Materials.swift $(ls Phosphor/Islander/*.swift | grep -v IslanderScreen)
       - name: Render
         run: |
           if [ "${{ inputs.projects }}" = islander ]; then cat Phosphor/Shaders.metal > all.metal; ./rc all.metal shots islander Phosphor/Resources/terrain; exit 0; fi
