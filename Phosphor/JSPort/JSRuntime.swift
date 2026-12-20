@@ -565,7 +565,7 @@ extension JSMap {
 
 // ------------------------------------------------------------------ exceptions
 // throw inside try/catch (or in an async function) is a Swift throw of the JS value
-struct JSThrown: Error { let value: JS }
+struct JSThrown: Error { let value: JS; init(_ v: JS) { value = v } }
 func jsCaught(_ e: Error) -> JS { (e as? JSThrown)?.value ?? .str("\(e)") }
 func jsErrorText(_ v: JS) -> String {
     if case .obj(let o) = v, o.has("message") { return (o["name"].isNullish ? "Error" : o["name"].s) + ": " + o["message"].s }
