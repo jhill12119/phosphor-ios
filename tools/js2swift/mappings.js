@@ -53,9 +53,12 @@ const GLOBALS = {
 const GLOBAL_VALUES = { self: 'jsGlobal', window: 'jsGlobal', globalThis: 'jsGlobal' };
 // static functions of the language's objects: Object.keys(o) ...
 const STATIC = {
-    'Object.keys': { code: 'JS.array(jsKeys($0).map { JS.str($0) })', t: 'js', args: ['js'] },
+    'Object.keys': { code: 'JS.array(jsKeys($0).map(JS.str))', t: 'js', args: ['js'] },
     'Array.isArray': { code: '{ if case .arr = $0 { return true }; if case .nums = $0 { return true }; return false }()', t: 'bool', args: ['js'] },
     'Number.isFinite': { code: '{ if case .num(let v) = $0 { return v.isFinite }; return false }()', t: 'bool', args: ['js'] },
+    'performance.now': { code: 'jsNow()', t: 'num', args: [] },
+    'Date.now': { code: 'jsDateNow()', t: 'num', args: [] },
+    'Number.isInteger': { code: '{ if case .num(let v) = $0 { return v.isFinite && v == v.rounded() }; return false }()', t: 'bool', args: ['js'] },
     'String.fromCharCode': { code: 'JS.str(String(utf16CodeUnits: [UInt16(truncatingIfNeeded: jsToInt32($0))], count: 1))', t: 'js' },
 };
 

@@ -259,6 +259,12 @@ enum JS {
         case .obj(let o):
             if o.re != nil, let r = jsRegExpMethod(o, m, args) { return r }
             if o.promise != nil, let r = jsPromiseMethod(o, m, args) { return r }
+            // f.call(thisArg, ...), f.apply(thisArg, list), f.bind(thisArg, ...): translated functions take no this
+            if o.call != nil, !o.has(m) {
+                if m == "call" { return self.callArgs(Array(args.dropFirst())) }
+                if m == "apply" { return self.callArgs(args.count > 1 ? jsIter(args[1]) : []) }
+                if m == "bind" { let pre = Array(args.dropFirst()); return JS.fn { self.callArgs(pre + $0) } }
+            }
             return o[m].callArgs(args)
         case .arr(let a): return jsArrayMethod(a, m, args)
         case .nums(let a): return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)

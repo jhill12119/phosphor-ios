@@ -301,6 +301,7 @@ function infer(n) {                          // returns a type
         case 'NewExpression': { n.arguments.forEach(infer); const m = MAP.construct(n, n.arguments.map(a => a.type === 'SpreadElement' ? T.js : typeOfCached(a))); return m ? m.t : T.js; }
         case 'SpreadElement': infer(n.argument); return T.js;
         case 'AwaitExpression': infer(n.argument); return T.js;
+        case '_Code': return n.t;
         case 'ChainExpression': return infer(n.expression) && T.js;
         default: children(n).forEach(infer); return T.js;
     }
@@ -477,7 +478,11 @@ function inferStmt(s, F) {
         case 'TryStatement': inferStmt(s.block, F); if (s.handler) { for (const id of patternNames(s.handler.param, [])) if (id._b) id._b.tv.add(T.js); inferStmt(s.handler.body, F); } inferStmt(s.finalizer, F); return;
         case 'SwitchStatement': infer(s.discriminant); for (const c of s.cases) { if (c.test) infer(c.test); inferStmts(c.consequent, F); } return;
         case 'ThrowStatement': infer(s.argument); return;
-        case 'ClassDeclaration': report.unsupported.push(`${curFile}:${s.loc.start.line}: class ${s.id.name} (classes are mapped by hand for now)`); return;
+        case 'ClassDeclaration': {           // a class is a JS value; its methods are called with anything
+            if (s.id._b) s.id._b.tv.add(T.js);
+            for (const m of s.body.body) if (m.type === 'MethodDefinition' && m.value._fn) { markEscape(m.value._fn); inferFn(m.value._fn); }
+            return;
+        }
         default: return;
     }
 }
@@ -536,10 +541,10 @@ function fnValue(F, b) {                     // a typed function as a JS value
 }
 function wrapFn(F, callName) {
     // JS.fn { a in ... }: arguments arrive as JS, the typed function is called
-    const args = F.params.map((p, i) => p ? conv({ code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t)) : `(a.count > ${i} ? a[${i}] : JS.undefined)`);
+    const args = F.params.map((p, i) => p ? conv({ code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t)) : `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`);
     const call = `${callName}(${args.join(', ')})`;
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
-    return `JS.fn { [self] a in ${rt.k === 'void' ? call + '; return JS.undefined' : 'return ' + conv({ code: call, t: rt }, T.js)} }`;
+    return `JS.fn { [self] (jsA: [JS]) -> JS in ${rt.k === 'void' ? call + '; return JS.undefined' : 'return ' + conv({ code: call, t: rt }, T.js)} }`;
 }
 
 function ex(n) {                             // -> { code, t }
@@ -675,14 +680,15 @@ function ex(n) {                             // -> { code, t }
         case '_Code': return { code: n.code, t: n.t };
         case 'AwaitExpression': return { code: `(await jsAwait(${conv(ex(n.argument), T.js)}))`, t: T.js };
         case 'ChainExpression': return ex(n.expression);       // each o?.p link below gives undefined when o is nullish
-        case 'ThisExpression': return unsupported(n, 'this outside a class');
+        case 'ThisExpression': return thisDepth ? { code: 'JS.obj(jsThis)', t: T.js } : unsupported(n, 'this outside a class');
         default: return unsupported(n, n.type);
     }
 }
 
 // the language's namespaces (Math.floor, Object.keys): not values of their own, the mapping table writes them
 const NAMESPACES = new Set(['Math', 'Object', 'Array', 'Number', 'String', 'JSON', 'Date', 'performance', 'console']);
-function nsObj(n) { return n.type === 'Identifier' && !n._b && NAMESPACES.has(n.name) ? { code: n.name, t: T.js } : null; }
+// what the table does not map is read from the runtime's object of that name (jsNS_Object ..., JSStd.swift)
+function nsObj(n) { return n.type === 'Identifier' && !n._b && NAMESPACES.has(n.name) ? { code: 'jsNS_' + n.name, t: T.js } : null; }
 function memberKey(m) { return m.computed ? conv(ex(m.property), T.js) : str(m.property.name); }
 
 function member(n) {
@@ -1005,17 +1011,36 @@ function closureValue(F) {                      // an anonymous function as a JS
     F.params.forEach((p, i) => { if (p) { let nm = swiftName(p.name); let k = 2; while (taken.has(nm)) nm = swiftName(p.name) + '_' + k++; taken.add(nm); p.swift = nm; } });
     nameBindings(own, taken);
     const ind = IND;
-    F.params.forEach((p, i) => { if (p) lines.push(`${ind}var ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`); });
+    F.params.forEach((p, i) => { if (p) lines.push(`${ind}var ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } lines.push(ind + varDecl(b)); }
-    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }).map(s => ind + s)); });
+    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
     F._closureRet = true;
     if (F.isArrowExpr) lines.push(`${ind}return ${conv(ex(F.node.body), T.js)}`);
     else { for (const s of F.node.body.body) lines.push(...stmt(s, ind, F)); lines.push(`${ind}return JS.undefined`); }
     F._closureRet = false;
-    if (F.node.async) return `JS.fn { [self] a in jsAsync { [self] () async -> JS in\n${asyncIifes(lines.map(l => '    ' + l).join('\n'))}\n    } }`;
-    return `JS.fn { [self] a in\n${lines.map(l => '    ' + l).join('\n')}\n    }`;
+    if (F.node.async) return `JS.fn { [self] (jsA: [JS]) -> JS in jsAsync { [self] () async -> JS in\n${asyncIifes(lines.map(l => '    ' + l).join('\n'))}\n    } }`;
+    return `JS.fn { [self] (jsA: [JS]) -> JS in\n${lines.map(l => '    ' + l).join('\n')}\n    }`;
+}
+
+// A class as a constructor value: new C(...) (jsConstruct) makes an object, puts the methods on it as closures over
+// it (this is jsThis), and runs the constructor. No extends, getters or statics yet.
+let thisDepth = 0;
+function classValue(c) {
+    const unsup = c.superClass ? 'extends' : c.body.body.find(m => m.type !== 'MethodDefinition' || m.static || (m.kind !== 'method' && m.kind !== 'constructor') || m.computed);
+    if (unsup) return unsupported(c, `class ${c.id.name}: ${unsup === 'extends' ? 'extends' : (unsup.static ? 'static ' : '') + (unsup.kind || unsup.type)}`).code;
+    thisDepth++;
+    const lines = [`${IND}let jsThis = JSObject()`];
+    let ctor = null;
+    for (const m of c.body.body) {
+        if (m.kind === 'constructor') { ctor = m; continue; }
+        lines.push(`${IND}jsThis[${swiftStrLit(m.key.name)}] = ${closureValue(m.value._fn)}`);
+    }
+    if (ctor) lines.push(`${IND}_ = ${paren(closureValue(ctor.value._fn))}.callArgs(jsA)`);
+    thisDepth--;
+    lines.push(`${IND}return JS.obj(jsThis)`);
+    return `JS.fn { [self] (jsA: [JS]) -> JS in\n${lines.join('\n')}\n    }`;
 }
 
 let loopN = 0;
@@ -1029,7 +1054,7 @@ function stmt(s, ind, F) {
             if (e.type === 'UpdateExpression') { const r = ex(e); return [ind + (r.stmt || `_ = ${r.code}`)]; }
             if (e.type === 'Literal' && e.value === 'use strict') return [];
             const r = ex(e);
-            if (r.t.k === 'void') return [ind + r.code];
+            if (r.t.k === 'void' && !r.code.startsWith('{')) return [ind + r.code];
             return [ind + `_ = ${r.code}`];
         }
         case 'VariableDeclaration': {
@@ -1112,7 +1137,7 @@ function stmt(s, ind, F) {
             out.push(`${ind}} while false`);
             return out;
         }
-        case 'ClassDeclaration': return [ind + unsupported(s, 'class ' + s.id.name).code];
+        case 'ClassDeclaration': return [ind + `${bindingName(s.id._b)} = ${classValue(s)}`];
         default: return [ind + unsupported(s, s.type).code];
     }
 }
@@ -1149,7 +1174,14 @@ function programBody(files, asts) {
     const bodies = asts.map(a => {
         const meaningful = a.body.filter(s => !(s.type === 'ExpressionStatement' && s.directive));
         const f = meaningful.length === 1 ? findIife(a) : null;
-        return f && f.params.length === 0 && f.body.type === 'BlockStatement' ? { body: f.body.body, iife: true } : { body: a.body, iife: false };
+        if (!f || f.body.type !== 'BlockStatement' || !f.params.every(p => p.type === 'Identifier')) return { body: a.body, iife: false };
+        // the arguments become variables; a top-level this is the global object
+        const call = meaningful[0].expression.type === 'UnaryExpression' ? meaningful[0].expression.argument : meaningful[0].expression;
+        const glob = e => e && e.type === 'ThisExpression' ? { type: '_Code', code: 'jsGlobal', t: T.js, loc: e.loc }
+            : e && e.type === 'ConditionalExpression' && e.alternate.type === 'ThisExpression' ? { type: '_Code', code: 'jsGlobal', t: T.js, loc: e.loc } : e;
+        const pre = f.params.map((p, i) => ({ type: 'VariableDeclaration', kind: 'var', loc: p.loc,
+            declarations: [{ type: 'VariableDeclarator', id: { ...p }, init: glob(call.arguments[i]) || null, loc: p.loc }] }));
+        return { body: pre.concat(f.body.body), iife: true };
     });
     const count = new Map();
     for (const b of bodies) for (const s of b.body) for (const n of declNames(s)) count.set(n, (count.get(n) || 0) + 1);

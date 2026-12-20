@@ -1,0 +1,149 @@
+import Foundation
+
+// The language's own objects (Object, JSON, console, performance, Date, Array, Number, String, Math) for what the
+// translator's mapping tables do not write directly: o.method("assign", ...) on these reaches the functions here.
+
+private let jsStart = ProcessInfo.processInfo.systemUptime
+func jsNow() -> Double { (ProcessInfo.processInfo.systemUptime - jsStart) * 1000 }
+func jsDateNow() -> Double { (Date().timeIntervalSince1970 * 1000).rounded(.down) }
+
+private func arg(_ a: [JS], _ i: Int) -> JS { i < a.count ? a[i] : .undefined }
+private func ns(_ fns: [(String, ([JS]) -> JS)]) -> JS { let o = JSObject(); for (k, f) in fns { o[k] = JS.fn(f) }; return .obj(o) }
+
+let jsNS_Object: JS = ns([
+    ("assign", { a in let t = arg(a, 0); if let o = t.asObj { for s in a.dropFirst() { jsCopyProps(o, s) } }; return t }),
+    ("keys", { a in .array(jsKeys(arg(a, 0)).map { .str($0) }) }),
+    ("values", { a in let o = arg(a, 0); return .array(jsKeys(o).map { o[$0] }) }),
+    ("entries", { a in let o = arg(a, 0); return .array(jsKeys(o).map { .array([.str($0), o[$0]]) }) }),
+    ("fromEntries", { a in let o = JSObject(); for e in jsIter(arg(a, 0)) { o[e[0.0].s] = e[1.0] }; return .obj(o) }),
+    ("freeze", { a in arg(a, 0) }),
+    ("create", { _ in .object([]) }),
+    // a data property; an accessor (get) is read once, here: there are no live getters on these objects
+    ("defineProperty", { a in
+        let o = arg(a, 0), k = arg(a, 1).s, d = arg(a, 2)
+        if let obj = o.asObj { if d["get"].asObj?.call != nil { obj[k] = d["get"].call() } else { obj[k] = d["value"] } }
+        return o }),
+])
+let jsNS_console: JS = ns([
+    ("log", { a in print(a.map { jsDescribe($0) }.joined(separator: " ")); return .undefined }),
+    ("info", { a in print(a.map { jsDescribe($0) }.joined(separator: " ")); return .undefined }),
+    ("warn", { a in print("warning:", a.map { jsDescribe($0) }.joined(separator: " ")); return .undefined }),
+    ("error", { a in print("error:", a.map { jsDescribe($0) }.joined(separator: " ")); return .undefined }),
+])
+let jsNS_performance: JS = ns([("now", { _ in .num(jsNow()) }), ("getEntriesByType", { _ in .array([]) })])
+let jsNS_Date: JS = ns([("now", { _ in .num(jsDateNow()) })])
+let jsNS_Array: JS = ns([
+    ("from", { a in
+        let src = arg(a, 0), f = arg(a, 1)
+        var items = jsIter(src)
+        if items.isEmpty, case .obj = src { items = [JS](repeating: .undefined, count: max(0, Int(src["length"].n.isNaN ? 0 : src["length"].n))) }
+        return .array(f.asObj?.call != nil ? items.enumerated().map { f.call($1, .num(Double($0))) } : items) }),
+    ("of", { a in .array(a) }),
+    ("isArray", { a in if case .arr = arg(a, 0) { return true }; if case .nums = arg(a, 0) { return true }; return false }),
+])
+let jsNS_Number: JS = ns([
+    ("isInteger", { a in if case .num(let v) = arg(a, 0) { return .bool(v.isFinite && v == v.rounded()) }; return false }),
+    ("isFinite", { a in if case .num(let v) = arg(a, 0) { return .bool(v.isFinite) }; return false }),
+    ("isNaN", { a in if case .num(let v) = arg(a, 0) { return .bool(v.isNaN) }; return false }),
+    ("parseFloat", { a in .num(jsParseNumber(arg(a, 0).s)) }),
+])
+let jsNS_String: JS = ns([("fromCharCode", { a in .str(String(utf16CodeUnits: a.map { UInt16(truncatingIfNeeded: jsToInt32($0.n)) }, count: a.count)) })])
+let jsNS_Math: JS = ns([("random", { _ in .num(Double.random(in: 0..<1)) })])
+let jsNS_JSON: JS = ns([
+    ("stringify", { a in
+        let ind = arg(a, 2), gap = { () -> String in if case .num(let n) = ind { return String(repeating: " ", count: max(0, min(10, Int(n)))) }; if case .str(let s) = ind { return s }; return "" }()
+        return jsJSONString(arg(a, 0), gap: gap, at: "").map { .str($0) } ?? .undefined }),
+    ("parse", { a in var p = JSONReader(arg(a, 0).s); return p.value() }),
+])
+
+func jsDescribe(_ v: JS) -> String {
+    switch v {
+    case .str(let s): return s
+    case .obj(let o) where o.call == nil && o.re == nil && o.promise == nil: return jsJSONString(v, gap: "", at: "") ?? "[object]"
+    case .arr: return jsJSONString(v, gap: "", at: "") ?? v.s
+    default: return v.s
+    }
+}
+
+private func quote(_ s: String) -> String {
+    var o = "\""
+    for u in s.unicodeScalars {
+        switch u {
+        case "\"": o += "\\\""
+        case "\\": o += "\\\\"
+        case "\n": o += "\\n"
+        case "\r": o += "\\r"
+        case "\t": o += "\\t"
+        default: if u.value < 0x20 { o += String(format: "\\u%04x", u.value) } else { o.unicodeScalars.append(u) }
+        }
+    }
+    return o + "\""
+}
+// JSON.stringify: nil where JS gives undefined (functions, undefined)
+func jsJSONString(_ v: JS, gap: String, at: String) -> String? {
+    let inner = at + gap, nl = gap.isEmpty ? "" : "\n", sep = gap.isEmpty ? ":" : ": "
+    switch v {
+    case .undefined: return nil
+    case .null: return "null"
+    case .bool(let b): return b ? "true" : "false"
+    case .num(let n): return n.isFinite ? jsNumberToString(n) : "null"
+    case .str(let s): return quote(s)
+    case .arr, .nums:
+        let items = jsIter(v).map { jsJSONString($0, gap: gap, at: inner) ?? "null" }
+        if items.isEmpty { return "[]" }
+        return "[" + nl + items.map { inner + $0 }.joined(separator: "," + nl) + nl + at + "]"
+    case .map: return "{}"
+    case .obj(let o):
+        if o.call != nil { return nil }
+        if o["toJSON"].asObj?.call != nil { return jsJSONString(o["toJSON"].call(), gap: gap, at: at) }
+        let items = o.keys.compactMap { k in jsJSONString(o[k], gap: gap, at: inner).map { quote(k) + sep + $0 } }
+        if items.isEmpty { return "{}" }
+        return "{" + nl + items.map { inner + $0 }.joined(separator: "," + nl) + nl + at + "}"
+    }
+}
+
+// JSON.parse, keeping the order of keys as JS does
+struct JSONReader {
+    let u: [UInt16]; var i = 0
+    init(_ s: String) { u = Array(s.utf16) }
+    mutating func ws() { while i < u.count, u[i] == 32 || u[i] == 10 || u[i] == 13 || u[i] == 9 { i += 1 } }
+    mutating func value() -> JS {
+        ws(); guard i < u.count else { return .undefined }
+        switch u[i] {
+        case 123:  // {
+            i += 1; let o = JSObject(); ws()
+            if i < u.count, u[i] == 125 { i += 1; return .obj(o) }
+            while i < u.count { ws(); let k = string(); ws(); i += 1; o[k] = value(); ws(); if i < u.count, u[i] == 44 { i += 1; continue }; i += 1; break }
+            return .obj(o)
+        case 91:   // [
+            i += 1; var a: [JS] = []; ws()
+            if i < u.count, u[i] == 93 { i += 1; return .array(a) }
+            while i < u.count { a.append(value()); ws(); if i < u.count, u[i] == 44 { i += 1; continue }; i += 1; break }
+            return .array(a)
+        case 34: return .str(string())
+        case 116: i += 4; return .bool(true)
+        case 102: i += 5; return .bool(false)
+        case 110: i += 4; return .null
+        default:
+            let s = i
+            while i < u.count, (u[i] >= 48 && u[i] <= 57) || u[i] == 45 || u[i] == 43 || u[i] == 46 || u[i] == 101 || u[i] == 69 { i += 1 }
+            return .num(Double(String(utf16CodeUnits: Array(u[s..<i]), count: i - s)) ?? .nan)
+        }
+    }
+    mutating func string() -> String {
+        i += 1; var out: [UInt16] = []
+        while i < u.count, u[i] != 34 {
+            if u[i] == 92, i + 1 < u.count {
+                i += 1
+                switch u[i] {
+                case 110: out.append(10); case 114: out.append(13); case 116: out.append(9); case 98: out.append(8); case 102: out.append(12)
+                case 117: if i + 4 < u.count, let c = UInt16(String(utf16CodeUnits: Array(u[(i + 1)...(i + 4)]), count: 4), radix: 16) { out.append(c); i += 4 }
+                default: out.append(u[i])
+                }
+            } else { out.append(u[i]) }
+            i += 1
+        }
+        i += 1
+        return String(utf16CodeUnits: out, count: out.count)
+    }
+}
