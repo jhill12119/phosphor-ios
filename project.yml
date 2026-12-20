@@ -1,0 +1,43 @@
+# XcodeGen spec for the Phosphor player (iPad and iPhone, Metal), built on GitHub's Macs, see .github/workflows/build.yml
+name: Phosphor
+options:
+  bundleIdPrefix: com.vhproduct
+  deploymentTarget:
+    iOS: "17.4"
+settings:
+  base:
+    DEVELOPMENT_TEAM: Y25R377MRS
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+targets:
+  Phosphor:
+    type: application
+    platform: iOS
+    sources: [Phosphor]
+    info:
+      path: Phosphor/Info.plist
+      properties:
+        CFBundleDisplayName: Phosphor
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: { UIColorName: "" }
+        UIRequiresFullScreen: false
+        UIStatusBarHidden: false
+        ITSAppUsesNonExemptEncryption: false
+        GCSupportsControllerUserInteraction: true
+        CADisableMinimumFrameDurationOnPhone: true
+        GCSupportedGameControllers: [{ ProfileName: ExtendedGamepad }]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.vhproduct.phosphor.signin
+            CFBundleURLSchemes: [phosphorvh]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vhproduct.phosphor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "Apple Distribution"
+        PROVISIONING_PROFILE_SPECIFIER: "Phosphor Ad Hoc"
+        MTL_FAST_MATH: YES
