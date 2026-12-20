@@ -12,6 +12,7 @@ jsGlobal["location"]["search"] = .str(query)
 jsGlobal["location"]["href"] = .str("https://dev.aqua-studios.com/editor/3-world/creator.html" + query)
 JSHost.allowWrites = false     // a test run reads from the servers, never writes
 if let d = FileManager.default.contents(atPath: "tools/js2swift/src/creator-body.html") { JSHost.loadBody(String(decoding: d, as: UTF8.self)) } else { print("no creator-body.html") }
+print("page body loaded")
 let t0 = jsNow()
 let game = IslanderJS()
 print("loaded: \(Int(jsNow() - t0)) ms")
