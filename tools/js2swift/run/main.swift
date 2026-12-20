@@ -98,7 +98,7 @@ if let n = parityFrames {
     if case .arr(let ls) = sc["lights"] { print("lights: ambient=[\(sc["ambient"].s)] " + ls.a.map { "\($0["type"].s) color=[\($0["color"].s)] dir=[\($0["dir"].s)] intensity=\($0["intensity"].s)" }.joined(separator: "; ")) }
     if case .arr(let ms) = JSHost.lastScene["meshes"] {
         for m in ms.a where m["material"]["refract2"].n > 0 {
-            let nor = m["geo"]["nor"]; print("water mesh: matrix=[\(m["matrix"].s)] nor0=[\(nor[0].s),\(nor[1].s),\(nor[2].s)] tiling=\(m["tiling"].s)")
+            let nor = m["geo"]["nor"]; print("water mesh: matrix=[\(m["matrix"].s)] nor0=[\(nor[0.0].s),\(nor[1.0].s),\(nor[2.0].s)] tiling=\(m["tiling"].s)")
         }
         for m in ms.a where m["material"]["waveAmp"].n > 0 {
             let mat = m["material"]
