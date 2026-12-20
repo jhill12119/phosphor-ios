@@ -598,22 +598,22 @@ function ex(n) {                             // -> { code, t }
                 return { code: `JS.array(jsCat(${parts.join(', ')}))`, t: T.js };
             }
             const els = n.elements.map(e => e ? conv(ex(e), T.js) : 'JS.undefined');
-            if (heavyLiteral(els)) return { code: `{ () -> JS in var l = [JS](); l.reserveCapacity(${els.length}); ${els.map(e => `l.append(${e})`).join('; ')}; return JS.array(l) }()`, t: T.js };
+            if (heavyLiteral(els)) return { code: `{ () -> JS in var jsL = [JS](); jsL.reserveCapacity(${els.length}); ${els.map(e => `jsL.append(${e})`).join('; ')}; return JS.array(jsL) }()`, t: T.js };
             return { code: `JS.array([${els.join(', ')}])`, t: T.js };
         }
         case 'ObjectExpression': {
             const ps = [];
             if (n.properties.some(p => p.type === 'SpreadElement' || p.computed)) {
                 // {...a, [k]: v}: built in order, as JS does
-                const st = n.properties.map(p => p.type === 'SpreadElement' ? `jsCopyProps(o, ${conv(ex(p.argument), T.js)})`
-                    : `o[${p.computed ? paren(conv(ex(p.key), T.js)) + '.s' : swiftStrLit(p.key.type === 'Identifier' ? p.key.name : String(p.key.value))}] = ${conv(ex(p.value), T.js)}`);
-                return { code: `{ () -> JS in let o = JSObject(); ${st.join('; ')}; return JS.obj(o) }()`, t: T.js };
+                const st = n.properties.map(p => p.type === 'SpreadElement' ? `jsCopyProps(jsO, ${conv(ex(p.argument), T.js)})`
+                    : `jsO[${p.computed ? paren(conv(ex(p.key), T.js)) + '.s' : swiftStrLit(p.key.type === 'Identifier' ? p.key.name : String(p.key.value))}] = ${conv(ex(p.value), T.js)}`);
+                return { code: `{ () -> JS in let jsO = JSObject(); ${st.join('; ')}; return JS.obj(jsO) }()`, t: T.js };
             }
             for (const p of n.properties) {
                 const k = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
                 ps.push([swiftStrLit(k), conv(ex(p.value), T.js)]);
             }
-            if (heavyLiteral(ps.map(x => x[1]))) return { code: `{ () -> JS in let o = JSObject(); ${ps.map(([k, v]) => `o[${k}] = ${v}`).join('; ')}; return JS.obj(o) }()`, t: T.js };
+            if (heavyLiteral(ps.map(x => x[1]))) return { code: `{ () -> JS in let jsO = JSObject(); ${ps.map(([k, v]) => `jsO[${k}] = ${v}`).join('; ')}; return JS.obj(jsO) }()`, t: T.js };
             return { code: `JS.object([${ps.map(([k, v]) => `(${k}, ${v})`).join(', ')}])`, t: T.js };
         }
         case 'FunctionExpression': case 'ArrowFunctionExpression': {
