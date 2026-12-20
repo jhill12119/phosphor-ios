@@ -153,6 +153,17 @@ while Date() < end {
     if frames % 300 == 0 { print("frames \(frames), renders \(JSHost.renders), meshes per render \(JSHost.renders > 0 ? JSHost.meshesDrawn / JSHost.renders : 0), frame \(String(format: "%.2f", busy / Double(frames))) ms avg, \(String(format: "%.1f", worst)) worst") }
 }
 print("done: \(frames) frames, \(JSHost.renders) renders, \(JSHost.renders > 0 ? JSHost.meshesDrawn / JSHost.renders : 0) meshes per render, \(JSHost.fetches) fetches, frame \(String(format: "%.2f", busy / Double(max(1, frames)))) ms avg, \(String(format: "%.1f", worst)) ms worst")
+// steady state: the frames after the world around the start has loaded (the window above is mostly that loading),
+// so one build's number can be held against another's. Median and mean of 120 frames, each run as above.
+do {
+    var ms: [Double] = []
+    for _ in 0..<120 {
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0 / 240))
+        let f0 = jsNow(); JSHost.frame(now: f0); ms.append(jsNow() - f0)
+    }
+    let s = ms.sorted()
+    print(String(format: "steady: %.2f ms median, %.2f ms mean, %.2f ms p90 over 120 frames", s[60], ms.reduce(0, +) / 120, s[108]))
+}
 shot?("end")
 print("missing from the host (count):")
 for (k, n) in jsHostMissingSeen.sorted(by: { $0.value > $1.value }).prefix(80) { print("  \(k) \(n)") }
