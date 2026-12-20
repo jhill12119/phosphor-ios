@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       optimized: { description: "also build -O and time frames (slow)", type: boolean, default: false }
+      wmo: { description: "the -O build whole-module (about 45 min) instead of file by file", type: boolean, default: false }
       program: { description: "translate and run the whole game", type: boolean, default: true }
       parity: { description: "compare frames with the web game in Chrome", type: boolean, default: true }
 jobs:
@@ -38,15 +39,14 @@ jobs:
           (mkdir -p ptools && cd ptools && npm i -s --no-audit --no-fund puppeteer-core@23 pngjs@7 > /dev/null)
           NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 900 node tools/parity/web/shoot.js web-shots 180 60,180 1 > parity-web.txt 2>&1; echo "exit $?" >> parity-web.txt; tail -20 parity-web.txt
           NODE_PATH=ptools/node_modules node tools/parity/web/compare.js shots web-shots parity-out | tee parity.txt
-      # whole-module, as Xcode builds the app for Release: the runtime's small helpers (jsImul, jsBitXor) inline
-      # into the game only then; built file by file they were calls, most of a frame's time
-      # Exclusivity checks off (a trial: swift_beginAccess was about a tenth of the game's time; the app would
-      # need SWIFT_ENFORCE_EXCLUSIVITY = unchecked for the same)
+      # File by file by default: each generated file carries its own copies of the runtime helpers it calls, so they
+      # inline without a whole-module build (wmo: 44 min; 64 ms a frame in run 50604305187).
+      # Exclusivity checks off, as the app's Release build (64 -> 60 ms a frame, run 50609112892).
       - name: Optimized build and run (frame times like the app's)
         if: always() && inputs.optimized
         run: |
           start=$(date +%s)
-          swiftc -O -wmo -num-threads 3 -enforce-exclusivity=unchecked -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
+          swiftc -O ${{ inputs.wmo && '-wmo -num-threads 3' || '-j3' }} -enforce-exclusivity=unchecked -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
           echo "optimized compile took $(( $(date +%s) - start )) s" | tee -a compile-o.txt
           grep -E '^[^ ].*: error:' compile-o.txt | head -10
           test -x islander-o || exit 0
