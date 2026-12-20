@@ -238,6 +238,8 @@ final class PHMetal {
         enc.setVertexBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
         enc.setFragmentBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
         enc.setFragmentSamplerState(sampler, index: 0)
+        // everything after the sky culls back faces, as phosphor.js (CULL_FACE, BACK, counterclockwise front)
+        enc.setCullMode(.back)
 
         guard case .arr(let meshes) = scene["meshes"] else { return }
         let waterIDs = Set(waters.compactMap { $0.asObj.map(ObjectIdentifier.init) })
@@ -319,7 +321,7 @@ final class PHMetal {
         let enc = passes.split(encIn, cmd, last: true)
         enc.setVertexBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
         enc.setFragmentBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
-        enc.setFrontFacing(.counterClockwise); enc.setCullMode(.none)
+        enc.setFrontFacing(.counterClockwise); enc.setCullMode(.back)   // as phosphor.js: a water box shows its top, not its floor
         enc.setFragmentSamplerState(sampler, index: 0)
         let vp = pass.colorAttachments[0].texture.map { SIMD2<Float>(Float($0.width), Float($0.height)) } ?? SIMD2(Float(size.width), Float(size.height))
         for m in waters {
