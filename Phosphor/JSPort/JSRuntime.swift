@@ -764,7 +764,8 @@ func jsFnT(_ f: @escaping ([JS]) throws -> JS) -> JS {
 // a throwing call where Swift cannot throw (a property getter): the exception is held
 func jsPend<T>(_ d: T, _ f: () throws -> T) -> T { do { return try f() } catch { jsPending = jsCaught(error); return d } }
 // the host's end of a callback: an exception nothing caught
-func jsReportPending() { if let p = jsPending { jsPending = nil; jsUncaught(p) } }
+// the end of a callback the host made: an exception it left is reported, then the microtasks it queued run
+func jsReportPending() { if let p = jsPending { jsPending = nil; jsUncaught(p) }; jsDrainMicrotasks() }
 func jsUncaught(_ e: Error) { jsUncaught(jsCaught(e)) }
 func jsUncaught(_ v: JS) {
     let t = jsErrorText(v)

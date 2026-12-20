@@ -1,10 +1,72 @@
 import Foundation
 
-// JavaScript promises and async functions. A promise is a JSObject with `promise` set. Everything runs on the main
-// actor, so translated code stays single-threaded, as JS is. Reactions run on a later turn of the main queue, which
-// stands in for JS's microtask queue. An async function's body is a Task on the main actor (jsAsync); `await e` is
-// `try await jsAwait(e)`. A rejection nobody handles is printed; an await on a rejected promise throws (JSThrown), so
-// the enclosing catch gets it, or the async function's own promise rejects.
+// JavaScript promises and async functions, run as JS runs them, on one thread (the main one).
+//
+// The microtask queue (jsMicro): promise reactions and queueMicrotask callbacks. It is drained, in order, after each
+// script of the page and after each callback the host makes (a timer, an animation frame, an event: jsReportPending).
+// An async function's body is a Swift task on JSActor, whose executor runs the task's pieces as microtasks: the body
+// starts at once and runs until its first await (as in JS), and an await resumes as a microtask once its promise
+// settles. `await e` is `try await jsAwait(e)`; on a rejected promise it throws (JSThrown), so the enclosing catch gets
+// it, or the async function's own promise rejects. A rejection nobody handles is printed.
+
+var jsMicro: [() -> Void] = []
+private var jsMicroAt = 0, jsDraining = false
+func jsQueueMicrotask(_ f: @escaping () -> Void) {
+    if !Thread.isMainThread { DispatchQueue.main.async { jsQueueMicrotask(f); jsDrainMicrotasks() }; return }
+    // the host drains after its callbacks; this catches work queued anywhere else (a fetch that completes)
+    if jsMicro.count == jsMicroAt && !jsDraining { DispatchQueue.main.async { jsDrainMicrotasks() } }
+    jsMicro.append(f)
+}
+func jsDrainMicrotasks() {
+    if jsDraining { return }
+    jsDraining = true
+    while jsMicroAt < jsMicro.count {
+        let f = jsMicro[jsMicroAt]; jsMicroAt += 1
+        f()
+        if let p = jsPending { jsPending = nil; jsUncaught(p) }       // a queueMicrotask callback threw
+    }
+    jsMicro.removeAll(keepingCapacity: true); jsMicroAt = 0
+    jsDraining = false
+}
+
+// The executor of async bodies: a piece of a task is a microtask. jsAsync and jsAwait capture the piece they cause
+// (the body's start, the resumption after an await) and run it in place.
+final class JSExecutor: SerialExecutor, @unchecked Sendable {
+    static let shared = JSExecutor()
+    var capturing = false
+    var captured: UnownedJob?
+    // a continuation resumed on the main thread comes back through Swift's global executor (another thread) before
+    // it reaches this one: the main thread waits for that hand-off, so the piece still runs in its microtask's place
+    private let lock = NSLock(), handed = DispatchSemaphore(value: 0)
+    private var waiting = false, handoff: UnownedJob?
+    func enqueue(_ job: UnownedJob) {
+        if Thread.isMainThread && capturing && captured == nil { captured = job; return }
+        lock.lock()
+        if waiting && handoff == nil { handoff = job; lock.unlock(); handed.signal(); return }
+        lock.unlock()
+        jsQueueMicrotask { job.runSynchronously(on: JSExecutor.shared.asUnownedSerialExecutor()) }
+    }
+    func asUnownedSerialExecutor() -> UnownedSerialExecutor { UnownedSerialExecutor(ordinary: self) }
+    // run f; a task piece it causes (the body's start, an await's resumption) runs now, before f's caller goes on
+    func runCaptured(resumes: Bool = false, _ f: () -> Void) {
+        let c0 = capturing, j0 = captured
+        capturing = true; captured = nil
+        if resumes { lock.lock(); waiting = true; handoff = nil; lock.unlock() }
+        f()
+        var j = captured
+        capturing = c0; captured = j0
+        if resumes {
+            if j == nil, handed.wait(timeout: .now() + 2) == .success { lock.lock(); j = handoff; handoff = nil; lock.unlock() }
+            lock.lock(); waiting = false; let late = handoff; handoff = nil; lock.unlock()
+            if let late { jsQueueMicrotask { late.runSynchronously(on: JSExecutor.shared.asUnownedSerialExecutor()) } }
+        }
+        j?.runSynchronously(on: asUnownedSerialExecutor())
+    }
+}
+@globalActor actor JSActor {
+    static let shared = JSActor()
+    nonisolated var unownedExecutor: UnownedSerialExecutor { JSExecutor.shared.asUnownedSerialExecutor() }
+}
 
 final class JSPromiseState {
     var settled = false, rejected = false, handled = false
@@ -14,8 +76,8 @@ final class JSPromiseState {
         if settled { return }
         settled = true; rejected = r; value = v
         let rs = reactions; reactions = []
-        DispatchQueue.main.async { for f in rs { f(v, r) } }
-        if r { DispatchQueue.main.async { [self] in if !handled { print("js2swift: unhandled rejection: \(v.s)") } } }
+        for f in rs { jsQueueMicrotask { f(v, r) } }
+        if r { DispatchQueue.main.async { [self] in if !handled { print("js2swift: unhandled rejection: \(jsErrorText(v))") } } }
     }
     // resolve(v): a promise passed to resolve is followed
     func resolve(_ v: JS) {
@@ -23,7 +85,7 @@ final class JSPromiseState {
         settle(v, rejected: false)
     }
     func whenSettled(_ f: @escaping (JS, Bool) -> Void) {
-        if settled { let v = value, r = rejected; DispatchQueue.main.async { f(v, r) } } else { reactions.append(f) }
+        if settled { let v = value, r = rejected; jsQueueMicrotask { f(v, r) } } else { reactions.append(f) }
     }
 }
 func jsNewPromise() -> (JS, JSPromiseState) {
@@ -33,17 +95,23 @@ func jsNewPromise() -> (JS, JSPromiseState) {
 }
 func jsResolved(_ v: JS) -> JS { if case .obj(let o) = v, o.promise != nil { return v }; let (p, st) = jsNewPromise(); st.resolve(v); return p }
 
-func jsAsync(_ body: @escaping @MainActor () async throws -> JS) -> JS {
+// an async function: its body starts now and runs to its first await; the caller gets its promise then
+func jsAsync(_ body: @escaping @JSActor () async throws -> JS) -> JS {
     let (p, st) = jsNewPromise()
-    Task { @MainActor in
-        do { st.resolve(try await body()) } catch { st.settle(jsCaught(error), rejected: true) }
+    JSExecutor.shared.runCaptured {
+        Task { @JSActor in
+            do { st.resolve(try await body()) } catch { st.settle(jsCaught(error), rejected: true) }
+        }
     }
     return p
 }
-@MainActor func jsAwait(_ v: JS) async throws -> JS {
-    guard case .obj(let o) = v, let st = o.promise else { return v }
+@JSActor func jsAwait(_ v: JS) async throws -> JS {
+    let st: JSPromiseState
+    if case .obj(let o) = v, let s = o.promise { st = s } else { st = JSPromiseState(); st.settle(v, rejected: false) }   // await 1: still a microtask later
     st.handled = true
-    let (val, rej): (JS, Bool) = await withCheckedContinuation { c in st.whenSettled { c.resume(returning: ($0, $1)) } }
+    let (val, rej): (JS, Bool) = await withCheckedContinuation { c in
+        st.whenSettled { a, b in JSExecutor.shared.runCaptured(resumes: true) { c.resume(returning: (a, b)) } }
+    }
     if rej { throw JSThrown(val) }        // the await throws, as in JS: the enclosing catch, or the async function's promise, gets it
     return val
 }

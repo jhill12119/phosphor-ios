@@ -1486,7 +1486,13 @@ function emitUnit(U) {
     lines.push(`${IND}init(${ctor.join(', ')}) {`);
     F.params.forEach(b => { if (b && b.unit) lines.push(`${IND}${IND}self.${bindingName(b)} = ${bindingName(b)}`); });
     lines.push(...hoistedFnInits([...own, ...inner], IND + IND));
-    for (const s of F.node.body.body) { if (s.type === 'ReturnStatement') continue; lines.push(...topStmt(s, IND + IND, F)); }
+    let script = 0;
+    for (const s of F.node.body.body) {
+        if (s.type === 'ReturnStatement') continue;
+        if ((s._script || 0) !== script) { lines.push(`${IND}${IND}jsDrainMicrotasks()`); script = s._script || 0; }     // between scripts
+        lines.push(...topStmt(s, IND + IND, F));
+    }
+    lines.push(`${IND}${IND}jsDrainMicrotasks()`);
     lines.push(`${IND}}`, '');
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), IND), ''); }
     // what the JS factory returns, as a JS value: the API other code reaches by name (stable whatever types the members get)
@@ -1516,13 +1522,16 @@ function emitSplit(U) {
     for (const b of inner) if (!perIter(b)) head.push(IND + varDecl(b));
     // the init's statements, in chunks of about the same size
     const chunks = []; let cur = hoistedFnInits([...own, ...inner], IND + IND);
+    let script = 0;
     for (const s of F.node.body.body) {
         if (s.type === 'ReturnStatement' || s.type === 'FunctionDeclaration') continue;
+        if ((s._script || 0) !== script) { cur.push(`${IND}${IND}jsDrainMicrotasks()`); script = s._script || 0; }     // between scripts
         const L = topStmt(s, IND + IND, F);
         if (!L.length) continue;
         cur.push(...L);
         if (cur.length > 1500) { chunks.push(cur); cur = []; }
     }
+    cur.push(`${IND}${IND}jsDrainMicrotasks()`);
     if (cur.length) chunks.push(cur);
     head.push('', `${IND}init() {`, ...chunks.map((_, i) => `${IND}${IND}_init${i}()`), `${IND}}`, '}');
     const blocks = chunks.map((c, i) => [`${IND}func _init${i}() {`, ...c, `${IND}}`, '']);

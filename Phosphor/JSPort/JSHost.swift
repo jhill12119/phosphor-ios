@@ -462,7 +462,7 @@ enum JSHost {
         g["clearTimeout"] = clear; g["clearInterval"] = clear
         g["requestAnimationFrame"] = fn { a in requestFrame(arg(a, 0)) }
         g["cancelAnimationFrame"] = fn { a in cancelFrame(arg(a, 0)); return .undefined }
-        g["queueMicrotask"] = fn { a in let f = arg(a, 0); DispatchQueue.main.async { f.call(); jsReportPending() }; return .undefined }
+        g["queueMicrotask"] = fn { a in let f = arg(a, 0); jsQueueMicrotask { f.call() }; return .undefined }
 
         // storage: localStorage lasts (UserDefaults), sessionStorage does not
         func storage(_ persistent: Bool) -> JS {
