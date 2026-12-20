@@ -1,3 +1,7 @@
 *.xcodeproj/
 build/
 .DS_Store
+# the whole-game program's scripts: js2swift.yml fetches them (tools/js2swift/fetch.js)
+tools/js2swift/src/*
+!tools/js2swift/src/terrain.js
+!tools/js2swift/src/flora.js

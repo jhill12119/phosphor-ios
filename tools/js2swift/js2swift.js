@@ -59,12 +59,18 @@ function swiftName(n) {
 }
 
 // ------------------------------------------------------------------ diagnostics
-const report = { unsupported: [], units: [] };
+const report = { unsupported: [], units: [], hostGlobals: new Map() };
+// a name no script declares: in JS it is a property of the global object (window), so it is here too (jsGlobal).
+// The host (Phosphor/JSPort) puts the browser's objects there: document, localStorage, setTimeout ...
+function hostGlobal(n) {
+    report.hostGlobals.set(n.name, (report.hostGlobals.get(n.name) || 0) + 1);
+    return `jsGlobal[${swiftStrLit(n.name)}]`;
+}
 let curFile = '';
 function unsupported(node, what) {
-    const line = node && node.loc ? node.loc.start.line : 0;
-    report.unsupported.push(`${curFile}:${line}: ${what}`);
-    return { code: `{ () -> JS in fatalError("js2swift: ${what.replace(/"/g, "'")} (${path.basename(curFile)}:${line})") }()`, t: T.js };
+    const line = node && node.loc ? node.loc.start.line : 0, file = node && node.loc && node.loc.source || curFile;
+    report.unsupported.push(`${file}:${line}: ${what}`);
+    return { code: `{ () -> JS in fatalError("js2swift: ${what.replace(/"/g, "'")} (${path.basename(file)}:${line})") }()`, t: T.js };
 }
 
 // ------------------------------------------------------------------ scopes and bindings
@@ -558,7 +564,7 @@ function ex(n) {                             // -> { code, t }
                 if (n.name === 'Infinity') return { code: 'Double.infinity', t: T.num };
                 const g = MAP.globalValue(n.name);
                 if (g) return g;
-                return unsupported(n, `unknown global ${n.name}`);
+                return { code: hostGlobal(n), t: T.js };
             }
             if (b.unit) return { code: bindingName(b), t: unitT(b.unit) };
             const F = bindingFn(b);
@@ -693,7 +699,7 @@ function numberKey(p) { const e = ex(p); return fin(e.t).k === 'num' ? e.code : 
 // an assignable place: { code, t, inout }
 function lvalue(n) {
     if (n.type === 'Identifier') {
-        const b = n._b; if (!b) return null;
+        const b = n._b; if (!b) return { code: hostGlobal(n), t: T.js, inout: false };
         return { code: bindingName(b), t: fin(b.tv.t), inout: true };
     }
     if (n.type === 'MemberExpression') {
@@ -824,7 +830,7 @@ function call(n) {
         const args = n.arguments.map(a => ex(a));
         const g = MAP.global(c.name, args.map(a => fin(a.t)), n, args);
         if (g && g.code) return g;
-        return unsupported(n, `call to ${c.name}`);
+        return { code: `${hostGlobal(c)}.call(${args.map(a => conv(a, T.js)).join(', ')})`, t: T.js };
     }
     const f = ex(c);
     const args = n.arguments.map(a => conv(ex(a), T.js));
@@ -1048,6 +1054,41 @@ function findFactory(ast, name) {
     return found;
 }
 
+// A program's files, as one list of top-level statements. A file that is all one IIFE is unwrapped, so its functions
+// become members like any script's. Its top-level names were private to it, so a name that another file also
+// declares is renamed in that file (S in build.js becomes S_build); property names and object keys are kept.
+function programBody(files, asts) {
+    const declNames = s => s.type === 'FunctionDeclaration' || s.type === 'ClassDeclaration' ? [s.id.name]
+        : s.type === 'VariableDeclaration' ? s.declarations.flatMap(d => d.id.type === 'Identifier' ? [d.id.name] : []) : [];
+    const bodies = asts.map(a => {
+        const meaningful = a.body.filter(s => !(s.type === 'ExpressionStatement' && s.directive));
+        const f = meaningful.length === 1 ? findIife(a) : null;
+        return f && f.params.length === 0 && f.body.type === 'BlockStatement' ? { body: f.body.body, iife: true } : { body: a.body, iife: false };
+    });
+    const count = new Map();
+    for (const b of bodies) for (const s of b.body) for (const n of declNames(s)) count.set(n, (count.get(n) || 0) + 1);
+    bodies.forEach((b, i) => {
+        if (!b.iife) return;
+        const tag = path.basename(files[i], '.js').replace(/[^A-Za-z0-9]/g, '');
+        const ren = new Map(b.body.flatMap(declNames).filter(n => count.get(n) > 1).map(n => [n, `${n}_${tag}`]));
+        if (ren.size) for (const s of b.body) renameIds(s, ren);
+    });
+    return bodies.flatMap(b => b.body.filter(s => !(s.type === 'ExpressionStatement' && s.directive)));
+}
+function renameIds(node, ren) {
+    if (!node || typeof node.type !== 'string') return;
+    for (const k of Object.keys(node)) {
+        if (k === 'loc') continue;
+        const v = node[k];
+        if ((node.type === 'MemberExpression' && k === 'property' && !node.computed) ||
+            ((node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') && k === 'key' && !node.computed)) {
+            if (node.type === 'Property' && node.shorthand && v.type === 'Identifier' && ren.has(v.name)) { node.shorthand = false; node.value = { ...v, name: ren.get(v.name) }; }
+            continue;
+        }
+        if (Array.isArray(v)) { for (const c of v) if (c && typeof c.type === 'string') { if (c.type === 'Identifier' && ren.has(c.name)) c.name = ren.get(c.name); else renameIds(c, ren); } }
+        else if (v && typeof v.type === 'string') { if (v.type === 'Identifier' && ren.has(v.name)) v.name = ren.get(v.name); else renameIds(v, ren); }
+    }
+}
 function findIife(ast) {
     for (const s of ast.body) {
         const e = s.type === 'ExpressionStatement' ? s.expression : null;
@@ -1092,6 +1133,41 @@ function emitUnit(U) {
     return lines.join('\n') + '\n';
 }
 
+// A big unit in several files: the class with its stored properties and init in <Name>.swift; the methods, and the
+// init's statements in chunks, in extensions <Name>+1.swift ... (Swift compiles files in parallel; one 200k-line file
+// would not). Each file holds about U.split lines.
+function emitSplit(U) {
+    const F = U.F, head = [], parts = [];
+    head.push(`// Generated by tools/js2swift from ${U.file}. Do not edit: change the JavaScript or the mappings and run the translator.`);
+    head.push('import Foundation', '', `final class ${U.name} {`);
+    const own = [...F.scope.vars.values()].filter(b => !F.params.includes(b));
+    nameBindings(own, new Set());
+    for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) head.push(`${IND}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } head.push(IND + varDecl(b)); }
+    const inner = declaredBindings(F).filter(b => !own.includes(b));
+    nameBindings(inner, new Set(own.map(bindingName)));
+    for (const b of inner) head.push(IND + varDecl(b));
+    // the init's statements, in chunks of about the same size
+    const chunks = []; let cur = [];
+    for (const s of F.node.body.body) {
+        if (s.type === 'ReturnStatement' || s.type === 'FunctionDeclaration') continue;
+        const L = stmt(s, IND + IND, F);
+        if (!L.length) continue;
+        cur.push(...L);
+        if (cur.length > 1500) { chunks.push(cur); cur = []; }
+    }
+    if (cur.length) chunks.push(cur);
+    head.push('', `${IND}init() {`, ...chunks.map((_, i) => `${IND}${IND}_init${i}()`), `${IND}}`, '}');
+    const blocks = chunks.map((c, i) => [`${IND}func _init${i}() {`, ...c, `${IND}}`, '']);
+    for (const b of own) { const Fb = bindingFn(b); if (Fb) blocks.push([...funcDecl(Fb, bindingName(b), IND), '']); }
+    let n = 0, file = [];
+    const flush = () => { if (!file.length) return; parts.push(file); file = []; };
+    for (const bl of blocks) { file.push(...bl); n += bl.length; if (n >= U.split) { flush(); n = 0; } }
+    flush();
+    const out = { [U.name + '.swift']: head.join('\n') + '\n' };
+    parts.forEach((p, i) => { out[`${U.name}+${i + 1}.swift`] = `// Generated by tools/js2swift (${U.name}, part ${i + 1}). Do not edit.\nimport Foundation\n\nextension ${U.name} {\n${p.join('\n')}\n}\n`; });
+    return out;
+}
+
 function main() {
     const argv = process.argv.slice(2);
     const cfgPath = argv[0], outDir = argv[1];
@@ -1102,9 +1178,19 @@ function main() {
     fs.mkdirSync(outDir, { recursive: true });
     // parse every unit; one inference over them all (a unit may use another's members)
     for (const u of cfg.units) {
-        curFile = path.resolve(base, u.file);
-        const src = fs.readFileSync(curFile, 'utf8');
-        const ast = acorn.parse(src, { ecmaVersion: 2022, sourceType: 'script', locations: true });
+        // "program": [files]: classic scripts loaded into one page share one global scope. Their top-level
+        // statements run in order in the class's init; every top-level declaration is a member.
+        let ast;
+        if (u.program) {
+            curFile = path.resolve(base, u.program[0]);
+            const asts = u.program.map(f => acorn.parse(fs.readFileSync(path.resolve(base, f), 'utf8'), { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: path.basename(f) }));
+            ast = { type: 'Program', body: programBody(u.program, asts), loc: asts[0].loc };
+            u.factory = '(script)'; u.file = u.program.join(' ');
+        } else {
+            curFile = path.resolve(base, u.file);
+            const src = fs.readFileSync(curFile, 'utf8');
+            ast = acorn.parse(src, { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: path.basename(u.file) });
+        }
         // "factory": a named function; "(script)": the whole file is the unit (a plain script's globals are its
         // members); "(iife)": the file's first top-level (function () { ... })() / (() => { ... })()
         const fn = u.factory === '(script)' ? { params: [], body: { type: 'BlockStatement', body: ast.body, loc: ast.loc }, loc: ast.loc }
@@ -1118,7 +1204,7 @@ function main() {
         (u.params || []).forEach((un, i) => { if (un && F.params[i]) F.params[i].unit = un; });
         countAssigns(fn.body);
         indexScopes(F.node, top);
-        UNITS.push({ name: u.name, file: u.file, factory: u.factory, F, scope: F.scope, fns, ast, path: curFile, params: u.params || [] });
+        UNITS.push({ name: u.name, file: u.file, factory: u.factory, F, scope: F.scope, fns, ast, path: curFile, params: u.params || [], split: u.split || 0 });
     }
     // the factory's own functions are members; they keep typed signatures unless used as values
     let rounds = 0;
@@ -1144,13 +1230,17 @@ function main() {
     inferPass++;
     for (const U of UNITS) {
         curFile = U.path;
-        const code = emitUnit(U);
-        fs.writeFileSync(path.join(outDir, U.name + '.swift'), code);
+        const files = U.split ? emitSplit(U) : { [U.name + '.swift']: emitUnit(U) };
+        for (const f of fs.readdirSync(outDir)) if (f.startsWith(U.name + '+') && f.endsWith('.swift') && !files[f]) fs.unlinkSync(path.join(outDir, f));
+        for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(outDir, f), t);
+        const code = Object.values(files).join('');
         const nums = [], dyn = [];
         for (const f of U.fns) for (const p of f.params) if (p) (fin(p.tv.t).k === 'num' ? nums : dyn).push(p);
         report.units.push(`${U.name}: ${U.file} -> ${U.name}.swift, ${code.split('\n').length} lines; parameters typed as numbers ${nums.length}, as JS values ${dyn.length}; inference rounds ${rounds}`);
     }
-    const text = report.units.join('\n') + '\n\nUnsupported (' + report.unsupported.length + '):\n' + report.unsupported.join('\n') + '\n';
+    const hg = [...report.hostGlobals].sort((a, b) => b[1] - a[1]);
+    const text = report.units.join('\n') + '\n\nHost globals, read from jsGlobal (' + hg.length + '): ' + hg.map(([k, v]) => k + ' ' + v).join(', ') +
+        '\n\nUnsupported (' + report.unsupported.length + '):\n' + report.unsupported.join('\n') + '\n';
     if (repIdx >= 0) fs.writeFileSync(argv[repIdx + 1], text);
     process.stdout.write(text);
 }
