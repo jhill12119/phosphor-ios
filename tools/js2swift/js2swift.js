@@ -884,12 +884,12 @@ function body(F, ind, isUnitTop) {
     // parameters are constants in Swift: shadow the ones that are assigned
     for (const p of F.params) if (p && p.assigns > 0) lines.push(`${ind}var ${bindingName(p)} = ${bindingName(p)}`);
     // destructured parameters
-    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `p${i}`, t: T.js }).map(s => ind + s)); });
     for (const b of own) {
         const Fb = bindingFn(b);
         if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; }
         lines.push(ind + varDecl(b));
     }
+    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `p${i}`, t: T.js }).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
     if (F.isArrowExpr) {
         const rt = fin(F.ret.t);
@@ -911,8 +911,8 @@ function closureValue(F) {                      // an anonymous function as a JS
     nameBindings(own, taken);
     const ind = IND;
     F.params.forEach((p, i) => { if (p) lines.push(`${ind}var ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`); });
-    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } lines.push(ind + varDecl(b)); }
+    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
     F._closureRet = true;
