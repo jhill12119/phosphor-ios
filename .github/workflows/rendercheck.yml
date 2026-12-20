@@ -1,0 +1,19 @@
+name: rendercheck
+on:
+  workflow_dispatch:
+    inputs:
+      projects: { description: "posted project ids", default: "294 293" }
+jobs:
+  render:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the render check
+        run: swiftc -O -o rc tools/rendercheck/main.swift Phosphor/Project.swift Phosphor/Game.swift Phosphor/Renderer.swift Phosphor/Materials.swift
+      - name: Render
+        run: |
+          mkdir -p in
+          for id in ${{ inputs.projects }}; do curl -sf -o in/p$id.json https://phosphor.vhproduct.com/api/phosphor/posted/$id; done
+          ./rc Phosphor/Shaders.metal shots in/*.json
+      - uses: actions/upload-artifact@v4
+        with: { name: shots, path: shots }

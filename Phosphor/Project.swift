@@ -51,6 +51,9 @@ final class Obj {
     var infinite: Bool, cutout: Bool
     var holes: [(c: SIMD2<Float>, h: SIMD2<Float>)] = []
     var waterAlpha: Float = 0.55, waveAmp: Float = 0.5
+    var mat = ""                                // a material asset id
+    var tile: SIMD2<Float> = [1, 1], tileSide: SIMD2<Float>? = nil
+    var renderDist: Float = 150                 // how far infinite tiles reach
     var lines: [String] = []
 
     var dims: SIMD3<Float> { SHAPE_DIMS[shape] ?? [1, 1, 1] }
@@ -67,6 +70,10 @@ final class Obj {
         onTouch = j["onTouch"] as? String ?? ""
         infinite = j["infinite"] as? Bool ?? false
         cutout = j["cutout"] as? Bool ?? false
+        mat = j["mat"] as? String ?? ""
+        tile = vec2(j["tile"]) ?? [1, 1]
+        tileSide = vec2(j["tileSide"])
+        if let d = num(j["renderDist"]), d > 0 { renderDist = d }
         var c = Collider()
         if let cj = j["collider"] as? [String: Any] {
             c.shape = cj["shape"] as? String ?? "auto"

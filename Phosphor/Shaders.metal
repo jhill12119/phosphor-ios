@@ -26,10 +26,13 @@ struct Draw {
     float4 emissive;
     float4 mat;           // x: specular strength, y: shininess, z: metallic, w: mode (0 lit, 1 unlit, 2 toon, 3 water)
     float4 wave;          // x: wave amplitude
+    float4 uvs;           // xy: top and bottom faces' UV scale, zw: the walls' (applyTile)
+    float4 maps;          // 1 where the material has: x albedo, y normal, z roughness, w ambient occlusion
+    float4 extra;         // x: normal map green flip (-1 for DirectX maps)
 };
 
 struct VIn { float3 pos [[attribute(0)]]; float3 nor [[attribute(1)]]; float2 uv [[attribute(2)]]; };
-struct VOut { float4 clip [[position]]; float3 world; float3 nor; };
+struct VOut { float4 clip [[position]]; float3 world; float3 nor; float2 uv; };
 
 vertex VOut meshVS(VIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                    const device float4* inst [[buffer(3)]], uint iid [[instance_id]]) {
@@ -42,6 +45,7 @@ vertex VOut meshVS(VIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant
     }
     o.world = w.xyz;
     o.nor = normalize((D.normalM * float4(v.nor, 0.0)).xyz);
+    o.uv = v.uv * (abs(v.nor.y) > 0.5 ? D.uvs.xy : D.uvs.zw);   // tops/bottoms vs walls tile independently
     o.clip = F.viewProj * w;
     return o;
 }
@@ -54,8 +58,24 @@ static float3 fogIt(float3 c, float3 world, constant Frame& F) {
     return mix(c, F.fogColor.xyz, clamp(f, 0.0, 1.0));
 }
 
-fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]]) {
+// cotangent-frame normal mapping (Schüler), no per-vertex tangents, as phosphor.js perturbNormal
+static float3 perturbNormal(float3 N, float3 wp, float2 uv, float3 mapN) {
+    float3 dp1 = dfdx(wp), dp2 = dfdy(wp);
+    float2 duv1 = dfdx(uv), duv2 = dfdy(uv);
+    float3 dp2p = cross(dp2, N), dp1p = cross(N, dp1);
+    float3 T = dp2p * duv1.x + dp1p * duv2.x;
+    float3 B = dp2p * duv1.y + dp1p * duv2.y;
+    float inv = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    return normalize(float3x3(T * inv, B * inv, N) * mapN);
+}
+
+fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
+                       texture2d<float> tMap [[texture(0)]], texture2d<float> tNormal [[texture(1)]],
+                       texture2d<float> tRough [[texture(2)]], texture2d<float> tAo [[texture(3)]], sampler smp [[sampler(0)]]) {
     float3 base = D.color.xyz;
+    float2 uv = i.uv;
+    if (D.maps.x > 0.5) base *= tMap.sample(smp, uv).rgb;    // sRGB texture: reads back linear
+    float ao = D.maps.w > 0.5 ? tAo.sample(smp, uv).r : 1.0;
     float mode = D.mat.w;
     float3 color;
     if (mode == 1.0) {
@@ -63,11 +83,21 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
     } else {
         float3 N = normalize(i.nor);
         if (mode == 3.0 && !front) N = -N;                    // water is a double-sided plane
+        if (D.maps.y > 0.5) {
+            float3 mapN = tNormal.sample(smp, uv).xyz * 2.0 - 1.0;
+            mapN.y *= D.extra.x;
+            N = perturbNormal(N, i.world, uv, mapN);
+        }
         float3 V = normalize(F.camPos.xyz - i.world);
         float specStr = D.mat.x, shin = D.mat.y, metal = clamp(D.mat.z, 0.0, 1.0);
+        if (D.maps.z > 0.5) {                                 // the roughness map tempers shininess and specular
+            float r = tRough.sample(smp, uv).r;
+            shin = mix(4.0, shin, pow(1.0 - r, 1.5));
+            specStr *= 1.0 - r;
+        }
         float3 dif = base * (1.0 - metal), specCol = mix(float3(1.0), base, metal);
         bool toon = mode == 2.0;
-        float3 lit = F.ambient.xyz * base;
+        float3 lit = F.ambient.xyz * base * ao;
         {
             float3 L = normalize(-F.sunDir.xyz);
             float nl = max(dot(N, L), 0.0);

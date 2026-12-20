@@ -241,7 +241,7 @@ struct MetalView: UIViewRepresentable {
     final class Coord { var fed: FedRenderer? }
     func makeUIView(context: Context) -> MTKView {
         let v = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
-        if let r = Renderer(view: v) {
+        if let r = Renderer(view: v, token: { Keychain.read() }) {
             r.game = host.game; host.renderer = r
             let f = FedRenderer(r, host); context.coordinator.fed = f; v.delegate = f
         }
