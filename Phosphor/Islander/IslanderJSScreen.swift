@@ -8,8 +8,9 @@ import SwiftUI
 // A test of the translation next to the hand port (IslanderScreen), which stays the default: the Islander tile's
 // long-press menu switches between them (ProjectsView, "islander_js").
 //
-// What the web page shows in HTML (its clock, buttons and menus) is not drawn: the host has no DOM to render. The
-// app's own touch sticks drive the game's own TouchControls (phosphor.js), as its HTML pad would.
+// Of the web page's HTML, the minimap, the world map and the title page with its options are drawn by the app from
+// what the game put in its page (IslanderJSOverlay); the rest (its clock, other menus) is not drawn yet. The app's own
+// touch sticks drive the game's own TouchControls (phosphor.js), as its HTML pad would.
 struct IslanderJSScreen: View {
     let close: () -> Void
     @StateObject private var host = IslanderJSHost()
@@ -19,8 +20,10 @@ struct IslanderJSScreen: View {
             PlayerBar(title: "Islander (translated)", by: "Van Hill", hue: 150, home: close)
             ZStack(alignment: .topLeading) {
                 IslanderJSMetalView(host: host)
-                Crosshair().frame(maxWidth: .infinity, maxHeight: .infinity)
-                if !host.hasController { TouchControls(host: host) }
+                let covered = host.ui.title || host.ui.map
+                if !covered { Crosshair().frame(maxWidth: .infinity, maxHeight: .infinity) }
+                if !host.hasController && !covered { TouchControls(host: host) }
+                IslanderJSOverlay(host: host)
                 if let p = host.problem {
                     Text(p).font(.footnote).foregroundStyle(.white).padding(10).background(.black.opacity(0.7))
                         .padding(.leading, 12).padding(.top, 14)
@@ -48,6 +51,7 @@ enum IslanderJSGame {
         jsLenientCalls = true                          // what the host lacks is skipped, as in the headless runs
         JSHost.viewport = (w: Double(size.width), h: Double(size.height), scale: scale)
         JSHost.install()
+        JSCanvas.enable()                              // the minimap and the world map draw
         JSHost.metal = r
         JSHost.allowWrites = false                     // a test build reads from the servers, never writes
         let q = "?openworld=1"
@@ -66,6 +70,12 @@ enum IslanderJSGame {
 final class IslanderJSHost: ObservableObject, PlayInput {
     @Published var hasController = GCController.current != nil
     @Published var problem: String?
+    @Published var ui = IslanderJSUI()                 // the page's HTML the app draws (IslanderJSOverlay)
+    @Published var miniImage: CGImage?
+    @Published var mapImage: CGImage?
+    var uiRefs: [String: JS] = [:]
+    private var uiFrame = 0
+    func frameUI() { uiFrame += 1; if uiFrame % 2 == 0 { syncUI() } }
     var stick: SIMD2<Float> = .zero, lookStick: SIMD2<Float> = .zero
     var touchJump = false
     private var look = CGSize.zero
@@ -135,6 +145,7 @@ final class IslanderJSDelegate: NSObject, MTKViewDelegate {
         MainActor.assumeIsolated {
             host?.feed()
             JSHost.frame(now: jsNow())                  // the game's requestAnimationFrame callbacks: it renders into the host
+            host?.frameUI()
         }
         guard let r = MainActor.assumeIsolated({ IslanderJSGame.metal }), !JSHost.lastScene.isNullish,
               let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return }
