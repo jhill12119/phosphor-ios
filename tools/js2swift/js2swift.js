@@ -53,7 +53,7 @@ const SWIFT_KEYWORDS = new Set(('associatedtype class deinit enum extension file
 const RESERVED = new Set(('floor ceil round abs sqrt exp log log2 log10 sin cos tan asin acos atan atan2 pow fmod min max hypot sinh cosh tanh ' +
     'JS JSNums JSObject JSArray JSMap Double Bool Int String print fatalError Float stride').split(' ').concat(Object.keys(globalThis)));
 function swiftName(n) {
-    if (RESERVED.has(n)) return n + '_';
+    if (RESERVED.has(n) || n === '_') return n + '_';
     if (SWIFT_KEYWORDS.has(n)) return '`' + n + '`';
     return n.replace(/\$/g, '_S');
 }
@@ -547,7 +547,7 @@ function ex(n) {                             // -> { code, t }
             if (typeof n.value === 'boolean') return { code: String(n.value), t: T.bool };
             if (n.value === null) return { code: 'JS.null', t: T.js };
             if (typeof n.value === 'string') return { code: str(n.value), t: T.js };
-            if (n.regex) return unsupported(n, 'regular expression');
+            if (n.regex) return { code: `jsRegExp(${swiftStrLit(n.regex.pattern)}, ${swiftStrLit(n.regex.flags)})`, t: T.js };
             return unsupported(n, 'literal');
         case 'TemplateLiteral': {
             let parts = [];
@@ -594,9 +594,13 @@ function ex(n) {                             // -> { code, t }
         }
         case 'ObjectExpression': {
             const ps = [];
+            if (n.properties.some(p => p.type === 'SpreadElement' || p.computed)) {
+                // {...a, [k]: v}: built in order, as JS does
+                const st = n.properties.map(p => p.type === 'SpreadElement' ? `jsCopyProps(o, ${conv(ex(p.argument), T.js)})`
+                    : `o[${p.computed ? paren(conv(ex(p.key), T.js)) + '.s' : swiftStrLit(p.key.type === 'Identifier' ? p.key.name : String(p.key.value))}] = ${conv(ex(p.value), T.js)}`);
+                return { code: `{ () -> JS in let o = JSObject(); ${st.join('; ')}; return JS.obj(o) }()`, t: T.js };
+            }
             for (const p of n.properties) {
-                if (p.type === 'SpreadElement') return unsupported(n, 'object spread');
-                if (p.computed) return unsupported(n, 'computed object key');
                 const k = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
                 ps.push(`(${swiftStrLit(k)}, ${conv(ex(p.value), T.js)})`);
             }
@@ -660,7 +664,11 @@ function ex(n) {                             // -> { code, t }
             if (args.includes(null)) return unsupported(n, 'spread in new');
             const m = MAP.construct(n, args.map(a => fin(a.t)), args);
             if (m && m.code) return m;
-            return unsupported(n, 'new ' + (n.callee.name || '?'));
+            // anything else is constructed by its value: the host's constructors (Image, WebSocket, Promise ...) are
+            // functions on jsGlobal that return the new object
+            if (n.callee.type === 'Identifier' && n.callee._b && bindingFn(n.callee._b)) return unsupported(n, 'new ' + n.callee.name + ' (a constructor function)');
+            if (n.callee.type === 'Identifier' && /^(Float|Int|Uint|BigInt|BigUint)\w*Array$/.test(n.callee.name)) return unsupported(n, 'new ' + n.callee.name + ' (a view over a buffer)');
+            return { code: `jsConstruct(${conv(ex(n.callee), T.js)}, [${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js };
         }
         case 'ChainExpression': return unsupported(n, 'optional chaining');
         case 'ThisExpression': return unsupported(n, 'this outside a class');
@@ -789,12 +797,41 @@ function bindPattern(e, item) {
     return [`let ${t} = ${conv(item, T.js)}`, ...destructure(e, { code: t, t: T.js })];
 }
 
+// arguments with a spread (f(a, ...b)) as one Swift [JS]: [a] + jsIter(b)
+function argList(args) {
+    const parts = []; let run = [];
+    const flush = () => { if (run.length) parts.push(`[${run.join(', ')}]`); run = []; };
+    for (const a of args) {
+        if (a.type === 'SpreadElement') { flush(); parts.push(`jsIter(${conv(ex(a.argument), T.js)})`); }
+        else run.push(conv(ex(a), T.js));
+    }
+    flush();
+    return parts.length ? parts.join(' + ') : '[JS]()';
+}
+function spreadCall(n) {
+    const c = n.callee, list = () => argList(n.arguments);
+    const m = c.type === 'MemberExpression' ? MAP.spreadCall(c, n) : null;
+    if (m) return m;
+    if (c.type === 'Identifier') {
+        const b = c._b, F = b && bindingFn(b);
+        if (F) return { code: `${paren(fnValue(F, b))}.callArgs(${list()})`, t: T.js };
+        if (!b) return { code: `${hostGlobal(c)}.callArgs(${list()})`, t: T.js };
+        return { code: `${paren(conv(ex(c), T.js))}.callArgs(${list()})`, t: T.js };
+    }
+    if (c.type === 'MemberExpression') {
+        const o = nsObj(c.object) || ex(c.object), ot = fin(o.t);
+        if (ot.k === 'js' || ot.k === 'nums') {
+            const oc = conv(o, T.js);
+            if (c.computed) return { code: `${paren(oc)}[${conv(ex(c.property), T.js)}].callArgs(${list()})`, t: T.js };
+            return { code: `${paren(oc)}.methodArgs(${swiftStrLit(c.property.name)}, ${list()})`, t: T.js };
+        }
+    }
+    return unsupported(n, 'spread in this call');
+}
+
 function call(n) {
     const c = n.callee;
-    if (n.arguments.some(a => a.type === 'SpreadElement')) {
-        const m = c.type === 'MemberExpression' ? MAP.spreadCall(c, n) : null;
-        if (m) return m;
-    }
+    if (n.arguments.some(a => a.type === 'SpreadElement')) return spreadCall(n);
     const F = calleeFn(c);
     if (F) {
         const args = F.params.map((p, i) => {
@@ -824,6 +861,7 @@ function call(n) {
             if (c.computed) return { code: `${paren(o.code)}[${conv(ex(c.property), T.js)}].callArgs([${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js };
             return { code: `${paren(o.code)}.method(${swiftStrLit(c.property.name)}${args.map(a => ', ' + conv(a, T.js)).join('')})`, t: T.js };
         }
+        if ((ot.k === 'num' || ot.k === 'bool') && !c.computed) return { code: `${paren(conv(o, T.js))}.method(${swiftStrLit(c.property.name)}${args.map(a => ', ' + conv(a, T.js)).join('')})`, t: T.js };
         return unsupported(n, `method .${c.computed ? '[]' : c.property.name} on a ${ot.k} value`);
     }
     if (c.type === 'Identifier' && !c._b) {

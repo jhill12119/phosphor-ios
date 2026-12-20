@@ -91,6 +91,7 @@ final class JSObject {
     private var vals: [JS] = []
     private var index: [String: Int]?
     var call: (([JS]) -> JS)?                     // set for functions (a JS function is an object too)
+    var re: NSRegularExpression?                  // set for regular expressions (see JSRegExp.swift)
     init(_ p: [(String, JS)] = []) { keys.reserveCapacity(p.count); vals.reserveCapacity(p.count); for (k, v) in p { self[k] = v } }
     @inline(__always) private func find(_ k: String) -> Int? {
         if let ix = index { return ix[k] }
@@ -251,9 +252,12 @@ enum JS {
         fatalError("js2swift: not a function: \(self.s)")
     }
     // obj.m(args): the object's own function, or a built-in method of arrays, strings and maps
-    @discardableResult func method(_ m: String, _ args: JS...) -> JS {
+    @discardableResult func method(_ m: String, _ args: JS...) -> JS { methodArgs(m, args) }
+    @discardableResult func methodArgs(_ m: String, _ args: [JS]) -> JS {
         switch self {
-        case .obj(let o): return o[m].callArgs(args)
+        case .obj(let o):
+            if o.re != nil, let r = jsRegExpMethod(o, m, args) { return r }
+            return o[m].callArgs(args)
         case .arr(let a): return jsArrayMethod(a, m, args)
         case .nums(let a): return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)
         case .map(let mp):
@@ -268,8 +272,12 @@ enum JS {
             }
         case .str(let s): return jsStringMethod(s, m, args)
         case .num(let v):
-            if m == "toFixed" { return .str(String(format: "%.\(Int(args.first?.n ?? 0))f", v)) }
-            if m == "toString" { return .str(jsNumberToString(v)) }
+            if m == "toFixed" { return .str(jsToFixed(v, args.first?.n ?? 0)) }
+            if m == "toString" { let r = Int(args.first.map { $0.isNullish ? 10 : $0.n } ?? 10); return .str(r == 10 || v != v.rounded() ? jsNumberToString(v) : String(Int64(v), radix: r)) }
+            if m == "toPrecision" { return .str(String(format: "%.\(Int(args.first?.n ?? 6))g", v)) }
+            if m == "valueOf" { return self }
+        case .bool(let b):
+            if m == "toString" { return .str(b ? "true" : "false") }
         default: break
         }
         fatalError("js2swift: no method \(m) on \(typeOf)")
@@ -342,7 +350,9 @@ func jsStringMethod(_ s: String, _ m: String, _ args: [JS]) -> JS {
         let w = Int(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
         var out = s; while out.utf16.count < w { out = p + out }; return .str(String(out.suffix(max(w, s.count))))
     case "repeat": return .str(String(repeating: s, count: max(0, Int(args.first?.n ?? 0))))
-    default: fatalError("js2swift: no string method \(m)")
+    default:
+        if let r = jsStringRegexMethod(s, m, args) { return r }
+        fatalError("js2swift: no string method \(m)")
     }
 }
 
@@ -402,6 +412,27 @@ func jsKeys(_ v: JS) -> [String] {
     default: return []
     }
 }
+// {...src}: the source's own enumerable properties, copied in order (arrays by index, strings by character)
+func jsCopyProps(_ o: JSObject, _ src: JS) {
+    switch src {
+    case .obj(let s): for k in s.keys { o[k] = s[k] }
+    case .arr, .nums, .str: for (i, v) in jsIter(src).enumerated() { o[String(i)] = v }
+    default: break
+    }
+}
+// n.toFixed(d): JS rounds the exact binary value, as printf does
+func jsToFixed(_ v: Double, _ d: Double) -> String {
+    if v.isNaN { return "NaN" }
+    if abs(v) >= 1e21 { return jsNumberToString(v) }
+    return String(format: "%.\(max(0, min(100, Int(d))))f", v == 0 ? 0 : v)   // (-0).toFixed(1) is "0.0"; (-0.001).toFixed(1) is "-0.0"
+}
+func jsNewMap(_ src: JS, set: Bool) -> JS {
+    let m = JSMap(set: set)
+    for v in jsIter(src) { if set { m.set(v, v) } else { m.set(v[0.0], v[1.0]) } }
+    return .map(m)
+}
+// new C(args) for a constructor the host provides: a function on jsGlobal that returns the new object
+func jsConstruct(_ c: JS, _ args: [JS]) -> JS { c.callArgs(args) }
 func jsAtob(_ s: String) -> String {
     guard let d = Data(base64Encoded: s, options: .ignoreUnknownCharacters) else { return "" }
     return String(d.map { Character(Unicode.Scalar($0)) })

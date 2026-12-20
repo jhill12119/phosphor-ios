@@ -103,9 +103,15 @@ exports.call = function (objNode, prop, objT, argT, node, o, args) {
 
 exports.spreadCall = function (callee, node) {
     const a = node.arguments;
-    if (unresolved(callee.object, 'Math') && /^(min|max|hypot)$/.test(callee.property.name) && a.length === 1) {
-        const e = H.ex(a[0].argument);
-        return { code: `js${callee.property.name[0].toUpperCase() + callee.property.name.slice(1)}A(${paren(H.conv(e, ty('nums')))}.a)`, t: ty('num') };
+    if (unresolved(callee.object, 'Math') && /^(min|max|hypot)$/.test(callee.property.name)) {
+        // Math.max(a, ...b): the numbers as one [Double]
+        const parts = []; let run = [];
+        for (const x of a) {
+            if (x.type === 'SpreadElement') { if (run.length) parts.push(`[${run.join(', ')}]`); run = []; parts.push(`${paren(H.conv(H.ex(x.argument), ty('nums')))}.a`); }
+            else run.push(H.conv(H.ex(x), ty('num')));
+        }
+        if (run.length) parts.push(`[${run.join(', ')}]`);
+        return { code: `js${callee.property.name[0].toUpperCase() + callee.property.name.slice(1)}A(${parts.join(' + ')})`, t: ty('num') };
     }
     return null;
 };
@@ -125,6 +131,13 @@ exports.construct = function (node, argT, args) {
     }
     if (c.name === 'Map' && argT.length === 0) return { t: ty('js'), code: emit ? 'JS.map(JSMap())' : undefined };
     if (c.name === 'Set' && argT.length === 0) return { t: ty('js'), code: emit ? 'JS.map(JSMap(set: true))' : undefined };
+    // Map and Set from an iterable; a WeakMap is a Map here (keys by identity, never collected while the program lives)
+    if (/^(Map|Set|WeakMap|WeakSet)$/.test(c.name) && argT.length <= 1)
+        return { t: ty('js'), code: emit ? `jsNewMap(${args.length ? H.conv(args[0], ty('js')) : 'JS.undefined'}, set: ${/Set/.test(c.name)})` : undefined };
+    if (c.name === 'RegExp' && argT.length >= 1)
+        return { t: ty('js'), code: emit ? `jsRegExp(${H.conv(args[0], ty('js'))}.s, ${args[1] ? H.conv(args[1], ty('js')) + '.s' : '""'})` : undefined };
+    if (/^(Error|TypeError|RangeError)$/.test(c.name))
+        return { t: ty('js'), code: emit ? `JS.object([("name", ${JSON.stringify(c.name)}), ("message", ${args.length ? H.conv(args[0], ty('js')) : '""'})])` : undefined };
     if (c.name === 'Array' && argT.length === 1) return { t: ty('js'), code: emit ? `JS.array([JS](repeating: .undefined, count: Int(${H.conv(args[0], ty('num'))})))` : undefined };
     return null;
 };
