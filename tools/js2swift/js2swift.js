@@ -423,8 +423,12 @@ function paramDefaultT(F, i) {
 }
 
 const inferring = new Set();
+// Each function is walked once per pass (a call site reads the callee's types as they stand; the passes repeat until
+// nothing changes). Walking the callee again at every call made the work grow with the call graph's paths.
+let inferPass = 0;
 function inferFn(F) {
-    if (!F || inferring.has(F)) return;
+    if (!F || inferring.has(F) || F._pass === inferPass) return;
+    F._pass = inferPass;
     inferring.add(F);
     F.node.params.forEach((p, i) => { if (p.type === 'AssignmentPattern' && F.params[i]) F.params[i].tv.add(infer(p.right)); });
     if (F.isArrowExpr) { const t = infer(F.node.body); F.hasReturnValue = true; F.ret.add(t); }
@@ -1044,6 +1048,15 @@ function findFactory(ast, name) {
     return found;
 }
 
+function findIife(ast) {
+    for (const s of ast.body) {
+        const e = s.type === 'ExpressionStatement' ? s.expression : null;
+        const c = e && (e.type === 'CallExpression' ? e : e.type === 'UnaryExpression' && e.argument.type === 'CallExpression' ? e.argument : null);
+        if (c && /FunctionExpression|ArrowFunctionExpression/.test(c.callee.type)) return c.callee;
+    }
+    return null;
+}
+
 function emitUnit(U) {
     const F = U.F, lines = [];
     const params = U.F.node.params.map((p, i) => U.params[i]);
@@ -1092,7 +1105,10 @@ function main() {
         curFile = path.resolve(base, u.file);
         const src = fs.readFileSync(curFile, 'utf8');
         const ast = acorn.parse(src, { ecmaVersion: 2022, sourceType: 'script', locations: true });
-        const fn = findFactory(ast, u.factory);
+        // "factory": a named function; "(script)": the whole file is the unit (a plain script's globals are its
+        // members); "(iife)": the file's first top-level (function () { ... })() / (() => { ... })()
+        const fn = u.factory === '(script)' ? { params: [], body: { type: 'BlockStatement', body: ast.body, loc: ast.loc }, loc: ast.loc }
+            : u.factory === '(iife)' ? findIife(ast) : findFactory(ast, u.factory);
         if (!fn) throw new Error(`no function ${u.factory} in ${u.file}`);
         const top = new Scope(null, null, ast); top.fnScope = top;
         const fns = analyse({ type: 'BlockStatement', body: [{ type: 'FunctionDeclaration', id: { type: 'Identifier', name: u.factory }, params: fn.params, body: fn.body, loc: fn.loc }] }, top);
@@ -1110,7 +1126,7 @@ function main() {
     for (const U of UNITS) for (const b of U.scope.vars.values()) { const f = bindingFn(b); if (f) for (const p of f.params) if (p) addArg(p, T.js); }
     for (;;) {
         do {
-            changed = false; rounds++;
+            changed = false; rounds++; inferPass++;
             for (const U of UNITS) { curFile = U.path; inferFn(U.F); for (const f of U.fns) inferFn(f); }
         } while (changed && rounds < 80);
         // parameters handed JS values: a Double where every use is numeric, else a JS value
@@ -1125,6 +1141,7 @@ function main() {
         if (!promoted || rounds >= 80) break;
     }
     report.unsupported.length = 0;
+    inferPass++;
     for (const U of UNITS) {
         curFile = U.path;
         const code = emitUnit(U);
