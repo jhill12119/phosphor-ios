@@ -21,7 +21,10 @@
         "phosphor.js": {
           "Engine": "PH_Engine"
         }
-      }
+      },
+      "workers": [
+        "worldmap.js"
+      ]
     }
   ]
 }

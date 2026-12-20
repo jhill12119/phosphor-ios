@@ -112,6 +112,7 @@ if let n = parityFrames {
     do {
         let c = jsGlobal["document"].method("getElementById", "wmMini")
         print("minimap: \(c.isNullish ? "no #wmMini" : "display \(c["style"]["display"].s), \(c["width"].n)x\(c["height"].n)")")
+        print("minimap: worldMap=\(jsGlobal["JSON"].method("stringify", game.project["ui"]["worldMap"]).s) mode=\(game.mode.s) terr=\(game.terr.truthy) stage=\(game.terrStage().truthy) bayMapOn=\(jsGlobal["bayMapOn"].asObj != nil)")
         if let (img, v) = JSCanvas.image(of: c) {
             let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: "shots/minimap.png") as CFURL, UTType.png.identifier as CFString, 1, nil)!
             CGImageDestinationAddImage(dst, img, nil); CGImageDestinationFinalize(dst)

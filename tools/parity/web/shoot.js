@@ -174,6 +174,7 @@ function shim(seed) {
         const url = await page.evaluate(() => { const c = document.getElementById('wmMini'); return c && c.width ? c.toDataURL('image/png') : null; });
         if (url) { fs.writeFileSync(path.join(out, 'minimap.png'), Buffer.from(url.split(',')[1], 'base64')); console.log('shot minimap.png'); }
         else console.log('minimap: none');
+        console.log('minimap: ' + await page.evaluate(() => { try { return 'worldMap=' + JSON.stringify(project.ui && project.ui.worldMap) + ' mode=' + mode + ' terr=' + !!terr + ' stage=' + !!terrStage() + ' bayMapOn=' + !!window.bayMapOn + ' display=' + document.getElementById('wmMini').style.display; } catch (e) { return String(e); } }));
     }
     // what the page is: a whole-page shot and a few facts, for when the canvas shot is empty
     await page.screenshot({ path: path.join(out, 'page.png') });

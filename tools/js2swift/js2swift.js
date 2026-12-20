@@ -1670,7 +1670,12 @@ function main() {
         let ast;
         if (u.program) {
             curFile = path.resolve(base, u.program[0]);
-            const asts = u.program.map(f => workerTemplates(acorn.parse(fs.readFileSync(path.resolve(base, f), 'utf8'), { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: path.basename(f) }), path.basename(f)));
+            // "workers": the files whose worker sources become functions (workerTemplates). A worker runs on the main
+            // thread, a message at a time; a file that has its own time-sliced way without workers (flora.js) does
+            // better with that, so only files that have none are listed
+            const wk = new Set(u.workers || []);
+            const asts = u.program.map(f => { const a = acorn.parse(fs.readFileSync(path.resolve(base, f), 'utf8'), { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: path.basename(f) });
+                return wk.has(path.basename(f)) ? workerTemplates(a, path.basename(f)) : a; });
             ast = { type: 'Program', body: programBody(u.program, asts, u.host || {}), loc: asts[0].loc };
             u.factory = '(script)'; u.file = u.program.join(' ');
         } else {
