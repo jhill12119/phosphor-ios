@@ -697,7 +697,7 @@ function ex(n) {                             // -> { code, t }
             // anything else is constructed by its value: the host's constructors (Image, WebSocket, Promise ...) are
             // functions on jsGlobal that return the new object
             if (n.callee.type === 'Identifier' && n.callee._b && bindingFn(n.callee._b)) return unsupported(n, 'new ' + n.callee.name + ' (a constructor function)');
-            if (n.callee.type === 'Identifier' && /^(Float|Int|Uint|BigInt|BigUint)\w*Array$/.test(n.callee.name)) return unsupported(n, 'new ' + n.callee.name + ' (a view over a buffer)');
+            if (n.callee.type === 'Identifier' && /^(BigInt|BigUint)\w*Array$/.test(n.callee.name)) return unsupported(n, 'new ' + n.callee.name);
             return tryDyn({ code: `jsConstruct(${conv(ex(n.callee), T.js)}, [${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js });
         }
         case '_Code': return { code: n.code, t: n.t };
@@ -741,7 +741,7 @@ function member(n) {
     if (ot.k === 'nums') {
         if (prop === 'length') return { code: `${paren(o.code)}.length`, t: T.num };
         if (n.computed) return { code: `${paren(o.code)}[${conv(ex(n.property), T.num)}]`, t: T.num };
-        return unsupported(n, `.${prop} of a number array`);
+        return { code: `${paren(conv(o, T.js))}[${swiftStrLit(prop)}]`, t: T.js };      // .buffer, .byteLength: the runtime's
     }
     if (ot.k === 'num' || ot.k === 'bool') return { code: `${conv(o, T.js)}[${memberKey(n)}]`, t: T.js };
     return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : swiftStrLit(prop)}]`, t: T.js };

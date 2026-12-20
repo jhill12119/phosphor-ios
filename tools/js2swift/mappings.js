@@ -123,14 +123,15 @@ exports.construct = function (node, argT, args) {
     const c = node.callee, emit = !!args;
     if (c.type !== 'Identifier' || c._b) return null;
     if (TYPED[c.name]) {
-        if (argT.length > 1) return null;                    // views over a buffer: not supported
         const k = TYPED[c.name];
         if (!emit) return { t: ty('nums') };
+        // a view over a buffer: the runtime reads its bytes
+        if (argT.length > 1) return { t: ty('nums'), code: `jsTypedNew(${k}, ${args.map(a => H.conv(a, ty('js'))).join(', ')})` };
         if (!args.length) return { t: ty('nums'), code: `JSNums(count: 0, kind: ${k})` };
         const a = args[0], at = argT[0].k;
         if (at === 'num') return { t: ty('nums'), code: `JSNums(count: jsCount(${H.conv(a, ty('num'))}), kind: ${k})` };
         if (at === 'nums') return { t: ty('nums'), code: `JSNums(${paren(a.code)}.a, kind: ${k})` };
-        return { t: ty('nums'), code: `{ let v = ${H.conv(a, ty('js'))}; if case .num(let n) = v { return JSNums(count: jsCount(n), kind: ${k}) }; return JSNums(v.asNums.a, kind: ${k}) }()` };
+        return { t: ty('nums'), code: `jsTypedNew(${k}, ${H.conv(a, ty('js'))})` };
     }
     if (c.name === 'Map' && argT.length === 0) return { t: ty('js'), code: emit ? 'JS.map(JSMap())' : undefined };
     if (c.name === 'Set' && argT.length === 0) return { t: ty('js'), code: emit ? 'JS.map(JSMap(set: true))' : undefined };

@@ -1,0 +1,10 @@
+const u = new Uint8Array([1, 0, 255, 255, 0, 0, 128, 63]);
+const i16 = new Int16Array(u.buffer, 0, 2); console.log(Array.from(i16).join(), i16.length, u.buffer.byteLength, i16.byteLength);
+const f = new Float32Array(u.buffer.slice(4, 8)); console.log(f[0], f.length);
+const dv = new DataView(u.buffer); console.log(dv.getUint32(0, true), dv.getUint32(0), dv.getFloat32(4, true), dv.getInt16(2, true), dv.byteLength);
+const b = new ArrayBuffer(8), d2 = new DataView(b); d2.setFloat64(0, Math.PI, true);
+console.log(new Float64Array(b)[0], b.byteLength, b instanceof ArrayBuffer, u instanceof ArrayBuffer, u instanceof Uint8Array);
+console.log(new TextDecoder().decode(new TextEncoder().encode('héllo')), new TextEncoder().encode('é').join());
+const c = new Uint8ClampedArray([300, -5, 1.5, 2.5]); console.log(c.join(), new Int8Array([200, -200]).join(), new Float32Array([0.1])[0]);
+const bin = atob('AQID'), v = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) v[i] = bin.charCodeAt(i);
+console.log(v.join(), new Uint16Array(v.buffer.slice(0, 2))[0]);

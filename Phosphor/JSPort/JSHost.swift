@@ -380,7 +380,7 @@ enum JSHost {
             var p = JSONReader(text())
             return resolved(p.value())
         }
-        r["arrayBuffer"] = fn { _ in resolved(.nums(JSNums(data.map(Double.init), kind: .u8))) }
+        r["arrayBuffer"] = fn { _ in resolved(jsNewBuffer(Array(data))) }
         r["blob"] = fn { _ in resolved(.obj(obj("Blob", [("size", .num(Double(data.count)))]))) }
         let h = obj("Headers"); h["get"] = fn { a in headers[arg(a, 0).s.lowercased()].map { .str($0) } ?? .null }; h["has"] = fn { a in .bool(headers[arg(a, 0).s.lowercased()] != nil) }
         r["headers"] = .obj(h)
@@ -500,7 +500,7 @@ enum JSHost {
         }
         // no Worker: workers run JS source text, which a translated game cannot; the game's own no-worker paths run instead
         for t in ["WebSocket", "MutationObserver", "ResizeObserver", "IntersectionObserver", "SpeechSynthesisUtterance", "FontFace",
-                  "Blob", "File", "DecompressionStream", "TextEncoder", "TextDecoder", "AudioContext", "OfflineAudioContext", "URLSearchParams"] {
+                  "Blob", "File", "DecompressionStream", "AudioContext", "OfflineAudioContext", "URLSearchParams"] {
             g[t] = fn { a in let o = obj(t, [("readyState", 3), ("text", arg(a, 0))]); return .obj(o) }
         }
         // Web Audio, silent: the graph is built and nothing plays (sound on the device is its own step)
@@ -588,8 +588,23 @@ enum JSHost {
                 return .nums(JSNums(arg(a, 0).asNums.a, kind: k))
             }
         }
-        g["ArrayBuffer"] = fn { a in .nums(JSNums(count: max(0, jsInt(arg(a, 0).n)), kind: .u8)) }
-        g["DataView"] = fn { a in .obj(obj("DataView", [("buffer", arg(a, 0))])) }
+        g["ArrayBuffer"] = fn { a in let b = JSNums(count: max(0, jsInt(arg(a, 0).n)), kind: .u8); b.isBuffer = true; return .nums(b) }
+        g["DataView"] = fn { a in jsDataView(arg(a, 0), arg(a, 1), arg(a, 2)) }
+        // UTF-8 text from bytes and back
+        g["TextDecoder"] = fn { _ in
+            let o = obj("TextDecoder", [("encoding", "utf-8")])
+            o["decode"] = fn { a in
+                guard case .nums(let x) = arg(a, 0).norm else { return .str("") }
+                let bytes = x.isBuffer || x.kind == .u8 || x.kind == .u8c || x.kind == .i8 ? x.a.map { UInt8(truncatingIfNeeded: Int($0)) } : jsBytes(x)
+                return .str(String(decoding: bytes, as: UTF8.self))
+            }
+            return .obj(o)
+        }
+        g["TextEncoder"] = fn { _ in
+            let o = obj("TextEncoder", [("encoding", "utf-8")])
+            o["encode"] = fn { a in .nums(JSNums(Array(arg(a, 0).s.utf8).map(Double.init), kind: .u8)) }
+            return .obj(o)
+        }
 
         // fetch: the host's own files first (fetchHandler), else the network. With allowWrites off (the CI runner),
         // only GET goes out; a POST or the like is noted and answered 204, so a test run never writes to the servers.

@@ -101,6 +101,11 @@ final class JSNums {
     // A plain array the translator made for numbers that JS code then gave something else ([1, 2].push('x')): from
     // then on its items live here, as any JS array's, and every JS-level read and write goes here (JS.norm).
     var gen: JSArray?
+    // an ArrayBuffer: its bytes, one per item (a Uint8Array's storage). A typed array made over it (new Int16Array(buf,
+    // off, n)) reads the bytes then: a copy, so writes through one view are not seen through another (DataView reads
+    // and writes the buffer itself).
+    var isBuffer = false
+    var bytesPer: Int { switch kind { case .f64: return 8; case .f32, .i32, .u32: return 4; case .i16, .u16: return 2; default: return 1 } }
     func upgrade() -> JSArray { if let g = gen { return g }; let g = JSArray(a.map { .num($0) }); gen = g; return g }
     init(_ a: [Double] = [], kind: Kind = .f64) { self.kind = kind; self.a = kind == .f64 ? a : a.map { JSNums.store($0, kind) } }
     init(count: Int, kind: Kind) { self.kind = kind; a = [Double](repeating: 0, count: max(0, count)) }
@@ -135,10 +140,105 @@ final class JSNums {
     func fill(_ v: Double) -> JSNums { for i in a.indices { a[i] = JSNums.store(v, kind) }; return self }
     func slice(_ s: Double = 0, _ e: Double? = nil) -> JSNums {
         let n = a.count, lo = s < 0 ? max(0, n + Int(s)) : min(n, Int(s)), hi0 = e.map { $0 < 0 ? n + Int($0) : Int($0) } ?? n
-        return JSNums(lo < min(n, hi0) ? Array(a[lo..<min(n, hi0)]) : [], kind: kind)
+        let out = JSNums(lo < min(n, hi0) ? Array(a[lo..<min(n, hi0)]) : [], kind: kind)
+        out.isBuffer = isBuffer
+        return out
     }
     func set(_ src: JSNums, _ off: Double = 0) { for (i, v) in src.a.enumerated() { self[off + Double(i)] = v } }
 }
+
+// ---------------------------------------------------------------- binary data
+// the bytes of a typed array, little-endian as on every device the game runs on
+func jsBytes(_ x: JSNums) -> [UInt8] {
+    if x.kind == .u8 || x.kind == .u8c { return x.a.map { UInt8(truncatingIfNeeded: Int(jsToInt32($0))) } }
+    var out = [UInt8](); out.reserveCapacity(x.a.count * x.bytesPer)
+    func put<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { out.append(contentsOf: $0) } }
+    for v in x.a {
+        switch x.kind {
+        case .f64: put(v.bitPattern)
+        case .f32: put(Float(v).bitPattern)
+        case .i32: put(jsToInt32(v))
+        case .u32: put(jsToUint32(v))
+        case .i16: put(Int16(truncatingIfNeeded: jsToInt32(v)))
+        case .u16: put(UInt16(truncatingIfNeeded: jsToInt32(v)))
+        case .i8: put(Int8(truncatingIfNeeded: jsToInt32(v)))
+        default: put(UInt8(truncatingIfNeeded: jsToInt32(v)))
+        }
+    }
+    return out
+}
+// one value of a kind from the bytes at i
+@inline(__always) func jsReadBytes(_ b: UnsafeBufferPointer<UInt8>, _ i: Int, _ k: JSNums.Kind, little: Bool = true) -> Double {
+    func get<T: FixedWidthInteger>(_ t: T.Type) -> T {
+        var v: T = 0
+        for j in 0..<MemoryLayout<T>.size { v |= T(truncatingIfNeeded: b[i + (little ? j : MemoryLayout<T>.size - 1 - j)]) << (8 * j) }
+        return v
+    }
+    switch k {
+    case .f64: return Double(bitPattern: get(UInt64.self))
+    case .f32: return Double(Float(bitPattern: get(UInt32.self)))
+    case .i32: return Double(get(Int32.self))
+    case .u32: return Double(get(UInt32.self))
+    case .i16: return Double(get(Int16.self))
+    case .u16: return Double(get(UInt16.self))
+    case .i8: return Double(Int8(bitPattern: b[i]))
+    default: return Double(b[i])
+    }
+}
+// x.buffer: an ArrayBuffer with the typed array's bytes
+func jsBufferOf(_ v: JS) -> JS {
+    guard case .nums(let x) = v.norm else { return .undefined }
+    if x.isBuffer { return v }
+    let b = JSNums(jsBytes(x).map(Double.init), kind: .u8); b.isBuffer = true
+    return .nums(b)
+}
+func jsNewBuffer(_ bytes: [UInt8]) -> JS { let b = JSNums(bytes.map(Double.init), kind: .u8); b.isBuffer = true; return .nums(b) }
+// new Int16Array(x), new Int16Array(buffer, byteOffset, length)
+func jsTypedNew(_ k: JSNums.Kind, _ src: JS, _ off: JS = .undefined, _ len: JS = .undefined) -> JSNums {
+    switch src.norm {
+    case .num(let n): return JSNums(count: jsCount(n), kind: k)
+    case .nums(let x) where x.isBuffer || !off.isUndefinedJS:
+        let bytes = x.isBuffer ? x.a.map { UInt8(truncatingIfNeeded: Int($0)) } : jsBytes(x)
+        let o = off.isUndefinedJS ? 0 : max(0, jsInt(off.n))
+        let size = JSNums(count: 0, kind: k).bytesPer
+        let n = len.isUndefinedJS ? max(0, (bytes.count - o) / size) : max(0, min(jsInt(len.n), (bytes.count - o) / size))
+        var out = [Double](repeating: 0, count: n)
+        bytes.withUnsafeBufferPointer { b in for i in 0..<n { out[i] = jsReadBytes(b, o + i * size, k) } }
+        let r = JSNums(count: 0, kind: k); r.a = out; return r
+    case .undefined, .null: return JSNums(count: 0, kind: k)
+    default: return JSNums(src.asNums.a, kind: k)
+    }
+}
+extension JS { var isUndefinedJS: Bool { if case .undefined = self { return true }; return false } }
+// DataView over a buffer: reads and writes its bytes
+func jsDataView(_ buf: JS, _ off: JS, _ len: JS) -> JS {
+    guard case .nums(let b) = buf.norm else { return .undefined }
+    let base = off.isUndefinedJS ? 0 : max(0, jsInt(off.n)), n = len.isUndefinedJS ? b.a.count - base : jsInt(len.n)
+    let o = JSObject(); o.cls = "DataView"
+    o["buffer"] = buf; o["byteLength"] = .num(Double(n)); o["byteOffset"] = .num(Double(base))
+    let kinds: [(String, JSNums.Kind)] = [("Uint8", .u8), ("Int8", .i8), ("Uint16", .u16), ("Int16", .i16), ("Uint32", .u32), ("Int32", .i32), ("Float32", .f32), ("Float64", .f64)]
+    for (name, k) in kinds {
+        let size = JSNums(count: 0, kind: k).bytesPer
+        o["get" + name] = JS.fn { a in
+            let i = base + jsInt(arg(a, 0).n), little = arg(a, 1).truthy
+            guard i >= base, i + size <= base + n, i + size <= b.a.count else { jsRangeError("Offset is outside the bounds of the DataView"); return .undefined }
+            var bytes = [UInt8](repeating: 0, count: size)
+            for j in 0..<size { bytes[j] = UInt8(truncatingIfNeeded: Int(b.a[i + j])) }
+            return .num(bytes.withUnsafeBufferPointer { jsReadBytes($0, 0, k, little: little) })
+        }
+        o["set" + name] = JS.fn { a in
+            let i = base + jsInt(arg(a, 0).n), little = arg(a, 2).truthy
+            guard i >= base, i + size <= base + n, i + size <= b.a.count else { jsRangeError("Offset is outside the bounds of the DataView"); return .undefined }
+            var bytes = jsBytes(JSNums([arg(a, 1).n], kind: k))
+            if !little { bytes.reverse() }
+            for j in 0..<size { b.a[i + j] = Double(bytes[j]) }
+            return .undefined
+        }
+    }
+    return .obj(o)
+}
+func jsRangeError(_ m: String) { if jsPending == nil { jsPending = .object([("name", .str("RangeError")), ("message", .str(m))]) } }
+@inline(__always) func arg(_ a: [JS], _ i: Int) -> JS { i < a.count ? a[i] : .undefined }
 
 // ---------------------------------------------------------------- dynamic values
 // Objects keep their properties in insertion order in two arrays; small objects (the usual case) are searched
@@ -312,7 +412,11 @@ enum JS {
                 return .undefined
             case .nums(let a):
                 if case .num(let i) = k { if let j = jsIndex(i), j < a.a.count { return .num(a.a[j]) }; return .undefined }
-                if k.s == "length" { return .num(a.length) }
+                if k.s == "length" { return a.isBuffer ? .undefined : .num(a.length) }
+                if k.s == "byteLength" { return .num(Double(a.a.count * (a.isBuffer ? 1 : a.bytesPer))) }
+                if k.s == "buffer" { return jsBufferOf(self) }
+                if k.s == "BYTES_PER_ELEMENT" { return .num(Double(a.bytesPer)) }
+                if k.s == "byteOffset" { return .num(0) }
                 return .undefined
             case .str(let s):
                 if k.s == "length" { return .num(Double(s.utf16.count)) }
@@ -444,7 +548,7 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
     case "slice":
         let n = a.a.count, s = args.isEmpty ? 0 : jsInt(f.n), e = args.count > 1 ? jsInt(args[1].n) : n
         let lo = s < 0 ? max(0, n + s) : min(n, s), hi = e < 0 ? max(0, n + e) : min(n, e)
-        if let t = typed { return .nums(JSNums(lo < hi ? Array(t.a[lo..<hi]) : [], kind: t.kind)) }
+        if let t = typed { let r = JSNums(lo < hi ? Array(t.a[lo..<hi]) : [], kind: t.kind); r.isBuffer = t.isBuffer && m == "slice"; return .nums(r) }
         return .array(lo < hi ? Array(a.a[lo..<hi]) : [])
     case "concat": return .array(a.a + args.flatMap { v -> [JS] in switch v.norm { case .arr(let b): return b.a; case .nums(let b): return b.a.map { .num($0) }; default: return [v] } })
     case "sort":
@@ -689,11 +793,13 @@ func jsObjectRest(_ src: JS, _ named: [String]) -> JS {
 // x instanceof C, for the built-in kinds the runtime knows; anything else is false
 func jsInstanceOf(_ v: JS, _ c: String) -> Bool {
     switch (v, c) {
-    case (.arr, "Array"), (.nums, "Array"), (.obj, "Object"), (.arr, "Object"), (.map, "Object"): return true
+    case (.nums(let a), "ArrayBuffer"): return a.isBuffer
+    case (.nums(let a), "Array"): return !a.isBuffer
+    case (.arr, "Array"), (.obj, "Object"), (.arr, "Object"), (.map, "Object"): return true
     case (.map(let m), "Map"), (.map(let m), "WeakMap"): return !m.isSet
     case (.map(let m), "Set"), (.map(let m), "WeakSet"): return m.isSet
-    case (.nums(let a), _): return c == "Float32Array" && a.kind == .f32 || c == "Float64Array" && a.kind == .f64 || c == "Int32Array" && a.kind == .i32 ||
-        c == "Uint8Array" && a.kind == .u8 || c == "Uint8ClampedArray" && a.kind == .u8c || c == "Int8Array" && a.kind == .i8 || c == "Uint16Array" && a.kind == .u16 || c == "Int16Array" && a.kind == .i16 || c == "Uint32Array" && a.kind == .u32
+    case (.nums(let a), _): return !a.isBuffer && (c == "Float32Array" && a.kind == .f32 || c == "Float64Array" && a.kind == .f64 || c == "Int32Array" && a.kind == .i32 ||
+        c == "Uint8Array" && a.kind == .u8 || c == "Uint8ClampedArray" && a.kind == .u8c || c == "Int8Array" && a.kind == .i8 || c == "Uint16Array" && a.kind == .u16 || c == "Int16Array" && a.kind == .i16 || c == "Uint32Array" && a.kind == .u32)
     case (.obj(let o), "RegExp"): return o.re != nil
     case (.obj(let o), "Promise"): return o.promise != nil
     case (.obj(let o), "Function"): return o.call != nil

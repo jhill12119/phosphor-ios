@@ -21,7 +21,6 @@ func jsRandom() -> Double {
     return Double(t ^ (t >> 14)) / 4294967296
 }
 
-private func arg(_ a: [JS], _ i: Int) -> JS { i < a.count ? a[i] : .undefined }
 private func ns(_ fns: [(String, ([JS]) -> JS)]) -> JS { let o = JSObject(); for (k, f) in fns { o[k] = JS.fn(f) }; return .obj(o) }
 
 let jsNS_Object: JS = ns([
