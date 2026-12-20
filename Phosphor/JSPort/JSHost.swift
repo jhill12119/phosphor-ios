@@ -221,7 +221,7 @@ enum JSHost {
                     let dt = min((now - last) / 1000, 0.1)
                     last = now
                     if tick.asObj?.call != nil { tick.call(.num(dt), .num(now / 1000)) }
-                    e.method("render", scene, cam)
+                    JS.obj(e).method("render", scene, cam)
                     e["_raf"] = requestFrame(frame)
                     return .undefined
                 }
