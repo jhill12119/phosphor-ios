@@ -4,10 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       optimized: { description: "also build -O and time frames (slow)", type: boolean, default: false }
+      program: { description: "translate and run the whole game", type: boolean, default: true }
 jobs:
   # The whole game as one program (tools/js2swift/program.json): translate it, compile it with the runtime and the
   # headless host (Phosphor/JSPort), and run it (tools/js2swift/run): load time, frame time, what the host lacks.
   program:
+    if: inputs.program
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -36,6 +38,25 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: js2swift-program, path: "*.txt\nprog/*.swift\nshots/*.png" }
+
+  # Differential tests (tools/js2swift/conformance): small JS programs, node's output against the translated Swift's.
+  conformance:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Translate the cases
+        run: node tools/js2swift/conformance/run.js translate conf
+      - name: Compile
+        run: |
+          swiftc -Onone -j3 -o conf-bin Phosphor/JSPort/*.swift Phosphor/Water.swift conf/*.swift > conf-build.txt 2>&1 || true
+          grep -E ': error:' conf-build.txt | head -40
+      - name: Compare with node
+        run: |
+          test -x conf-bin && node tools/js2swift/conformance/run.js compare ./conf-bin || echo "no binary: see conf-build.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: js2swift-conformance, path: "report.txt\nconf-build.txt\nconf/*.swift\nconf/*.txt" }
 
   check:
     runs-on: macos-15

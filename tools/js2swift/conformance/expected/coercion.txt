@@ -1,0 +1,5 @@
+true true true false false true true
+10 52 5 NaN 2  12 string
+object undefined object function string big
+false true true false false d 0 d
+undefined undefined NaN {} [null]

@@ -1,0 +1,9 @@
+ok 1
+finally 1
+caught too big 3
+finally 3
+wrapped: too big 5
+type error true
+code 7
+h finally
+try

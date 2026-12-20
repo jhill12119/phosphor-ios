@@ -1,0 +1,5 @@
+World llo Hello|World [ 'a', 'b', '', 'c' ] [ 'a', 'b', 'c' ]
+--x ababab t! 4 8 72
+05/01/2024 baa bbb
+sum 3 and 1,2 true true true false
+camel_case_word [ 'x=1', 'y=2' ]
