@@ -114,7 +114,7 @@ exports.spreadCall = function (callee, node) {
             else run.push(H.conv(H.ex(x), ty('num')));
         }
         if (run.length) parts.push(`[${run.join(', ')}]`);
-        return { code: `js${callee.property.name[0].toUpperCase() + callee.property.name.slice(1)}A(${parts.join(' + ')})`, t: ty('num') };
+        return { code: `js${callee.property.name[0].toUpperCase() + callee.property.name.slice(1)}A(${parts.length > 1 ? 'jsCatD(' + parts.join(', ') + ')' : parts[0]})`, t: ty('num') };
     }
     return null;
 };

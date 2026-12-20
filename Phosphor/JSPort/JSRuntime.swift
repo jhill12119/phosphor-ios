@@ -441,6 +441,9 @@ func jsNewMap(_ src: JS, set: Bool) -> JS {
 }
 // new C(args) for a constructor the host provides: a function on jsGlobal that returns the new object
 func jsConstruct(_ c: JS, _ args: [JS]) -> JS { c.callArgs(args) }
+// [a] + jsIter(b) + ... without the + operator (its overloads make big expressions slow to type-check)
+func jsCat(_ parts: [JS]...) -> [JS] { var o = [JS](); for p in parts { o += p }; return o }
+func jsCatD(_ parts: [Double]...) -> [Double] { var o = [Double](); for p in parts { o += p }; return o }
 func jsObjectRest(_ src: JS, _ named: [String]) -> JS {
     let o = JSObject()
     if case .obj(let s) = src { for k in s.keys where !named.contains(k) { o[k] = s[k] } }

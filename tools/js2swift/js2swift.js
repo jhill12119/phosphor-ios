@@ -589,15 +589,17 @@ function ex(n) {                             // -> { code, t }
                 }
                 if (n.elements.some(e => e.type === 'SpreadElement')) {
                     const parts = n.elements.map(e => e.type === 'SpreadElement' ? (spreadRange(e.argument) ? `jsNumsRange(${conv(ex(e.argument.callee.object.arguments[0]), T.num)}).a` : `${paren(conv(ex(e.argument), T.nums))}.a`) : `[${conv(ex(e), T.num)}]`);
-                    return { code: `JSNums(${parts.join(' + ')})`, t: T.nums };
+                    return { code: `JSNums(jsCatD(${parts.join(', ')}))`, t: T.nums };
                 }
                 return { code: `JSNums([${n.elements.map(e => conv(ex(e), T.num)).join(', ')}])`, t: T.nums };
             }
             if (n.elements.some(e => e && e.type === 'SpreadElement')) {
                 const parts = n.elements.map(e => e && e.type === 'SpreadElement' ? `jsIter(${conv(ex(e.argument), T.js)})` : `[${e ? conv(ex(e), T.js) : 'JS.undefined'}]`);
-                return { code: `JS.array(${parts.join(' + ')})`, t: T.js };
+                return { code: `JS.array(jsCat(${parts.join(', ')}))`, t: T.js };
             }
-            return { code: `JS.array([${n.elements.map(e => e ? conv(ex(e), T.js) : 'JS.undefined').join(', ')}])`, t: T.js };
+            const els = n.elements.map(e => e ? conv(ex(e), T.js) : 'JS.undefined');
+            if (heavyLiteral(els)) return { code: `{ () -> JS in var l = [JS](); l.reserveCapacity(${els.length}); ${els.map(e => `l.append(${e})`).join('; ')}; return JS.array(l) }()`, t: T.js };
+            return { code: `JS.array([${els.join(', ')}])`, t: T.js };
         }
         case 'ObjectExpression': {
             const ps = [];
@@ -609,9 +611,10 @@ function ex(n) {                             // -> { code, t }
             }
             for (const p of n.properties) {
                 const k = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
-                ps.push(`(${swiftStrLit(k)}, ${conv(ex(p.value), T.js)})`);
+                ps.push([swiftStrLit(k), conv(ex(p.value), T.js)]);
             }
-            return { code: `JS.object([${ps.join(', ')}])`, t: T.js };
+            if (heavyLiteral(ps.map(x => x[1]))) return { code: `{ () -> JS in let o = JSObject(); ${ps.map(([k, v]) => `o[${k}] = ${v}`).join('; ')}; return JS.obj(o) }()`, t: T.js };
+            return { code: `JS.object([${ps.map(([k, v]) => `(${k}, ${v})`).join(', ')}])`, t: T.js };
         }
         case 'FunctionExpression': case 'ArrowFunctionExpression': {
             const F = n._fn;
@@ -683,6 +686,13 @@ function ex(n) {                             // -> { code, t }
         case 'ThisExpression': return thisDepth ? { code: 'JS.obj(jsThis)', t: T.js } : unsupported(n, 'this outside a class');
         default: return unsupported(n, n.type);
     }
+}
+
+// Swift type-checks a literal as one expression; with closures or nested literals inside, a big one takes it too
+// long. Those are built one statement at a time instead.
+function heavyLiteral(parts) {
+    const fns = parts.filter(p => p.includes('JS.fn {')).length, nested = parts.filter(p => /JS\.(object|array)\(/.test(p)).length;
+    return fns > 0 && parts.length > 1 || nested > 3 || parts.length > 24;
 }
 
 // the language's namespaces (Math.floor, Object.keys): not values of their own, the mapping table writes them
@@ -826,7 +836,7 @@ function argList(args) {
         else run.push(conv(ex(a), T.js));
     }
     flush();
-    return parts.length ? parts.join(' + ') : '[JS]()';
+    return parts.length > 1 ? `jsCat(${parts.join(', ')})` : parts.length ? parts[0] : '[JS]()';
 }
 function spreadCall(n) {
     const c = n.callee, list = () => argList(n.arguments);
