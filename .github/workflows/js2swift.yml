@@ -21,7 +21,7 @@ jobs:
       - name: Compile and run headless
         run: |
           start=$(date +%s)
-          swiftc -Onone -j3 -o islander Phosphor/JSPort/*.swift prog/*.swift tools/js2swift/run/main.swift > compile.txt 2>&1 || true
+          swiftc -Onone -j3 -o islander Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile.txt 2>&1 || true
           echo "compile took $(( $(date +%s) - start )) s" | tee -a compile.txt
           grep -E '^[^ ].*: error:' compile.txt | head -30
           test -x islander && (perl -e 'alarm shift; exec @ARGV' 400 lldb --batch -o run -k 'bt 30' -k quit -- ./islander 20 > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt
@@ -29,7 +29,7 @@ jobs:
         if: always() && inputs.optimized
         run: |
           start=$(date +%s)
-          swiftc -O -j3 -o islander-o Phosphor/JSPort/*.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
+          swiftc -O -j3 -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
           echo "optimized compile took $(( $(date +%s) - start )) s" | tee -a compile-o.txt
           grep -E '^[^ ].*: error:' compile-o.txt | head -10
           test -x islander-o && (perl -e 'alarm shift; exec @ARGV' 300 ./islander-o 30 > run-o.txt 2>&1; echo "exit $?" >> run-o.txt); tail -30 run-o.txt

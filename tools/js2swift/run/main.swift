@@ -39,10 +39,10 @@ if let dev = MTLCreateSystemDefaultDevice(), let src = try? String(contentsOfFil
                 pass.colorAttachments[0].texture = color; pass.colorAttachments[0].storeAction = .store
                 pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
                 pass.depthAttachment.texture = depth; pass.depthAttachment.loadAction = .clear; pass.depthAttachment.clearDepth = 1
-                let cmd = queue.makeCommandBuffer()!, enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
+                let cmd = queue.makeCommandBuffer()!
                 let t = jsNow()
-                r.encode(scene: JSHost.lastScene, camera: JSHost.lastCamera, enc: enc, size: CGSize(width: W, height: H), time: Float(t / 1000))
-                enc.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
+                r.encode(scene: JSHost.lastScene, camera: JSHost.lastCamera, pass: pass, cmd: cmd, size: CGSize(width: W, height: H), time: Float(t / 1000))
+                cmd.commit(); cmd.waitUntilCompleted()
                 if let e = cmd.error { print("GPU error \(name): \(e)") }
                 var px = [UInt8](repeating: 0, count: W * H * 4)
                 color.getBytes(&px, bytesPerRow: W * 4, from: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0)

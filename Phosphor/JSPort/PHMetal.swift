@@ -8,8 +8,10 @@ import simd
 // the app's hand-ported shaders (Shaders.metal): the sky, lit meshes, the terrain with its texture layers, and
 // instanced plants. Geometry is uploaded once per geo object and kept until the game drops it (dropGeometry).
 //
-// Not here yet (phosphor.js draws them; this draws without them): shadows, material textures, water's refraction
-// and reflections, outlines, infinite tiling, point lights past the first, post effects, high graphics.
+// Water (a material with refract2, or waves and opacity under 1) draws last, with Water.swift's frame grab and
+// Shaders.metal waterVS / waterFS, as the hand-ported Islander does; tiled meshes (m.tiling) draw as instances.
+// Not here yet (phosphor.js draws them; this draws without them): shadows, material textures, water's depth map
+// and mirror feed, outlines, point lights past the first, post effects, high graphics.
 
 struct PHFrameU {          // Shaders.metal Frame
     var viewProj = matrix_identity_float4x4, invViewProj = matrix_identity_float4x4
@@ -29,7 +31,9 @@ struct PHFloU { var mat = SIMD4<Float>(0.15, 16, 0, 0), fade = SIMD4<Float>() }
 final class PHMetal {
     let dev: MTLDevice
     private let skyPipe: MTLRenderPipelineState, meshPipe: MTLRenderPipelineState, meshBlendPipe: MTLRenderPipelineState
-    private let terrainPipe: MTLRenderPipelineState, floraPipe: MTLRenderPipelineState
+    private let terrainPipe: MTLRenderPipelineState, floraPipe: MTLRenderPipelineState, waterPipe: MTLRenderPipelineState
+    private let passes: WaterPasses
+    private let blank: MTLTexture                 // bound where the water's depth map and mirror feed are not drawn yet
     private let depthOn: MTLDepthStencilState, depthRead: MTLDepthStencilState, depthOff: MTLDepthStencilState
     private let sampler: MTLSamplerState
     private let zero: MTLBuffer
@@ -75,8 +79,13 @@ final class PHMetal {
             do { return try dev.makeRenderPipelineState(descriptor: d) } catch { print("PHMetal pipeline \(vs)/\(fs): \(error)"); return nil }
         }
         guard let s = pipe("skyVS", "skyFS", nil), let m = pipe("meshVS", "meshFS", meshVD), let mb = pipe("meshVS", "meshFS", meshVD, blend: true),
-              let t = pipe("terrainVS", "terrainFS", terVD), let f = pipe("floraVS", "floraFS", floVD) else { return nil }
-        skyPipe = s; meshPipe = m; meshBlendPipe = mb; terrainPipe = t; floraPipe = f
+              let t = pipe("terrainVS", "terrainFS", terVD), let f = pipe("floraVS", "floraFS", floVD),
+              let w = pipe("waterVS", "waterFS", meshVD, blend: true) else { return nil }
+        skyPipe = s; meshPipe = m; meshBlendPipe = mb; terrainPipe = t; floraPipe = f; waterPipe = w
+        passes = WaterPasses(dev)
+        let bd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: 1, height: 1, mipmapped: false)
+        bd.usage = .shaderRead
+        blank = dev.makeTexture(descriptor: bd)!
         func depthState(_ write: Bool, _ cmp: MTLCompareFunction) -> MTLDepthStencilState {
             let d = MTLDepthStencilDescriptor(); d.isDepthWriteEnabled = write; d.depthCompareFunction = cmp
             return dev.makeDepthStencilState(descriptor: d)!
@@ -135,8 +144,32 @@ final class PHMetal {
     func drop(_ geo: JS) { if case .obj(let o) = geo { geos[ObjectIdentifier(o)] = nil } }
 
     // ------------------------------------------------------------------ a frame
-    func encode(scene: JS, camera: JS, enc: MTLRenderCommandEncoder, size: CGSize, time: Float) {
+    // a water material, as phosphor.js decides its water path (uHQWater / doRefract)
+    private static func isWater(_ m: JS, _ mat: JS) -> Bool {
+        let op = mat["opacity"].isNullish ? 1 : mat["opacity"].n
+        return !m["_inst"].truthy && !mat["unlit"].truthy && (mat["refract2"].n > 0 || (mat["waveAmp"].n > 0 && op < 1))
+    }
+    // m.tiling: one copy per step round the camera, out to `extent` (phosphor.js: at most 63 a side, skips left out)
+    private static func tiles(_ m: JS, eye: SIMD3<Float>) -> [SIMD4<Float>]? {
+        let t = m["tiling"]
+        guard !t.isNullish, t["stepX"].n > 0.001, t["stepZ"].n > 0.001 else { return nil }
+        let sx = Float(t["stepX"].n), sz = Float(t["stepZ"].n), ext = Float(t["extent"].isNullish ? 140 : t["extent"].n)
+        let cols = min(2 * Int((ext / sx).rounded(.up)) + 1, 63), rows = min(2 * Int((ext / sz).rounded(.up)) + 1, 63)
+        let p = v3(m["position"])
+        let ci = Int(((eye.x - p.x) / sx).rounded()) - (cols - 1) / 2, ri = Int(((eye.z - p.z) / sz).rounded()) - (rows - 1) / 2
+        var skips = Set<SIMD2<Int>>()
+        if case .arr(let sk) = t["skips"] { for q in sk.a.prefix(8) { let f = floats(q); if f.count >= 2 { skips.insert([Int((f[0] / sx).rounded()), Int((f[1] / sz).rounded())]) } } }
+        var out: [SIMD4<Float>] = []
+        for r in 0..<rows { for c in 0..<cols where !skips.contains([ci + c, ri + r]) { out.append([Float(ci + c) * sx, 0, Float(ri + r) * sz, 0]) } }
+        return out
+    }
+    private func instBuffer(_ p: [SIMD4<Float>]) -> MTLBuffer? { dev.makeBuffer(bytes: p, length: max(p.count, 1) * 16, options: .storageModeShared) }
+
+    func encode(scene: JS, camera: JS, pass: MTLRenderPassDescriptor, cmd: MTLCommandBuffer, size: CGSize, time: Float) {
         draws = 0; skipped = [:]
+        let waters: [JS] = { if case .arr(let ms) = scene["meshes"] { return ms.a.filter { $0["visible"].truthy && PHMetal.isWater($0, $0["material"]) && $0["parts"].isNullish } }; return [] }()
+        var enc = passes.begin(pass, cmd, grabs: waters.isEmpty ? 0 : 1)
+        defer { enc.endEncoding() }
         let aspect = Float(size.width / max(size.height, 1))
         let proj = phPerspective(fovY: Float(camera["fov"].n), aspect: aspect, near: Float(camera["near"].n), far: Float(camera["far"].n))
         let view = PHMetal.m4(camera.method("view"))
@@ -184,9 +217,11 @@ final class PHMetal {
         enc.setFragmentSamplerState(sampler, index: 0)
 
         guard case .arr(let meshes) = scene["meshes"] else { return }
+        let waterIDs = Set(waters.compactMap { $0.asObj.map(ObjectIdentifier.init) })
         let lodBias = Float(1)
         for m in meshes.a {
             guard m["visible"].truthy else { skip("hidden"); continue }
+            if let o = m.asObj, waterIDs.contains(ObjectIdentifier(o)) { continue }      // drawn last
             let mat = m["material"]
             // auto LOD, as phosphor.js: the simplified geometry past each level's distance
             var geoV = m["geo"]
@@ -223,6 +258,7 @@ final class PHMetal {
                 continue
             }
             let model = PHMetal.m4(m["matrix"])
+            let tiled = PHMetal.tiles(m, eye: eye), tileBuf = tiled.flatMap(instBuffer)
             let parts: [JS] = { if case .arr(let p) = m["parts"] { return p.a }; return [.null] }()
             for part in parts {
                 let pm = part.isNullish ? mat : part["material"]
@@ -242,16 +278,51 @@ final class PHMetal {
                 let blend = opacity < 1
                 enc.setRenderPipelineState(blend ? meshBlendPipe : meshPipe); enc.setDepthStencilState(blend ? depthRead : depthOn)
                 enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.uv, offset: 0, index: 12)
-                enc.setVertexBuffer(zero, offset: 0, index: 3)
+                enc.setVertexBuffer(tileBuf ?? zero, offset: 0, index: 3)
                 enc.setVertexBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2); enc.setFragmentBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2)
-                draw(enc, g, instances: 1)
+                draw(enc, g, instances: tiled?.count ?? 1)
             }
         }
+        if !waters.isEmpty { enc = drawWater(waters, enc, cmd, pass, &F, eye: eye, size: size) }
     }
     static func describe(_ geo: JS) -> String {
         guard case .obj(let o) = geo else { return "geo is \(geo.typeOf)" }
         let p = o["pos"]
         switch p { case .nums(let a): return "pos nums \(a.a.count)"; case .arr(let a): return "pos array \(a.a.count)"; default: return "pos \(p.typeOf)" }
+    }
+    // the water, over a copy of the frame so far (refraction): creator.html's water object fields as material fields
+    private func drawWater(_ waters: [JS], _ encIn: MTLRenderCommandEncoder, _ cmd: MTLCommandBuffer, _ pass: MTLRenderPassDescriptor,
+                           _ F: inout PHFrameU, eye: SIMD3<Float>, size: CGSize) -> MTLRenderCommandEncoder {
+        let enc = passes.split(encIn, cmd, last: true)
+        enc.setVertexBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
+        enc.setFragmentBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
+        enc.setFrontFacing(.counterClockwise); enc.setCullMode(.none)
+        enc.setFragmentSamplerState(sampler, index: 0)
+        let vp = pass.colorAttachments[0].texture.map { SIMD2<Float>(Float($0.width), Float($0.height)) } ?? SIMD2(Float(size.width), Float(size.height))
+        for m in waters {
+            let mat = m["material"]
+            guard let g = gpu(m["geo"]) else { skip("water, no geometry"); continue }
+            func num(_ k: String, _ d: Float) -> Float { mat[k].isNullish ? d : Float(mat[k].n) }
+            let tint = PHMetal.floats(mat["waveTintColor"]), cloudC = PHMetal.floats(mat["cloudColor"])
+            var U = WaterU(color: PHMetal.v3(mat["color"], [0.08, 0.32, 0.55]), alpha: num("opacity", 1), waveAmp: num("waveAmp", 0),
+                           peak: num("waveTint", 0), refract: num("refract2", 0), cloud: num("cloud", 0),
+                           cloudColor: cloudC.count >= 3 ? SIMD3(cloudC[0], cloudC[1], cloudC[2]) : nil,
+                           tint: tint.count >= 3 ? SIMD3(tint[0], tint[1], tint[2]) : nil, reflect: num("reflect", 1))
+            U.refl.w = num("specular", 1.4); U.misc.x = num("shininess", 120)
+            U.misc.y = vp.x; U.misc.z = vp.y
+            var D = PHDrawU()
+            D.model = PHMetal.m4(m["matrix"]); D.normalM = D.model.inverse.transpose
+            let tiled = PHMetal.tiles(m, eye: eye) ?? [.zero]
+            guard let ib = instBuffer(tiled) else { continue }
+            enc.setRenderPipelineState(waterPipe); enc.setDepthStencilState(depthRead)
+            enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.uv, offset: 0, index: 12)
+            enc.setVertexBuffer(ib, offset: 0, index: 3)
+            enc.setVertexBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2)
+            enc.setVertexBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4); enc.setFragmentBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4)
+            enc.setFragmentTexture(passes.grab, index: 4); enc.setFragmentTexture(blank, index: 5); enc.setFragmentTexture(blank, index: 6)
+            draw(enc, g, instances: tiled.count)
+        }
+        return enc
     }
     private func draw(_ enc: MTLRenderCommandEncoder, _ g: GeoGPU, instances: Int) {
         guard g.count > 0 else { return }
