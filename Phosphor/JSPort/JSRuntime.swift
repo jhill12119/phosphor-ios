@@ -529,6 +529,7 @@ enum JS {
                 if m == "call" { if u { jsCurThis = t }; return self.callArgs(Array(args.dropFirst())) }
                 if m == "apply" { let l = args.count > 1 ? jsIter(args[1]) : []; if u { jsCurThis = t }; return self.callArgs(l) }
                 if m == "bind" { let pre = Array(args.dropFirst()); return JS.fn { if u { jsCurThis = t }; return self.callArgs(pre + $0) } }
+                if m == "toString" { return .str(jsFnToken(o)) }
             }
             let f = o[m]
             if let fo = f.asObj, fo.usesThis { jsCurThis = self }
@@ -894,6 +895,19 @@ let jsGlobal: JS = { let g = JS.object([]); g["Promise"] = jsPromiseConstructor(
 var jsHostMissingSeen: [String: Int] = [:]
 // the run harness sets this: calling what is not a function, or a method a value lacks, is counted, not fatal
 var jsLenientCalls = false
+// f.toString(): a translated function has no source; it gives a token standing for itself, which a worker made from
+// text holding it (JSHost.swift Worker, js2swift workerTemplates) turns back into the function
+private var jsFnTokens: [JSObject] = []
+func jsFnToken(_ o: JSObject) -> String {
+    if let i = jsFnTokens.firstIndex(where: { $0 === o }) { return "\u{1}fn:\(i)" }
+    jsFnTokens.append(o); return "\u{1}fn:\(jsFnTokens.count - 1)"
+}
+func jsFnFromToken(_ s: String) -> JS? {
+    let t = s.trimmingCharacters(in: CharacterSet(charactersIn: "() \n\t"))
+    guard t.hasPrefix("\u{1}fn:"), let i = Int(t.dropFirst(4)), i < jsFnTokens.count else { return nil }
+    return .obj(jsFnTokens[i])
+}
+
 func jsHostMissing(_ o: JSObject, _ m: String) {
     let k = (o.cls ?? "host") + "." + m
     if jsHostMissingSeen[k] == nil { print("host: no \(k)") }

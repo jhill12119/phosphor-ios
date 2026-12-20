@@ -95,6 +95,32 @@ enum JSHost {
         style["getPropertyValue"] = fn { a in let v = style[arg(a, 0).s]; return v.isNullish ? "" : v }
         style["removeProperty"] = fn { a in style.delete(arg(a, 0).s); return "" }
         o["style"] = .obj(style)
+        // Web Animations: nothing moves on the host; an animation ends after its duration, with fill forwards its last
+        // keyframe's styles staying on the element, and finished resolving then (the title page waits on it)
+        o["animate"] = fn { a in
+            let kf = arg(a, 0), opt = arg(a, 1)
+            let ms = opt.isNullish ? 0 : (opt.asObj != nil ? opt["duration"].n : opt.n) + (opt.asObj != nil && !opt["delay"].n.isNaN ? opt["delay"].n : 0)
+            var last: JS = .undefined
+            if case .arr(let l) = kf { last = l.a.last ?? .undefined }
+            else if case .obj(let k) = kf { let p = obj("Keyframe"); for key in k.keys { let v = k[key]; if case .arr(let l) = v { p[key] = l.a.last ?? .undefined } else { p[key] = v } }; last = .obj(p) }
+            let keep = ["forwards", "both"].contains(opt["fill"].s)
+            let an = obj("Animation", [("playState", "running"), ("currentTime", 0)])
+            var cancelled = false
+            let (done, st) = jsNewPromise()
+            an["finished"] = done
+            _ = jsGlobal["setTimeout"].call(fn { _ in
+                    if cancelled { return .undefined }
+                    if keep, case .obj(let k) = last { for key in k.keys where !["offset", "easing", "composite"].contains(key) { style[key] = k[key] } }
+                    an["playState"] = "finished"
+                    let f = an["onfinish"]; if f.asObj?.call != nil { f.call() }
+                    st.resolve(.obj(an)); return .undefined
+                }, .num(ms.isFinite ? max(0, ms) : 0))
+            an["cancel"] = fn { _ in cancelled = true; an["playState"] = "idle"; return .undefined }
+            an["finish"] = fn { _ in .undefined }; an["pause"] = fn { _ in .undefined }; an["play"] = fn { _ in .undefined }
+            an["commitStyles"] = fn { _ in if case .obj(let k) = last { for key in k.keys where key != "offset" { style[key] = k[key] } }; return .undefined }
+            return .obj(an)
+        }
+        o["getAnimations"] = fn { _ in .array([]) }
         o["dataset"] = .obj(obj("DOMStringMap"))
         var classes: [String] = []
         let cl = obj("ClassList")
@@ -160,7 +186,7 @@ enum JSHost {
             var ctx2d: JS?, gl: JS?
             o["getContext"] = fn { a in
                 let kind = arg(a, 0).s
-                if kind == "2d" { if ctx2d == nil { ctx2d = context2D(.obj(o)) }; return ctx2d! }
+                if kind == "2d" { if ctx2d == nil { ctx2d = (canvas2DHook ?? context2D)(.obj(o)) }; return ctx2d! }
                 if kind.hasPrefix("webgl") { if gl == nil { gl = glStub(.obj(o)) }; return gl! }
                 return .null
             }
@@ -293,6 +319,8 @@ enum JSHost {
     static func jsCamel(_ s: String) -> String { let p = s.split(separator: "-"); return p.enumerated().map { $0 == 0 ? String($1) : $1.prefix(1).uppercased() + $1.dropFirst() }.joined() }
 
     // the 2D context: it keeps its state; drawing is not done yet (a CoreGraphics one replaces this)
+    // a drawing 2D context (JSCanvas, on Apple platforms) in place of the no-op one below
+    static var canvas2DHook: ((JS) -> JS)?
     static func context2D(_ canvas: JS) -> JS {
         let c = obj("CanvasRenderingContext2D", [("canvas", canvas), ("fillStyle", "#000"), ("strokeStyle", "#000"), ("lineWidth", 1),
                                                    ("font", "10px sans-serif"), ("textAlign", "start"), ("textBaseline", "alphabetic"), ("globalAlpha", 1)])
@@ -428,6 +456,62 @@ enum JSHost {
     static func cancelFrame(_ id: JS) { rafs.removeAll { Double($0.0) == id.n } }
 
     // ------------------------------------------------------------------ window
+    // ---- Workers. js2swift makes a worker's source text into a function (workerTemplates); __workerSource keeps it
+    // with the values its text held and gives back a token, which Blob and URL.createObjectURL carry to Worker. A
+    // worker runs on the main thread, a message at a time, each in its own turn as a worker's would arrive. A
+    // worker from any other text cannot run: new Worker throws, and the game's own no-worker way takes over.
+    private static var workerSources: [(f: JS, vals: [JS])] = []
+    private static func later(_ f: @escaping () -> Void) {
+        inFlight += 1
+        _ = jsGlobal["setTimeout"].call(JS.fn { _ in inFlight -= 1; f(); return .undefined }, 0)
+    }
+    private static func installWorkers(_ g: JS) {
+        g["__workerSource"] = fn { a in
+            var vals: [JS] = []
+            if case .arr(let v) = arg(a, 1) { vals = v.a }
+            workerSources.append((arg(a, 0), vals))
+            return .str("\u{1}worker:\(workerSources.count - 1)")
+        }
+        g["Blob"] = fn { a in .obj(obj("Blob", [("text", arg(a, 0)), ("size", 0), ("type", arg(a, 1)["type"])])) }
+        g["Worker"] = fn { a in
+            let url = arg(a, 0).s, p = "blob:\u{1}worker:"
+            guard url.hasPrefix(p), let i = Int(url.dropFirst(p.count)), i < workerSources.count else {
+                jsTypeError("Worker: only a translated worker's source can run (\(url.prefix(40)))"); return .undefined
+            }
+            // the values put into the text, as the text read them: numbers and booleans as they are, a function's
+            // source as the function, JSON as what it says
+            let vals: [JS] = workerSources[i].vals.map { v in
+                guard case .str(let s) = v else { return v }
+                if let f = jsFnFromToken(s) { return f }
+                return jsGlobal["JSON"].method("parse", v)
+            }
+            let w = obj("Worker"); addEvents(w)
+            var onmsg: JS = .undefined, alive = true
+            func deliver(_ ev: JS, _ type: String) {
+                if case .arr(let l) = w["_listeners"][type] { for f in l.a { f.call(ev); jsReportPending() } }
+                let on = w["on" + type]; if on.asObj?.call != nil { on.call(ev); jsReportPending() }
+            }
+            let post = fn { b in
+                let d = arg(b, 0)
+                later { if alive { deliver(.object([("data", d), ("type", "message")]), "message") } }
+                return .undefined
+            }
+            onmsg = workerSources[i].f.callArgs([post] + vals)
+            if let e = jsPending { jsPending = nil; later { deliver(.object([("message", e["message"]), ("error", e), ("type", "error")]), "error") } }
+            w["postMessage"] = fn { b in
+                let d = arg(b, 0)
+                later {
+                    guard alive, onmsg.asObj?.call != nil else { return }
+                    onmsg.call(.object([("data", d), ("type", "message")]))
+                    if let e = jsPending { jsPending = nil; deliver(.object([("message", e["message"]), ("error", e), ("type", "error")]), "error") }
+                }
+                return .undefined
+            }
+            w["terminate"] = fn { _ in alive = false; return .undefined }
+            return .obj(w)
+        }
+    }
+
     static func install() {
         let g = jsGlobal
         g["window"] = g; g["self"] = g; g["globalThis"] = g
@@ -538,9 +622,9 @@ enum JSHost {
         for t in ["KeyboardEvent", "PointerEvent", "MouseEvent", "Event", "CustomEvent", "TouchEvent"] {
             g[t] = fn { a in let e = obj(t, [("type", arg(a, 0))]); jsCopyProps(e, arg(a, 1)); e["preventDefault"] = fn { _ in .undefined }; e["stopPropagation"] = fn { _ in .undefined }; return .obj(e) }
         }
-        // no Worker: workers run JS source text, which a translated game cannot; the game's own no-worker paths run instead
+        installWorkers(g)
         for t in ["WebSocket", "MutationObserver", "ResizeObserver", "IntersectionObserver", "SpeechSynthesisUtterance", "FontFace",
-                  "Blob", "File", "DecompressionStream", "AudioContext", "OfflineAudioContext", "URLSearchParams"] {
+                  "File", "DecompressionStream", "AudioContext", "OfflineAudioContext", "URLSearchParams"] {
             g[t] = fn { a in let o = obj(t, [("readyState", 3), ("text", arg(a, 0))]); return .obj(o) }
         }
         // Web Audio, silent: the graph is built and nothing plays (sound on the device is its own step)
@@ -607,7 +691,10 @@ enum JSHost {
             u["searchParams"] = jsConstruct(g["URLSearchParams"], [])
             return .obj(u)
         }
-        g["URL"]["createObjectURL"] = fn { _ in "blob:islander" }
+        g["URL"]["createObjectURL"] = fn { a in       // a worker's source keeps its token in the URL
+            if case .arr(let parts) = arg(a, 0)["text"], let s = parts.a.first?.s, s.hasPrefix("\u{1}worker:") { return .str("blob:" + s) }
+            return "blob:islander"
+        }
         g["URL"]["revokeObjectURL"] = fn { _ in .undefined }
         g["createImageBitmap"] = fn { a in resolved(arg(a, 0)) }
         // IndexedDB is not there yet: open fails (onerror), so the game falls back to what it does without it

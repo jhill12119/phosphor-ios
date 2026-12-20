@@ -1470,6 +1470,44 @@ function findFactory(ast, name) {
 // declares is renamed in that file (S in build.js becomes S_build); property names and object keys are kept.
 // "host": { "phosphor.js": { "Engine": "PH_Engine" } }: those top-level declarations are not translated; the name is
 // bound to the host's value on jsGlobal instead (the WebGL engine is the Metal one in Swift)
+// Worker sources. A web game makes a worker from a template literal of JS text (`... onmessage = e => { ... } ...`)
+// whose ${...} put values into the text: numbers, JSON, a function's source. A translated game has no JS to run, so
+// such a template becomes the function its text is: function (__post, __wi0, ...) { var onmessage; const
+// postMessage = __post; <the text, each ${...} a parameter>; return onmessage; }, handed with the values to the
+// host's __workerSource (JSHost.swift), which returns the token a Blob and Worker then carry. A template whose
+// ${...} are not all plain values in the text (code put in as text) stays a string, and the game's no-worker way runs.
+function workerTemplates(ast, file) {
+    const walk = (n, fix) => {
+        if (!n || typeof n.type !== 'string') return;
+        for (const k of Object.keys(n)) {
+            const v = n[k];
+            if (Array.isArray(v)) v.forEach((c, i) => { if (c && typeof c.type === 'string') { const r = asWorker(c); if (r) v[i] = r; else walk(c); } });
+            else if (v && typeof v.type === 'string' && k !== 'loc') { const r = asWorker(v); if (r) n[k] = r; else walk(v); }
+        }
+    };
+    const asWorker = (t) => {
+        if (t.type !== 'TemplateLiteral' || !t.quasis.some(q => /\bonmessage\s*=/.test(q.value.cooked || ''))) return null;
+        const ps = t.expressions.map((_, i) => '__wi' + i);
+        const text = t.quasis.map((q, i) => (q.value.cooked || '') + (i < ps.length ? ps[i] : '')).join('');
+        const src = `(function (__post${ps.map(p => ', ' + p).join('')}) { var onmessage; const postMessage = __post;\n${text}\n;return onmessage; })`;
+        let fe;
+        try { fe = acorn.parse(src, { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: file }).body[0].expression; } catch (_) { return null; }
+        // every value must be read as a value (not inside a string, not code)
+        let code = false;
+        const seen = new Map(); const count = (n) => { if (!n || typeof n.type !== 'string') return; if (n.type === 'Identifier' && /^__wi\d+$/.test(n.name)) seen.set(n.name, (seen.get(n.name) || 0) + 1);
+            if (n.type === 'ExpressionStatement' && n.expression.type === 'Identifier' && /^__wi\d+$/.test(n.expression.name)) code = true;   // code put in as text
+            for (const k of Object.keys(n)) { const v = n[k]; if (k === 'loc') continue; if (Array.isArray(v)) v.forEach(count); else if (v && typeof v.type === 'string') count(v); } };
+        count(fe.body);
+        if (code || ps.some(p => !seen.get(p) || text.split(new RegExp(p + '(?!\\d)')).length - 1 !== seen.get(p))) return null;
+        const fix = (n) => { if (!n || typeof n.type !== 'string') return; n.loc = t.loc; for (const k of Object.keys(n)) { const v = n[k]; if (k === 'loc') continue; if (Array.isArray(v)) v.forEach(fix); else if (v && typeof v.type === 'string') fix(v); } };
+        fix(fe);
+        return { type: 'CallExpression', optional: false, loc: t.loc, callee: { type: 'Identifier', name: '__workerSource', loc: t.loc },
+            arguments: [fe, { type: 'ArrayExpression', elements: t.expressions, loc: t.loc }] };
+    };
+    walk(ast);
+    return ast;
+}
+
 function programBody(files, asts, host) {
     const declNames = s => s.type === 'FunctionDeclaration' || s.type === 'ClassDeclaration' ? [s.id.name]
         : s.type === 'VariableDeclaration' ? s.declarations.flatMap(d => d.id.type === 'Identifier' ? [d.id.name] : []) : [];
@@ -1632,7 +1670,7 @@ function main() {
         let ast;
         if (u.program) {
             curFile = path.resolve(base, u.program[0]);
-            const asts = u.program.map(f => acorn.parse(fs.readFileSync(path.resolve(base, f), 'utf8'), { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: path.basename(f) }));
+            const asts = u.program.map(f => workerTemplates(acorn.parse(fs.readFileSync(path.resolve(base, f), 'utf8'), { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: path.basename(f) }), path.basename(f)));
             ast = { type: 'Program', body: programBody(u.program, asts, u.host || {}), loc: asts[0].loc };
             u.factory = '(script)'; u.file = u.program.join(' ');
         } else {

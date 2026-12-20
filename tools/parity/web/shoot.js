@@ -169,6 +169,12 @@ function shim(seed) {
         await page.evaluate(() => { for (const [e, v] of window.__hid) e.style.visibility = v; });
         console.log('shot parity-wet.png');
     }
+    // the minimap's canvas (worldmap.js) as it is, for main.swift's minimap.png
+    {
+        const url = await page.evaluate(() => { const c = document.getElementById('wmMini'); return c && c.width ? c.toDataURL('image/png') : null; });
+        if (url) { fs.writeFileSync(path.join(out, 'minimap.png'), Buffer.from(url.split(',')[1], 'base64')); console.log('shot minimap.png'); }
+        else console.log('minimap: none');
+    }
     // what the page is: a whole-page shot and a few facts, for when the canvas shot is empty
     await page.screenshot({ path: path.join(out, 'page.png') });
     const facts = await page.evaluate(() => {

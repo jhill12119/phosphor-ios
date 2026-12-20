@@ -19,6 +19,7 @@ if parityFrames != nil {
     JSHost.viewport = (w: 1280, h: 800, scale: 1)
 }
 JSHost.install()
+JSCanvas.enable()              // the 2D canvas draws (the minimap, the world map)
 // the page's query: the Open World (Islander) by default
 let query = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "?openworld=1"
 jsGlobal["location"]["search"] = .str(query)
@@ -107,6 +108,16 @@ if let n = parityFrames {
         JSHost.advance(to: t3); JSHost.frame(now: t3); settle(); shot?("debug-water"); PHMetal.debugWater = 0
     }
     print("parity: \(n) frames, \(JSHost.renders) renders, \(JSHost.fetches) fetches")
+    // the minimap's canvas (worldmap.js), compared with the web's (shoot.js minimap.png)
+    do {
+        let c = jsGlobal["document"].method("getElementById", "wmMini")
+        print("minimap: \(c.isNullish ? "no #wmMini" : "display \(c["style"]["display"].s), \(c["width"].n)x\(c["height"].n)")")
+        if let (img, v) = JSCanvas.image(of: c) {
+            let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: "shots/minimap.png") as CFURL, UTType.png.identifier as CFString, 1, nil)!
+            CGImageDestinationAddImage(dst, img, nil); CGImageDestinationFinalize(dst)
+            print("shot minimap.png: \(v) draws")
+        } else { print("minimap: nothing drawn") }
+    }
     // the GPU's time for the frame, with the sun's shadow passes and without (median of 20 each, 1280x800, 1 sample)
     if let g = gpuMs {
         func med(_ a: [Double]) -> Double { let s = a.sorted(); return s.isEmpty ? 0 : s[s.count / 2] }

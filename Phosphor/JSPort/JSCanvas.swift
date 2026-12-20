@@ -1,0 +1,306 @@
+#if canImport(CoreGraphics) && canImport(CoreText)
+import CoreGraphics
+import CoreText
+import Foundation
+
+// The 2D canvas, drawn with CoreGraphics: what a game draws with getContext('2d') (the world map, the minimap) lands in
+// a bitmap the size of the canvas, which the app shows (JSCanvas.image) and drawImage can draw from. The canvas's
+// coordinates (y down, the current transform, save and restore, clip) are kept on the CoreGraphics context itself.
+// JSCanvas.enable() puts it in place of the host's no-op context (JSHost.canvas2DHook); without it (Linux), the
+// no-op one stays.
+enum JSCanvas {
+    static func enable() {
+        JSHost.canvas2DHook = { make($0) }
+        jsGlobal["ImageData"] = JSHost.fn { a in                     // new ImageData(data, w, h) or (w, h)
+            if case .nums = a.first ?? .undefined { return imageData(arg(a, 0), arg(a, 1).n, arg(a, 2).isNullish ? arg(a, 0)["length"].n / 4 / max(1, arg(a, 1).n) : arg(a, 2).n) }
+            let w = arg(a, 0).n, h = arg(a, 1).n
+            return imageData(.nums(JSNums(count: jsInt(w * h * 4), kind: .u8c)), w, h)
+        }
+    }
+    private static func arg(_ a: [JS], _ i: Int) -> JS { i < a.count ? a[i] : .undefined }
+    static func imageData(_ data: JS, _ w: Double, _ h: Double) -> JS {
+        .object([("data", data), ("width", .num(w)), ("height", .num(h)), ("colorSpace", "srgb")])
+    }
+
+    // ---- the bitmaps, by canvas
+    final class Backing {
+        let ctx: CGContext, w: Int, h: Int
+        var version = 0
+        var transform = CGAffineTransform.identity                  // the canvas's own (y down)
+        var stack: [CGAffineTransform] = []
+        init?(_ w: Int, _ h: Int) {
+            guard w > 0, h > 0, let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx = c; self.w = w; self.h = h
+            c.translateBy(x: 0, y: CGFloat(h)); c.scaleBy(x: 1, y: -1)   // y down, as a canvas
+            c.saveGState()                                             // the state a size change starts again from
+        }
+    }
+    private final class Weak { weak var o: JSObject?; let b: Backing; init(_ o: JSObject, _ b: Backing) { self.o = o; self.b = b } }
+    private static var backings: [ObjectIdentifier: Weak] = [:]
+    // the canvas's bitmap, made again (cleared) when its width or height changed, as a canvas's is
+    static func backing(_ canvas: JS) -> Backing? {
+        guard case .obj(let o) = canvas else { return nil }
+        let w = max(0, jsInt(o["width"].n)), h = max(0, jsInt(o["height"].n)), k = ObjectIdentifier(o)
+        if let e = backings[k], e.o === o, e.b.w == w, e.b.h == h { return e.b }
+        guard let b = Backing(w, h) else { return nil }
+        backings[k] = Weak(o, b)
+        if backings.count > 64 { backings = backings.filter { $0.value.o != nil } }
+        return b
+    }
+    // what the app shows: the canvas's picture now, and a number that changes when it does
+    static func image(of canvas: JS) -> (CGImage, Int)? {
+        guard case .obj(let o) = canvas, let e = backings[ObjectIdentifier(o)], e.o === o, let img = e.b.ctx.makeImage() else { return nil }
+        return (img, e.b.version)
+    }
+    static func version(of canvas: JS) -> Int? {
+        guard case .obj(let o) = canvas, let e = backings[ObjectIdentifier(o)], e.o === o else { return nil }
+        return e.b.version
+    }
+
+    // ImageData and bitmaps made from it: their picture, made once (the data of a worker's tile does not change)
+    private static var pics: [ObjectIdentifier: (o: Weak2, img: CGImage)] = [:]
+    private final class Weak2 { weak var n: JSNums?; init(_ n: JSNums) { self.n = n } }
+    static func cgImage(_ src: JS) -> CGImage? {
+        if src.asObj?["getContext"].asObj?.call != nil { return backing(src)?.ctx.makeImage() }    // a canvas
+        guard case .nums(let d) = src["data"] else { return nil }
+        let w = jsInt(src["width"].n), h = jsInt(src["height"].n)
+        guard w > 0, h > 0, d.a.count >= w * h * 4 else { return nil }
+        let k = ObjectIdentifier(d)
+        if let p = pics[k], p.o.n === d { return p.img }
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        d.a.withUnsafeBufferPointer { s in for i in 0..<(w * h * 4) { let v = s[i]; bytes[i] = v.isNaN ? 0 : UInt8(max(0, min(255, v))) } }
+        guard let prov = CGDataProvider(data: Data(bytes) as CFData),
+              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: prov, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        pics[k] = (Weak2(d), img)
+        if pics.count > 400 { pics = pics.filter { $0.value.o.n != nil } }
+        return img
+    }
+
+    // CSS colors: #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), and a few names
+    static func color(_ s: String) -> CGColor? {
+        let t = s.trimmingCharacters(in: .whitespaces).lowercased()
+        func c(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: a) }
+        if t.hasPrefix("#") {
+            let h = Array(t.dropFirst()); func v(_ x: ArraySlice<Character>) -> Double { Double(Int(String(x), radix: 16) ?? 0) }
+            switch h.count {
+            case 3, 4: let a = h.count == 4 ? v(h[3...3]) / 15 : 1; return c(v(h[0...0]) / 15, v(h[1...1]) / 15, v(h[2...2]) / 15, a)
+            case 6, 8: let a = h.count == 8 ? v(h[6...7]) / 255 : 1; return c(v(h[0...1]) / 255, v(h[2...3]) / 255, v(h[4...5]) / 255, a)
+            default: return nil
+            }
+        }
+        if t.hasPrefix("rgb") || t.hasPrefix("hsl"), let o = t.firstIndex(of: "("), let e = t.lastIndex(of: ")") {
+            let parts = t[t.index(after: o)..<e].split(whereSeparator: { $0 == "," || $0 == " " || $0 == "/" }).map { String($0) }
+            func num(_ p: String, _ scale: Double) -> Double { p.hasSuffix("%") ? (Double(p.dropLast()) ?? 0) / 100 : (Double(p) ?? 0) / scale }
+            guard parts.count >= 3 else { return nil }
+            let a = parts.count > 3 ? num(parts[3], 1) : 1
+            if t.hasPrefix("rgb") { return c(num(parts[0], 255), num(parts[1], 255), num(parts[2], 255), a) }
+            let H = (Double(parts[0].replacingOccurrences(of: "deg", with: "")) ?? 0) / 360, S = num(parts[1], 100), L = num(parts[2], 100)
+            func f(_ n: Double) -> Double { let k = (n + H * 12).truncatingRemainder(dividingBy: 12), A = S * min(L, 1 - L); return L - A * max(-1, min(k - 3, 9 - k, 1)) }
+            return c(f(0), f(8), f(4), a)
+        }
+        switch t {
+        case "white": return c(1, 1, 1); case "black": return c(0, 0, 0); case "transparent": return c(0, 0, 0, 0)
+        case "red": return c(1, 0, 0); case "green": return c(0, 0.5, 0); case "blue": return c(0, 0, 1)
+        case "yellow": return c(1, 1, 0); case "gray", "grey": return c(0.5, 0.5, 0.5); case "orange": return c(1, 0.647, 0)
+        default: return nil
+        }
+    }
+    // a CSS font: "700 11px system-ui, sans-serif", "bold 14px monospace", "12px Menlo"
+    static func font(_ s: String) -> CTFont {
+        var size = 10.0, weight = 400.0, mono = false
+        for w in s.split(separator: " ") {
+            let p = String(w).lowercased()
+            if p.hasSuffix("px"), let v = Double(p.dropLast(2)) { size = v }
+            else if let v = Double(p), v >= 100, v <= 1000 { weight = v }
+            else if p == "bold" || p == "bolder" { weight = 700 }
+            else if p.contains("mono") || p.contains("menlo") || p.contains("consolas") || p.contains("courier") { mono = true }
+        }
+        let w = CGFloat(weight <= 400 ? 0 : weight <= 500 ? 0.23 : weight <= 600 ? 0.3 : weight <= 700 ? 0.4 : weight <= 800 ? 0.56 : 0.62)
+        let attrs: [CFString: Any] = [kCTFontFamilyNameAttribute: mono ? "Menlo" : "Helvetica Neue", kCTFontTraitsAttribute: [kCTFontWeightTrait: w]]
+        let sys = CTFontCreateUIFontForLanguage(mono ? .userFixedPitch : .system, CGFloat(size), nil)
+        if let sys { return CTFontCreateCopyWithAttributes(sys, CGFloat(size), nil, CTFontDescriptorCreateWithAttributes([kCTFontTraitsAttribute: [kCTFontWeightTrait: w]] as CFDictionary)) }
+        return CTFontCreateWithFontDescriptor(CTFontDescriptorCreateWithAttributes(attrs as CFDictionary), CGFloat(size), nil)
+    }
+
+    // ---- the context
+    static func make(_ canvas: JS) -> JS {
+        let c = JSHost.obj("CanvasRenderingContext2D", [("canvas", canvas), ("fillStyle", "#000"), ("strokeStyle", "#000"), ("lineWidth", 1),
+                                                         ("font", "10px sans-serif"), ("textAlign", "start"), ("textBaseline", "alphabetic"), ("globalAlpha", 1),
+                                                         ("imageSmoothingEnabled", true), ("lineCap", "butt"), ("lineJoin", "miter"), ("globalCompositeOperation", "source-over")])
+        c.lenient = true
+        let fn = JSHost.fn
+        func B() -> Backing? { backing(canvas) }
+        func n(_ a: [JS], _ i: Int) -> CGFloat { let v = arg(a, i).n; return v.isFinite ? CGFloat(v) : 0 }
+        // the context's look from the JS properties, at each draw
+        func style(_ g: CGContext) {
+            g.setAlpha(CGFloat(c["globalAlpha"].isNullish ? 1 : c["globalAlpha"].n))
+            g.setFillColor(color(c["fillStyle"].s) ?? CGColor(gray: 0.5, alpha: 1))
+            g.setStrokeColor(color(c["strokeStyle"].s) ?? CGColor(gray: 0.5, alpha: 1))
+            g.setLineWidth(CGFloat(c["lineWidth"].n.isFinite ? c["lineWidth"].n : 1))
+            switch c["lineCap"].s { case "round": g.setLineCap(.round); case "square": g.setLineCap(.square); default: g.setLineCap(.butt) }
+            switch c["lineJoin"].s { case "round": g.setLineJoin(.round); case "bevel": g.setLineJoin(.bevel); default: g.setLineJoin(.miter) }
+            g.interpolationQuality = c["imageSmoothingEnabled"].truthy ? .high : .none
+            switch c["globalCompositeOperation"].s {
+            case "copy": g.setBlendMode(.copy); case "destination-out": g.setBlendMode(.destinationOut); case "lighter": g.setBlendMode(.plusLighter)
+            case "multiply": g.setBlendMode(.multiply); case "destination-over": g.setBlendMode(.destinationOver); case "source-atop": g.setBlendMode(.sourceAtop)
+            default: g.setBlendMode(.normal)
+            }
+        }
+        func changed(_ b: Backing) { b.version &+= 1 }
+        // the transform: CoreGraphics' CTM is kept as (the canvas's transform) x (the y flip)
+        func setT(_ b: Backing, _ m: CGAffineTransform) { b.ctx.concatenateCTM(m.concatenating(b.transform.inverted())); b.transform = m }
+        func mul(_ t: CGAffineTransform) { guard let b = B() else { return }; setT(b, t.concatenating(b.transform)) }
+        c["save"] = fn { _ in if let b = B() { b.ctx.saveGState(); b.stack.append(b.transform) }; return .undefined }
+        c["restore"] = fn { _ in if let b = B(), let t = b.stack.popLast() { b.ctx.restoreGState(); b.transform = t }; return .undefined }
+        c["translate"] = fn { a in mul(CGAffineTransform(translationX: n(a, 0), y: n(a, 1))); return .undefined }
+        c["rotate"] = fn { a in mul(CGAffineTransform(rotationAngle: n(a, 0))); return .undefined }
+        c["scale"] = fn { a in mul(CGAffineTransform(scaleX: n(a, 0), y: n(a, 1))); return .undefined }
+        c["transform"] = fn { a in mul(CGAffineTransform(a: n(a, 0), b: n(a, 1), c: n(a, 2), d: n(a, 3), tx: n(a, 4), ty: n(a, 5))); return .undefined }
+        c["setTransform"] = fn { a in
+            guard let b = B() else { return .undefined }
+            if a.count >= 6 { setT(b, CGAffineTransform(a: n(a, 0), b: n(a, 1), c: n(a, 2), d: n(a, 3), tx: n(a, 4), ty: n(a, 5))) }
+            else if case .obj(let m) = arg(a, 0) { setT(b, CGAffineTransform(a: CGFloat(m["a"].n), b: CGFloat(m["b"].n), c: CGFloat(m["c"].n), d: CGFloat(m["d"].n), tx: CGFloat(m["e"].n), ty: CGFloat(m["f"].n))) }
+            else { setT(b, .identity) }
+            return .undefined
+        }
+        c["resetTransform"] = fn { _ in if let b = B() { setT(b, .identity) }; return .undefined }
+        c["getTransform"] = fn { _ in let t = B()?.transform ?? .identity; return .object([("a", .num(t.a)), ("b", .num(t.b)), ("c", .num(t.c)), ("d", .num(t.d)), ("e", .num(t.tx)), ("f", .num(t.ty))]) }
+        // paths: CoreGraphics' current path, which fill, stroke and clip would use up; a canvas keeps it, so it is put back
+        func keep(_ b: Backing, _ f: (CGContext) -> Void) { let p = b.ctx.path; f(b.ctx); if let p { b.ctx.addPath(p) } }
+        c["beginPath"] = fn { _ in B()?.ctx.beginPath(); return .undefined }
+        c["closePath"] = fn { _ in if let g = B()?.ctx, !g.isPathEmpty { g.closePath() }; return .undefined }
+        c["moveTo"] = fn { a in B()?.ctx.move(to: CGPoint(x: n(a, 0), y: n(a, 1))); return .undefined }
+        c["lineTo"] = fn { a in if let g = B()?.ctx { if g.isPathEmpty { g.move(to: CGPoint(x: n(a, 0), y: n(a, 1))) } else { g.addLine(to: CGPoint(x: n(a, 0), y: n(a, 1))) } }; return .undefined }
+        c["rect"] = fn { a in B()?.ctx.addRect(CGRect(x: n(a, 0), y: n(a, 1), width: n(a, 2), height: n(a, 3))); return .undefined }
+        c["roundRect"] = fn { a in
+            let r = arg(a, 4); let rad: CGFloat = { if case .arr(let l) = r { return CGFloat(l.a.first?.n ?? 0) }; if case .nums(let l) = r { return CGFloat(l.a.first ?? 0) }; return CGFloat(r.n.isFinite ? r.n : 0) }()
+            let rc = CGRect(x: n(a, 0), y: n(a, 1), width: n(a, 2), height: n(a, 3)).standardized
+            let k = min(rad, rc.width / 2, rc.height / 2)
+            B()?.ctx.addPath(CGPath(roundedRect: rc, cornerWidth: max(0, k), cornerHeight: max(0, k), transform: nil)); return .undefined
+        }
+        c["arc"] = fn { a in
+            B()?.ctx.addArc(center: CGPoint(x: n(a, 0), y: n(a, 1)), radius: max(0, n(a, 2)), startAngle: n(a, 3), endAngle: n(a, 4), clockwise: arg(a, 5).truthy)
+            return .undefined
+        }
+        c["ellipse"] = fn { a in
+            guard let g = B()?.ctx else { return .undefined }
+            let rx = max(1e-6, n(a, 2)), ry = max(1e-6, n(a, 3))
+            var t = CGAffineTransform(translationX: n(a, 0), y: n(a, 1)).rotated(by: n(a, 4)).scaledBy(x: rx, y: ry)
+            let p = CGMutablePath(); p.addArc(center: .zero, radius: 1, startAngle: n(a, 5), endAngle: n(a, 6), clockwise: arg(a, 7).truthy, transform: t)
+            g.addPath(p); _ = t; t = .identity; return .undefined
+        }
+        c["arcTo"] = fn { a in B()?.ctx.addArc(tangent1End: CGPoint(x: n(a, 0), y: n(a, 1)), tangent2End: CGPoint(x: n(a, 2), y: n(a, 3)), radius: n(a, 4)); return .undefined }
+        c["quadraticCurveTo"] = fn { a in B()?.ctx.addQuadCurve(to: CGPoint(x: n(a, 2), y: n(a, 3)), control: CGPoint(x: n(a, 0), y: n(a, 1))); return .undefined }
+        c["bezierCurveTo"] = fn { a in B()?.ctx.addCurve(to: CGPoint(x: n(a, 4), y: n(a, 5)), control1: CGPoint(x: n(a, 0), y: n(a, 1)), control2: CGPoint(x: n(a, 2), y: n(a, 3))); return .undefined }
+        c["fill"] = fn { a in
+            guard let b = B() else { return .undefined }
+            style(b.ctx); keep(b) { $0.fillPath(using: arg(a, 0).s == "evenodd" ? .evenOdd : .winding) }; changed(b); return .undefined
+        }
+        c["stroke"] = fn { _ in guard let b = B() else { return .undefined }; style(b.ctx); keep(b) { $0.strokePath() }; changed(b); return .undefined }
+        c["clip"] = fn { a in guard let b = B() else { return .undefined }; keep(b) { $0.clip(using: arg(a, 0).s == "evenodd" ? .evenOdd : .winding) }; return .undefined }
+        c["fillRect"] = fn { a in guard let b = B() else { return .undefined }; style(b.ctx); b.ctx.fill(CGRect(x: n(a, 0), y: n(a, 1), width: n(a, 2), height: n(a, 3))); changed(b); return .undefined }
+        c["strokeRect"] = fn { a in guard let b = B() else { return .undefined }; style(b.ctx); b.ctx.stroke(CGRect(x: n(a, 0), y: n(a, 1), width: n(a, 2), height: n(a, 3))); changed(b); return .undefined }
+        c["clearRect"] = fn { a in guard let b = B() else { return .undefined }; b.ctx.clear(CGRect(x: n(a, 0), y: n(a, 1), width: n(a, 2), height: n(a, 3))); changed(b); return .undefined }
+        c["setLineDash"] = fn { a in
+            var l: [CGFloat] = []; if case .arr(let x) = arg(a, 0) { l = x.a.map { CGFloat($0.n) } } else if case .nums(let x) = arg(a, 0) { l = x.a.map { CGFloat($0) } }
+            B()?.ctx.setLineDash(phase: 0, lengths: l); return .undefined
+        }
+        // text
+        func line(_ s: String, _ stroke: Bool) -> CTLine {
+            let attrs: [NSAttributedString.Key: Any] = [NSAttributedString.Key(kCTFontAttributeName as String): font(c["font"].s),
+                                                        NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true]
+            return CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: attrs))
+        }
+        func text(_ a: [JS], _ stroke: Bool) {
+            guard let b = B() else { return }
+            let s = arg(a, 0).s, l = line(s, stroke), g = b.ctx
+            var asc: CGFloat = 0, desc: CGFloat = 0
+            let w = CGFloat(CTLineGetTypographicBounds(l, &asc, &desc, nil))
+            let maxW = arg(a, 3).isNullish ? CGFloat.infinity : n(a, 3)
+            let sx = w > maxW && maxW > 0 ? maxW / w : 1
+            var x = n(a, 1)
+            switch c["textAlign"].s { case "center": x -= w * sx / 2; case "right", "end": x -= w * sx; default: break }
+            var y = n(a, 2)
+            switch c["textBaseline"].s { case "top", "hanging": y += asc; case "middle": y += (asc - desc) / 2; case "bottom", "ideographic": y -= desc; default: break }
+            style(g); g.saveGState()
+            g.translateBy(x: x, y: y); g.scaleBy(x: sx, y: -1)
+            g.textMatrix = .identity; g.textPosition = .zero
+            g.setTextDrawingMode(stroke ? .stroke : .fill)
+            CTLineDraw(l, g)
+            g.restoreGState(); changed(b)
+        }
+        c["fillText"] = fn { a in text(a, false); return .undefined }
+        c["strokeText"] = fn { a in text(a, true); return .undefined }
+        c["measureText"] = fn { a in
+            var asc: CGFloat = 0, desc: CGFloat = 0
+            let w = CTLineGetTypographicBounds(line(arg(a, 0).s, false), &asc, &desc, nil)
+            return .object([("width", .num(w)), ("actualBoundingBoxAscent", .num(Double(asc))), ("actualBoundingBoxDescent", .num(Double(desc))),
+                            ("fontBoundingBoxAscent", .num(Double(asc))), ("fontBoundingBoxDescent", .num(Double(desc))), ("actualBoundingBoxLeft", 0), ("actualBoundingBoxRight", .num(w))])
+        }
+        // images: a canvas, ImageData, a bitmap made from it (createImageBitmap); an <img> is not loaded by the host yet
+        c["drawImage"] = fn { a in
+            guard let b = B(), let img = cgImage(arg(a, 0)) else { return .undefined }
+            let iw = CGFloat(img.width), ih = CGFloat(img.height)
+            var src = CGRect(x: 0, y: 0, width: iw, height: ih), dst: CGRect
+            switch a.count {
+            case 9: src = CGRect(x: n(a, 1), y: n(a, 2), width: n(a, 3), height: n(a, 4)); dst = CGRect(x: n(a, 5), y: n(a, 6), width: n(a, 7), height: n(a, 8))
+            case 5: dst = CGRect(x: n(a, 1), y: n(a, 2), width: n(a, 3), height: n(a, 4))
+            default: dst = CGRect(x: n(a, 1), y: n(a, 2), width: iw, height: ih)
+            }
+            let part = src == CGRect(x: 0, y: 0, width: iw, height: ih) ? img : img.cropping(to: src.integral)
+            guard let part else { return .undefined }
+            let g = b.ctx; style(g); g.saveGState()
+            g.translateBy(x: dst.minX, y: dst.maxY); g.scaleBy(x: 1, y: -1)     // an image's rows run down
+            g.draw(part, in: CGRect(x: 0, y: 0, width: dst.width, height: dst.height))
+            g.restoreGState(); changed(b)
+            return .undefined
+        }
+        // pixels: straight into and out of the bitmap (no transform, no clip, as a canvas's are)
+        c["putImageData"] = fn { a in
+            guard let b = B(), case .nums(let d) = arg(a, 0)["data"], let base = b.ctx.data else { return .undefined }
+            let w = jsInt(arg(a, 0)["width"].n), h = jsInt(arg(a, 0)["height"].n), dx = jsInt(arg(a, 1).n), dy = jsInt(arg(a, 2).n)
+            let p = base.assumingMemoryBound(to: UInt8.self), row = b.ctx.bytesPerRow
+            d.a.withUnsafeBufferPointer { s in
+                for y in 0..<h where y + dy >= 0 && y + dy < b.h {
+                    for x in 0..<w where x + dx >= 0 && x + dx < b.w {
+                        let i = (y * w + x) * 4; guard i + 3 < s.count else { continue }
+                        let o = (y + dy) * row + (x + dx) * 4, al = max(0, min(255, s[i + 3]))
+                        for k in 0..<3 { p[o + k] = UInt8(max(0, min(255, s[i + k])) * al / 255) }
+                        p[o + 3] = UInt8(al)
+                    }
+                }
+            }
+            changed(b); return .undefined
+        }
+        c["getImageData"] = fn { a in
+            let x0 = jsInt(arg(a, 0).n), y0 = jsInt(arg(a, 1).n), w = max(0, jsInt(arg(a, 2).n)), h = max(0, jsInt(arg(a, 3).n))
+            let out = JSNums(count: w * h * 4, kind: .u8c)
+            if let b = B(), let base = b.ctx.data {
+                let p = base.assumingMemoryBound(to: UInt8.self), row = b.ctx.bytesPerRow
+                for y in 0..<h where y + y0 >= 0 && y + y0 < b.h {
+                    for x in 0..<w where x + x0 >= 0 && x + x0 < b.w {
+                        let o = (y + y0) * row + (x + x0) * 4, i = (y * w + x) * 4, al = Double(p[o + 3])
+                        for k in 0..<3 { out.a[i + k] = al > 0 ? (Double(p[o + k]) * 255 / al).rounded() : 0 }
+                        out.a[i + 3] = al
+                    }
+                }
+            }
+            return imageData(.nums(out), Double(w), Double(h))
+        }
+        c["createImageData"] = fn { a in
+            let w = arg(a, 0)["width"].isNullish ? arg(a, 0).n : arg(a, 0)["width"].n, h = arg(a, 0)["height"].isNullish ? arg(a, 1).n : arg(a, 0)["height"].n
+            return imageData(.nums(JSNums(count: jsInt(w * h * 4), kind: .u8c)), w, h)
+        }
+        let gradient = fn { _ in let g = JSHost.obj("CanvasGradient"); g["addColorStop"] = fn { _ in .undefined }; return .obj(g) }
+        c["createLinearGradient"] = gradient; c["createRadialGradient"] = gradient; c["createConicGradient"] = gradient
+        c["createPattern"] = fn { _ in .obj(JSHost.obj("CanvasPattern")) }
+        c["isPointInPath"] = fn { _ in false }
+        c["getLineDash"] = fn { _ in .array([]) }
+        return .obj(c)
+    }
+}
+#endif
