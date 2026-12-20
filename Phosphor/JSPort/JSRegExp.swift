@@ -50,7 +50,7 @@ func jsRegExpMethod(_ o: JSObject, _ m: String, _ args: [JS]) -> JS? {
     guard let re = o.re, m == "test" || m == "exec" else { return nil }
     let s = (args.first ?? .undefined).s, ns = s as NSString
     let g = isGlobal(o) || o["flags"].s.contains("y")
-    let start = g ? Int(o["lastIndex"].n) : 0
+    let start = g ? jsInt(o["lastIndex"].n) : 0
     guard start <= ns.length, let r = re.firstMatch(in: s, range: NSRange(location: start, length: ns.length - start)) else {
         if g { o["lastIndex"] = .num(0) }
         return m == "test" ? .bool(false) : .null

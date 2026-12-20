@@ -66,9 +66,9 @@ final class JSNums {
     }
     var length: Double { Double(a.count) }
     subscript(_ i: Double) -> Double {
-        get { let k = Int(i); return k >= 0 && k < a.count && Double(k) == i ? a[k] : .nan }
+        get { if let k = jsIndex(i), k < a.count { return a[k] }; return .nan }
         set {
-            let k = Int(i); guard k >= 0, Double(k) == i else { return }
+            guard let k = jsIndex(i) else { return }
             if k < a.count { a[k] = JSNums.store(newValue, kind) }
             else if kind == .f64 { while a.count < k { a.append(.nan) }; a.append(newValue) }   // plain arrays grow, typed ones do not
         }
@@ -219,17 +219,17 @@ enum JS {
             switch self {
             case .obj(let o): return o[k.s]
             case .arr(let a):
-                if case .num(let i) = k { let j = Int(i); return j >= 0 && j < a.a.count && Double(j) == i ? a.a[j] : .undefined }
+                if case .num(let i) = k { if let j = jsIndex(i), j < a.a.count { return a.a[j] }; return .undefined }
                 if k.s == "length" { return .num(Double(a.a.count)) }
                 if let i = Int(k.s), i >= 0, i < a.a.count { return a.a[i] }
                 return .undefined
             case .nums(let a):
-                if case .num(let i) = k { let v = a[i]; return v.isNaN && (Int(i) < 0 || Int(i) >= a.a.count) ? .undefined : .num(v) }
+                if case .num(let i) = k { if let j = jsIndex(i), j < a.a.count { return .num(a.a[j]) }; return .undefined }
                 if k.s == "length" { return .num(a.length) }
                 return .undefined
             case .str(let s):
                 if k.s == "length" { return .num(Double(s.utf16.count)) }
-                if case .num(let i) = k { let u = Array(s.utf16); let j = Int(i); return j >= 0 && j < u.count ? .str(String(utf16CodeUnits: [u[j]], count: 1)) : .undefined }
+                if case .num(let i) = k { let u = Array(s.utf16); if let j = jsIndex(i), j < u.count { return .str(String(utf16CodeUnits: [u[j]], count: 1)) }; return .undefined }
                 return .undefined
             case .map(let m): return k.s == "size" ? .num(m.size) : .undefined
             default: return .undefined
@@ -239,10 +239,13 @@ enum JS {
             switch self {
             case .obj(let o): o[k.s] = newValue
             case .arr(let a):
-                let i = Int(k.n); guard i >= 0, Double(i) == k.n else { return }
+                if case .str("length") = k { let n = jsIndex(newValue.n) ?? a.a.count; if n < a.a.count { a.a.removeLast(a.a.count - n) } else { while a.a.count < n { a.a.append(.undefined) } }; return }
+                guard let i = jsIndex(k.n) else { return }
                 while a.a.count <= i { a.a.append(.undefined) }
                 a.a[i] = newValue
-            case .nums(let a): a[k.n] = newValue.n
+            case .nums(let a):
+                if case .str("length") = k { let n = jsIndex(newValue.n) ?? a.a.count; if n < a.a.count { a.a.removeLast(a.a.count - n) } else if a.kind == .f64 { while a.a.count < n { a.a.append(.nan) } }; return }
+                a[k.n] = newValue.n
             default: break
             }
         }
@@ -291,8 +294,8 @@ enum JS {
         case .str(let s): return jsStringMethod(s, m, args)
         case .num(let v):
             if m == "toFixed" { return .str(jsToFixed(v, args.first?.n ?? 0)) }
-            if m == "toString" { let r = Int(args.first.map { $0.isNullish ? 10 : $0.n } ?? 10); return .str(r == 10 || v != v.rounded() ? jsNumberToString(v) : String(Int64(v), radix: r)) }
-            if m == "toPrecision" { return .str(String(format: "%.\(Int(args.first?.n ?? 6))g", v)) }
+            if m == "toString" { let r = jsInt(args.first.map { $0.isNullish ? 10 : $0.n } ?? 10); return .str(r == 10 || v != v.rounded() ? jsNumberToString(v) : String(Int64(v), radix: r)) }
+            if m == "toPrecision" { return .str(String(format: "%.\(jsInt(args.first?.n ?? 6))g", v)) }
             if m == "valueOf" { return self }
             if m == "toLocaleString" { let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 3; return .str(f.string(from: NSNumber(value: v)) ?? jsNumberToString(v)) }
         case .bool(let b):
@@ -334,7 +337,7 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
         return acc
     case "join": return .str(a.a.map { $0.isNullish ? "" : $0.s }.joined(separator: args.isEmpty ? "," : f.s))
     case "slice":
-        let n = a.a.count, s = args.isEmpty ? 0 : Int(f.n), e = args.count > 1 ? Int(args[1].n) : n
+        let n = a.a.count, s = args.isEmpty ? 0 : jsInt(f.n), e = args.count > 1 ? jsInt(args[1].n) : n
         let lo = s < 0 ? max(0, n + s) : min(n, s), hi = e < 0 ? max(0, n + e) : min(n, e)
         if let t = typed { return .nums(JSNums(lo < hi ? Array(t.a[lo..<hi]) : [], kind: t.kind)) }
         return .array(lo < hi ? Array(a.a[lo..<hi]) : [])
@@ -351,17 +354,17 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
         var out: [JS] = []
         func add(_ v: JS, _ depth: Int) { if depth > 0, case .arr(let b) = v { for x in b.a { add(x, depth - 1) } } else if depth > 0, case .nums(let b) = v { out += b.a.map { .num($0) } } else { out.append(v) } }
         if m == "flatMap" { for (i, v) in a.a.enumerated() { add(f.call(v, .num(Double(i))), 1) } }
-        else { let d = args.isEmpty ? 1 : Int(f.n.isInfinite ? 1000 : f.n); for v in a.a { add(v, d) } }
+        else { let d = args.isEmpty ? 1 : jsInt(f.n.isInfinite ? 1000 : f.n); for v in a.a { add(v, d) } }
         return .array(out)
-    case "at": let n = a.a.count, i0 = Int(f.n.isNaN ? 0 : f.n), i = i0 < 0 ? n + i0 : i0; return i >= 0 && i < n ? a.a[i] : .undefined
+    case "at": let n = a.a.count, i0 = jsInt(f.n.isNaN ? 0 : f.n), i = i0 < 0 ? n + i0 : i0; return i >= 0 && i < n ? a.a[i] : .undefined
     case "lastIndexOf": return .num(Double(a.a.lastIndex { jsStrictEq($0, f) } ?? -1))
     case "findLast": return a.a.enumerated().reversed().first { f.call($1, .num(Double($0))).truthy }?.element ?? .undefined
     case "findLastIndex": return .num(Double(a.a.enumerated().reversed().first { f.call($1, .num(Double($0))).truthy }?.offset ?? -1))
     case "shift": if let t = typed { return t.a.isEmpty ? .undefined : .num(t.a.removeFirst()) }; return a.a.isEmpty ? .undefined : a.a.removeFirst()
     case "unshift": if let t = typed { t.a.insert(contentsOf: args.map { $0.n }, at: 0); return .num(t.length) }; a.a.insert(contentsOf: args, at: 0); return .num(Double(a.a.count))
     case "splice":
-        let n = a.a.count, s0 = args.isEmpty ? 0 : Int(f.n.isNaN ? 0 : f.n), st = s0 < 0 ? max(0, n + s0) : min(n, s0)
-        let dc = args.count < 2 ? n - st : max(0, min(n - st, Int(args[1].n.isNaN ? 0 : args[1].n)))
+        let n = a.a.count, s0 = args.isEmpty ? 0 : jsInt(f.n.isNaN ? 0 : f.n), st = s0 < 0 ? max(0, n + s0) : min(n, s0)
+        let dc = args.count < 2 ? n - st : max(0, min(n - st, jsInt(args[1].n.isNaN ? 0 : args[1].n)))
         let removed = Array(a.a[st..<st + dc])
         a.a.replaceSubrange(st..<st + dc, with: args.dropFirst(2))
         if let t = typed { t.a = a.a.map { $0.n } }
@@ -382,7 +385,7 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
 func jsStringMethod(_ s: String, _ m: String, _ args: [JS]) -> JS {
     let u = Array(s.utf16)
     switch m {
-    case "charCodeAt": let i = Int(args.first?.n ?? 0); return i >= 0 && i < u.count ? .num(Double(u[i])) : .num(.nan)
+    case "charCodeAt": let i = jsInt(args.first?.n ?? 0); return i >= 0 && i < u.count ? .num(Double(u[i])) : .num(.nan)
     case "indexOf": return .num(Double(s.range(of: args.first?.s ?? "").map { s.utf16.distance(from: s.startIndex, to: $0.lowerBound) } ?? -1))
     case "includes": return .bool(s.contains(args.first?.s ?? ""))
     case "startsWith": return .bool(s.hasPrefix(args.first?.s ?? ""))
@@ -395,30 +398,30 @@ func jsStringMethod(_ s: String, _ m: String, _ args: [JS]) -> JS {
         if args.first?.isNullish ?? true { return .array([.str(s)]) }
         let sep = args.first!.s
         var parts: [JS] = sep.isEmpty ? u.map { .str(String(utf16CodeUnits: [$0], count: 1)) } : s.components(separatedBy: sep).map { .str($0) }
-        if args.count > 1, !args[1].isNullish { parts = Array(parts.prefix(max(0, Int(args[1].n)))) }
+        if args.count > 1, !args[1].isNullish { parts = Array(parts.prefix(max(0, jsInt(args[1].n)))) }
         return .array(parts)
     case "slice", "substring":
-        let n = u.count, a0 = Int(args.first?.n ?? 0), b0 = args.count > 1 ? Int(args[1].n) : n
+        let n = u.count, a0 = jsInt(args.first?.n ?? 0), b0 = args.count > 1 ? jsInt(args[1].n) : n
         let lo = a0 < 0 ? max(0, n + a0) : min(n, a0), hi = b0 < 0 ? max(0, n + b0) : min(n, b0)
         return .str(lo < hi ? String(utf16CodeUnits: Array(u[lo..<hi]), count: hi - lo) : "")
     case "padStart":
-        let w = Int(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
+        let w = jsInt(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
         var out = s; while out.utf16.count < w { out = p + out }; return .str(String(out.suffix(max(w, s.count))))
-    case "repeat": return .str(String(repeating: s, count: max(0, Int(args.first?.n ?? 0))))
-    case "at": let i0 = Int(args.first?.n ?? 0), i = i0 < 0 ? u.count + i0 : i0; return i >= 0 && i < u.count ? .str(String(utf16CodeUnits: [u[i]], count: 1)) : .undefined
-    case "charAt": let i = Int(args.first?.n.isNaN == false ? args.first!.n : 0); return .str(i >= 0 && i < u.count ? String(utf16CodeUnits: [u[i]], count: 1) : "")
-    case "codePointAt": let i = Int(args.first?.n ?? 0); return i >= 0 && i < u.count ? .num(Double(u[i])) : .undefined
+    case "repeat": return .str(String(repeating: s, count: max(0, jsInt(args.first?.n ?? 0))))
+    case "at": let i0 = jsInt(args.first?.n ?? 0), i = i0 < 0 ? u.count + i0 : i0; return i >= 0 && i < u.count ? .str(String(utf16CodeUnits: [u[i]], count: 1)) : .undefined
+    case "charAt": let i = jsInt(args.first?.n.isNaN == false ? args.first!.n : 0); return .str(i >= 0 && i < u.count ? String(utf16CodeUnits: [u[i]], count: 1) : "")
+    case "codePointAt": let i = jsInt(args.first?.n ?? 0); return i >= 0 && i < u.count ? .num(Double(u[i])) : .undefined
     case "lastIndexOf": return .num(Double(s.range(of: args.first?.s ?? "", options: .backwards).map { s.utf16.distance(from: s.startIndex, to: $0.lowerBound) } ?? -1))
     case "trimStart": return .str(String(s.drop { $0.isWhitespace }))
     case "trimEnd": return .str(String(s.reversed().drop { $0.isWhitespace }.reversed()))
     case "padEnd":
-        let w = Int(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
+        let w = jsInt(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
         var out = s; while out.utf16.count < w, !p.isEmpty { out += p }; return .str(String(out.prefix(max(w, s.count))))
     case "localeCompare": let o = args.first?.s ?? ""; return .num(s < o ? -1 : s > o ? 1 : 0)
     case "normalize": return .str(s.precomposedStringWithCanonicalMapping)
     case "concat": return .str(s + args.map { $0.s }.joined())
     case "substr":
-        let n = u.count, a0 = Int(args.first?.n ?? 0), st = a0 < 0 ? max(0, n + a0) : min(n, a0), ln = args.count > 1 ? max(0, Int(args[1].n)) : n - st
+        let n = u.count, a0 = jsInt(args.first?.n ?? 0), st = a0 < 0 ? max(0, n + a0) : min(n, a0), ln = args.count > 1 ? max(0, jsInt(args[1].n)) : n - st
         let hi = min(n, st + ln); return .str(st < hi ? String(utf16CodeUnits: Array(u[st..<hi]), count: hi - st) : "")
     case "toString", "valueOf": return .str(s)
     case "toLocaleString", "toLocaleUpperCase", "toLocaleLowerCase": return .str(m == "toLocaleUpperCase" ? s.uppercased() : m == "toLocaleLowerCase" ? s.lowercased() : s)
@@ -497,7 +500,7 @@ func jsCopyProps(_ o: JSObject, _ src: JS) {
 func jsToFixed(_ v: Double, _ d: Double) -> String {
     if v.isNaN { return "NaN" }
     if abs(v) >= 1e21 { return jsNumberToString(v) }
-    return String(format: "%.\(max(0, min(100, Int(d))))f", v == 0 ? 0 : v)   // (-0).toFixed(1) is "0.0"; (-0.001).toFixed(1) is "-0.0"
+    return String(format: "%.\(max(0, min(100, jsInt(d))))f", v == 0 ? 0 : v)   // (-0).toFixed(1) is "0.0"; (-0.001).toFixed(1) is "-0.0"
 }
 func jsNewMap(_ src: JS, set: Bool) -> JS {
     let m = JSMap(set: set)
@@ -546,7 +549,7 @@ func jsAtob(_ s: String) -> String {
 func jsMaxA(_ a: [Double]) -> Double { var m = -Double.infinity; for v in a { if v.isNaN { return .nan }; if v > m { m = v } }; return m }
 func jsMinA(_ a: [Double]) -> Double { var m = Double.infinity; for v in a { if v.isNaN { return .nan }; if v < m { m = v } }; return m }
 func jsHypotA(_ a: [Double]) -> Double { var s = 0.0; for v in a { s += v * v }; return s.squareRoot() }
-func jsNumsRange(_ n: Double) -> JSNums { JSNums((0..<max(0, Int(n))).map(Double.init)) }
+func jsNumsRange(_ n: Double) -> JSNums { JSNums((0..<max(0, jsInt(n))).map(Double.init)) }
 
 // the browser's global object (self, window): a host can put data on it before running translated code
 let jsGlobal: JS = { let g = JS.object([]); g["Promise"] = jsPromiseConstructor(); return g }()
@@ -578,3 +581,9 @@ func jsThrowOut(_ v: JS) {
     if jsThrowOutSeen[t] == nil { print("js2swift: uncaught throw: \(t)") }
     jsThrowOutSeen[t, default: 0] += 1
 }
+
+// a number used as an array index: a whole number from 0 up, else nil (NaN, infinite, negative and fractions are not indexes)
+@inline(__always) func jsIndex(_ d: Double) -> Int? { d >= 0 && d < 9e15 && d == d.rounded(.down) ? Int(d) : nil }
+// a JS number where Swift needs an Int (counts, positions): NaN is 0, infinities and huge values are clamped
+@inline(__always) func jsInt(_ d: Double) -> Int { d.isNaN ? 0 : d >= 9e15 ? 9_000_000_000_000_000 : d <= -9e15 ? -9_000_000_000_000_000 : Int(d) }
+@inline(__always) func jsCount(_ d: Double) -> Int { max(0, jsInt(d)) }

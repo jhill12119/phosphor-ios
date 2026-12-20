@@ -282,7 +282,7 @@ enum JSHost {
             return .object([("width", .num(Double(arg(a, 0).s.count) * px * 0.55)), ("actualBoundingBoxAscent", .num(px * 0.8)), ("actualBoundingBoxDescent", .num(px * 0.2))])
         }
         let imageData = { (w: Double, h: Double) -> JS in
-            .object([("width", .num(w)), ("height", .num(h)), ("data", .nums(JSNums(count: max(0, Int(w * h * 4)), kind: .u8)))])
+            .object([("width", .num(w)), ("height", .num(h)), ("data", .nums(JSNums(count: max(0, jsInt(w * h * 4)), kind: .u8)))])
         }
         c["getImageData"] = fn { a in imageData(arg(a, 2).n, arg(a, 3).n) }
         c["createImageData"] = fn { a in imageData(arg(a, 0).n, arg(a, 1).n) }
@@ -449,7 +449,7 @@ enum JSHost {
             schedule()
             return .num(Double(id))
         }
-        let clear = fn { a in let id = Int(arg(a, 0).n.isNaN ? -1 : arg(a, 0).n); timers[id]?.cancel(); timers[id] = nil; return .undefined }
+        let clear = fn { a in let id = jsInt(arg(a, 0).n.isNaN ? -1 : arg(a, 0).n); timers[id]?.cancel(); timers[id] = nil; return .undefined }
         g["clearTimeout"] = clear; g["clearInterval"] = clear
         g["requestAnimationFrame"] = fn { a in requestFrame(arg(a, 0)) }
         g["cancelAnimationFrame"] = fn { a in cancelFrame(arg(a, 0)); return .undefined }
@@ -464,7 +464,7 @@ enum JSHost {
             s["setItem"] = fn { a in let k = arg(a, 0).s, v = arg(a, 1).s; if persistent { ud.set(v, forKey: k) } else { mem[k] = v }; return .undefined }
             s["removeItem"] = fn { a in let k = arg(a, 0).s; if persistent { ud.removeObject(forKey: k) } else { mem[k] = nil }; return .undefined }
             s["clear"] = fn { _ in if persistent { for k in ud.dictionaryRepresentation().keys { ud.removeObject(forKey: k) } } else { mem = [:] }; return .undefined }
-            s["key"] = fn { a in let ks = persistent ? Array(ud.dictionaryRepresentation().keys) : Array(mem.keys); let i = Int(arg(a, 0).n); return i >= 0 && i < ks.count ? .str(ks[i]) : .null }
+            s["key"] = fn { a in let ks = persistent ? Array(ud.dictionaryRepresentation().keys) : Array(mem.keys); let i = jsInt(arg(a, 0).n); return i >= 0 && i < ks.count ? .str(ks[i]) : .null }
             return .obj(s)
         }
         g["localStorage"] = storage(true); g["sessionStorage"] = storage(false)
@@ -517,11 +517,11 @@ enum JSHost {
                                              ("Uint8Array", .u8), ("Uint8ClampedArray", .u8), ("Uint16Array", .u16), ("Uint32Array", .u32), ("Int8Array", .i16)]
         for (n, k) in kinds {
             g[n] = fn { a in
-                if case .num(let c) = arg(a, 0) { return .nums(JSNums(count: Int(c), kind: k)) }
+                if case .num(let c) = arg(a, 0) { return .nums(JSNums(count: max(0, jsInt(c)), kind: k)) }
                 return .nums(JSNums(arg(a, 0).asNums.a, kind: k))
             }
         }
-        g["ArrayBuffer"] = fn { a in .nums(JSNums(count: Int(arg(a, 0).n), kind: .u8)) }
+        g["ArrayBuffer"] = fn { a in .nums(JSNums(count: max(0, jsInt(arg(a, 0).n)), kind: .u8)) }
         g["DataView"] = fn { a in .obj(obj("DataView", [("buffer", arg(a, 0))])) }
 
         // fetch: the host's own files first (fetchHandler), else the network. With allowWrites off (the CI runner),

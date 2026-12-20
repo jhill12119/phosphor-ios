@@ -128,9 +128,9 @@ exports.construct = function (node, argT, args) {
         if (!emit) return { t: ty('nums') };
         if (!args.length) return { t: ty('nums'), code: `JSNums(count: 0, kind: ${k})` };
         const a = args[0], at = argT[0].k;
-        if (at === 'num') return { t: ty('nums'), code: `JSNums(count: Int(${H.conv(a, ty('num'))}), kind: ${k})` };
+        if (at === 'num') return { t: ty('nums'), code: `JSNums(count: jsCount(${H.conv(a, ty('num'))}), kind: ${k})` };
         if (at === 'nums') return { t: ty('nums'), code: `JSNums(${paren(a.code)}.a, kind: ${k})` };
-        return { t: ty('nums'), code: `{ let v = ${H.conv(a, ty('js'))}; if case .num(let n) = v { return JSNums(count: Int(n), kind: ${k}) }; return JSNums(v.asNums.a, kind: ${k}) }()` };
+        return { t: ty('nums'), code: `{ let v = ${H.conv(a, ty('js'))}; if case .num(let n) = v { return JSNums(count: jsCount(n), kind: ${k}) }; return JSNums(v.asNums.a, kind: ${k}) }()` };
     }
     if (c.name === 'Map' && argT.length === 0) return { t: ty('js'), code: emit ? 'JS.map(JSMap())' : undefined };
     if (c.name === 'Set' && argT.length === 0) return { t: ty('js'), code: emit ? 'JS.map(JSMap(set: true))' : undefined };
@@ -141,7 +141,7 @@ exports.construct = function (node, argT, args) {
         return { t: ty('js'), code: emit ? `jsRegExp(${H.conv(args[0], ty('js'))}.s, ${args[1] ? H.conv(args[1], ty('js')) + '.s' : '""'})` : undefined };
     if (/^(Error|TypeError|RangeError)$/.test(c.name))
         return { t: ty('js'), code: emit ? `JS.object([("name", ${JSON.stringify(c.name)}), ("message", ${args.length ? H.conv(args[0], ty('js')) : '""'})])` : undefined };
-    if (c.name === 'Array' && argT.length === 1) return { t: ty('js'), code: emit ? `JS.array([JS](repeating: .undefined, count: Int(${H.conv(args[0], ty('num'))})))` : undefined };
+    if (c.name === 'Array' && argT.length === 1) return { t: ty('js'), code: emit ? `JS.array([JS](repeating: .undefined, count: jsCount(${H.conv(args[0], ty('num'))})))` : undefined };
     return null;
 };
 

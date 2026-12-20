@@ -36,7 +36,7 @@ let jsNS_Array: JS = ns([
     ("from", { a in
         let src = arg(a, 0), f = arg(a, 1)
         var items = jsIter(src)
-        if items.isEmpty, case .obj = src { items = [JS](repeating: .undefined, count: max(0, Int(src["length"].n.isNaN ? 0 : src["length"].n))) }
+        if items.isEmpty, case .obj = src { items = [JS](repeating: .undefined, count: max(0, jsInt(src["length"].n.isNaN ? 0 : src["length"].n))) }
         return .array(f.asObj?.call != nil ? items.enumerated().map { f.call($1, .num(Double($0))) } : items) }),
     ("of", { a in .array(a) }),
     ("isArray", { a in if case .arr = arg(a, 0) { return true }; if case .nums = arg(a, 0) { return true }; return false }),
