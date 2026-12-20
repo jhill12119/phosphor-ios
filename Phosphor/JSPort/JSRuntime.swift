@@ -278,6 +278,7 @@ enum JS {
             }
             let f = o[m]
             if o.lenient, f.asObj?.call == nil { jsHostMissing(o, m); return .undefined }
+            if jsLenientCalls, f.asObj?.call == nil { jsHostMissingSeen["." + m + "() is " + f.typeOf + jsCallerName(), default: 0] += 1; return .undefined }
             return f.callArgs(args)
         case .arr(let a): return jsArrayMethod(a, m, args)
         case .nums(let a): return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)
