@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+// The web side of the game-level image parity check: the web game in Chrome, run the way the Swift harness runs the
+// translated game in PARITY_FRAMES mode (tools/js2swift/run/main.swift), and shots of its 3D canvas.
+//   node shoot.js <out dir> [frames] [shots] [seed] [query]
+// Both sides: Math.random is mulberry32 from the seed, the clock is virtual (0 at load, 1/60 s a frame, Date.now is
+// 1800000000000 + it), timers run on that clock, a frame runs only once every request has its answer (its body
+// read), requests other than GET are not sent (a 204 answer), the page is 1280x800 at scale 1, and there are no
+// Workers (the translated game cannot run worker source; the game's no-worker paths run on both).
+// Chrome: CHROME names it, else the usual places. Needs puppeteer-core (npm i puppeteer-core).
+'use strict';
+const fs = require('fs'), path = require('path');
+const puppeteer = require('puppeteer-core');
+const [out = 'web-shots', frames = '180', shotList = '60,180', seed = '1', query = '?openworld=1'] = process.argv.slice(2);
+const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html' + query;
+const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/snap/bin/chromium'].find(p => fs.existsSync(p));
+
+function shim(seed) {
+    let s = seed >>> 0, clock = 0;
+    const EPOCH = 1800000000000;
+    Math.random = function () {
+        s = (s + 0x6D2B79F5) >>> 0; const a = s;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    performance.now = () => clock;
+    const RD = Date;
+    function D(...a) { if (!new.target) return new RD(EPOCH + Math.floor(clock)).toString(); return a.length ? new RD(...a) : new RD(EPOCH + Math.floor(clock)); }
+    D.prototype = RD.prototype; D.now = () => EPOCH + Math.floor(clock); D.parse = RD.parse; D.UTC = RD.UTC;
+    window.Date = D;
+    // timers and frames on the virtual clock
+    let nextId = 1, timers = [], rafs = [];
+    window.setTimeout = (f, ms, ...rest) => { const id = nextId++; timers.push({ id, due: clock + Math.max(0, +ms || 0), f, rest }); return id; };
+    window.setInterval = (f, ms, ...rest) => { const id = nextId++, e = Math.max(4, +ms || 4); timers.push({ id, due: clock + e, f, rest, every: e }); return id; };
+    window.clearTimeout = window.clearInterval = id => { timers = timers.filter(t => t.id !== id); };
+    window.requestAnimationFrame = f => { const id = nextId++; rafs.push({ id, f }); return id; };
+    window.cancelAnimationFrame = id => { rafs = rafs.filter(r => r.id !== id); };
+    delete window.Worker; window.Worker = undefined;
+    // requests: counted until their body is read; writes are not sent
+    let inFlight = 0;
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input, opts = {}) => {
+        const method = String(opts.method || (input && input.method) || 'GET').toUpperCase();
+        if (method !== 'GET') return new Response(null, { status: 204 });
+        inFlight++;
+        try {
+            const r = await realFetch(input, opts), body = await r.arrayBuffer();
+            const c = new Response(r.status === 204 || r.status === 304 ? null : body, { status: r.status, statusText: r.statusText, headers: r.headers });
+            Object.defineProperty(c, 'url', { value: r.url });
+            return c;
+        } finally { inFlight--; }
+    };
+    // one callback, then everything it queued (microtasks) before the next, as the Swift host drains after each
+    const mc = new MessageChannel(), waiters = [];
+    mc.port1.onmessage = () => waiters.shift()();
+    const turn = () => new Promise(r => { waiters.push(r); mc.port2.postMessage(0); });
+    const call = async (f, args) => { try { if (typeof f === 'function') f(...args); } catch (e) { console.error('Uncaught', e && e.stack || e); } await turn(); };
+    window.__parity = {
+        inFlight: () => inFlight,
+        async step(t) {
+            clock = t;
+            for (;;) {
+                const due = timers.filter(x => x.due <= t);
+                if (!due.length) break;
+                const x = due.reduce((a, b) => (b.due < a.due || b.due === a.due && b.id < a.id) ? b : a);
+                if (x.every) x.due += x.every; else timers = timers.filter(y => y !== x);
+                await call(x.f, x.rest);
+            }
+            const now = rafs; rafs = [];
+            for (const r of now) await call(r.f, [t]);
+        },
+    };
+}
+
+(async () => {
+    fs.mkdirSync(out, { recursive: true });
+    const browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new',
+        args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--window-size=1280,800', '--force-device-scale-factor=1'] });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
+    const log = [];
+    page.on('console', m => log.push(m.type() + ': ' + m.text()));
+    page.on('pageerror', e => log.push('pageerror: ' + e.message));
+    await page.evaluateOnNewDocument(shim, +seed);
+    const t0 = Date.now();
+    await page.goto(URL0, { waitUntil: 'load', timeout: 120000 });
+    console.log('loaded:', Date.now() - t0, 'ms');
+    const settle = async () => {
+        const until = Date.now() + 60000;
+        do { await new Promise(r => setTimeout(r, 5)); } while (await page.evaluate(() => window.__parity.inFlight()) > 0 && Date.now() < until);
+    };
+    await settle();
+    const shots = new Set(shotList.split(',').map(Number));
+    for (let f = 1; f <= +frames; f++) {
+        await page.evaluate(t => window.__parity.step(t), f * 1000 / 60);
+        await settle();
+        if (shots.has(f)) {
+            // the 3D canvas alone (the Swift shots have no HTML on them): the biggest canvas, everything else hidden
+            const box = await page.evaluate(() => {
+                const cs = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height), c = cs[0];
+                window.__hid = [];
+                document.querySelectorAll('body *').forEach(e => { if (e !== c && !e.contains(c)) { window.__hid.push([e, e.style.visibility]); e.style.visibility = 'hidden'; } });
+                const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height };
+            });
+            await page.screenshot({ path: path.join(out, `parity-${f}.png`), clip: box });
+            await page.evaluate(() => { for (const [e, v] of window.__hid) e.style.visibility = v; });
+            console.log(`shot parity-${f}.png ${Math.round(box.width)}x${Math.round(box.height)}`);
+        }
+    }
+    fs.writeFileSync(path.join(out, 'console.txt'), log.join('\n') + '\n');
+    console.log('console lines:', log.length);
+    await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });

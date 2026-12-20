@@ -24,6 +24,19 @@ enum JSHost {
     static var renders = 0, meshesDrawn = 0
     static var viewport = (w: 1180.0, h: 820.0, scale: 2.0)
 
+    // Reproducible runs (jsClock set, tools/parity): timers wait on the virtual clock and run in advance(to:), and
+    // the runner waits for inFlight (requests not yet answered) to reach 0 before each step, as the web side does.
+    static var inFlight = 0
+    private static var vtimers: [(id: Int, due: Double, f: JS, rest: [JS], every: Double?)] = []
+    static func advance(to t: Double) {
+        jsClock = t
+        while let i = vtimers.indices.filter({ vtimers[$0].due <= t }).min(by: { (vtimers[$0].due, vtimers[$0].id) < (vtimers[$1].due, vtimers[$1].id) }) {
+            let v = vtimers[i]
+            if let e = v.every { vtimers[i].due += e } else { vtimers.remove(at: i) }
+            if v.f.asObj?.call != nil { v.f.callArgs(v.rest) }
+            jsReportPending()
+        }
+    }
     static func frame(now: Double) {
         let due = rafs; rafs = []
         for (_, f) in due { f.call(.num(now)); jsReportPending() }
@@ -455,6 +468,7 @@ enum JSHost {
         g["setTimeout"] = fn { a in
             let id = nextTimer; nextTimer += 1
             let f = arg(a, 0), rest = Array(a.dropFirst(2))
+            if let c = jsClock { vtimers.append((id, c + max(0, arg(a, 1).n.isNaN ? 0 : arg(a, 1).n), f, rest, nil)); return .num(Double(id)) }
             let w = DispatchWorkItem { timers[id] = nil; if f.asObj?.call != nil { f.callArgs(rest); jsReportPending() } }
             timers[id] = w
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0, arg(a, 1).n.isNaN ? 0 : arg(a, 1).n) / 1000, execute: w)
@@ -463,6 +477,7 @@ enum JSHost {
         g["setInterval"] = fn { a in
             let id = nextTimer; nextTimer += 1
             let f = arg(a, 0), ms = max(4, arg(a, 1).n.isNaN ? 4 : arg(a, 1).n)
+            if let c = jsClock { vtimers.append((id, c + ms, f, Array(a.dropFirst(2)), ms)); return .num(Double(id)) }
             func schedule() {
                 let w = DispatchWorkItem { guard timers[id] != nil else { return }; f.call(); jsReportPending(); schedule() }
                 timers[id] = w
@@ -471,7 +486,7 @@ enum JSHost {
             schedule()
             return .num(Double(id))
         }
-        let clear = fn { a in let id = jsInt(arg(a, 0).n.isNaN ? -1 : arg(a, 0).n); timers[id]?.cancel(); timers[id] = nil; return .undefined }
+        let clear = fn { a in let id = jsInt(arg(a, 0).n.isNaN ? -1 : arg(a, 0).n); timers[id]?.cancel(); timers[id] = nil; vtimers.removeAll { $0.id == id }; return .undefined }
         g["clearTimeout"] = clear; g["clearInterval"] = clear
         g["requestAnimationFrame"] = fn { a in requestFrame(arg(a, 0)) }
         g["cancelAnimationFrame"] = fn { a in cancelFrame(arg(a, 0)); return .undefined }
@@ -637,9 +652,10 @@ enum JSHost {
             var req = URLRequest(url: u); req.httpMethod = method
             if case .obj(let h) = opts["headers"] { for k in jsKeys(opts["headers"]) { req.setValue(h[k].s, forHTTPHeaderField: k) } }
             if !opts["body"].isNullish { req.httpBody = opts["body"].s.data(using: .utf8) }
-            fetches += 1
+            fetches += 1; inFlight += 1
             URLSession.shared.dataTask(with: req) { d, r, e in
                 DispatchQueue.main.async {
+                    inFlight -= 1
                     if let e = e { st.settle(.object([("name", "TypeError"), ("message", .str("Failed to fetch: \(e.localizedDescription)"))]), rejected: true); return }
                     let hr = r as? HTTPURLResponse
                     var hs: [String: String] = [:]

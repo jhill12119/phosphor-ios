@@ -5,6 +5,7 @@ on:
     inputs:
       optimized: { description: "also build -O and time frames (slow)", type: boolean, default: false }
       program: { description: "translate and run the whole game", type: boolean, default: true }
+      parity: { description: "compare frames with the web game in Chrome", type: boolean, default: true }
 jobs:
   # The whole game as one program (tools/js2swift/program.json): translate it, compile it with the runtime and the
   # headless host (Phosphor/JSPort), and run it (tools/js2swift/run): load time, frame time, what the host lacks.
@@ -27,6 +28,16 @@ jobs:
           echo "compile took $(( $(date +%s) - start )) s" | tee -a compile.txt
           grep -E '^[^ ].*: error:' compile.txt | head -30
           test -x islander && (perl -e 'alarm shift; exec @ARGV' 400 lldb --batch -o run -k 'bt 30' -k quit -- ./islander 20 > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt
+      # The same frames from the web game in Chrome and from the translated game, both seeded and on a virtual clock
+      # (tools/parity/web/shoot.js, run/main.swift PARITY_FRAMES), compared pixel by pixel.
+      - name: Image parity with the web game
+        if: always() && inputs.parity
+        run: |
+          test -x islander || exit 0
+          PARITY_FRAMES=180 PARITY_SHOTS=60,180 perl -e 'alarm shift; exec @ARGV' 900 ./islander > parity-swift.txt 2>&1; echo "exit $?" >> parity-swift.txt; tail -30 parity-swift.txt
+          (mkdir -p ptools && cd ptools && npm i -s --no-audit --no-fund puppeteer-core@23 pngjs@7 > /dev/null)
+          NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 900 node tools/parity/web/shoot.js web-shots 180 60,180 1 > parity-web.txt 2>&1; echo "exit $?" >> parity-web.txt; tail -20 parity-web.txt
+          NODE_PATH=ptools/node_modules node tools/parity/web/compare.js shots web-shots parity-out | tee parity.txt
       - name: Optimized build and run (frame times like the app's)
         if: always() && inputs.optimized
         run: |
@@ -37,7 +48,7 @@ jobs:
           test -x islander-o && (perl -e 'alarm shift; exec @ARGV' 300 ./islander-o 30 > run-o.txt 2>&1; echo "exit $?" >> run-o.txt); tail -30 run-o.txt
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: js2swift-program, path: "*.txt\nprog/*.swift\nshots/*.png" }
+        with: { name: js2swift-program, path: "*.txt\nprog/*.swift\nshots/*.png\nweb-shots/*\nparity-out/*" }
 
   # Differential tests (tools/js2swift/conformance): small JS programs, node's output against the translated Swift's.
   conformance:

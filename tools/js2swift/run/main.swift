@@ -9,6 +9,15 @@ import UniformTypeIdentifiers
 // the host does not have yet. Usage: run [seconds] [query, default ?openworld=1]
 setvbuf(stdout, nil, _IOLBF, 0)
 jsLenientCalls = true
+// PARITY_FRAMES=n (tools/parity/web/shoot.js is the web side): a reproducible run. Math.random from PARITY_SEED, a
+// virtual clock that moves 1/60 s a frame, each frame run only once every request has its answer, a 1280x800 page
+// at scale 1, and shots at PARITY_SHOTS (frame numbers) for the pixel compare.
+let env = ProcessInfo.processInfo.environment
+let parityFrames = env["PARITY_FRAMES"].flatMap { Int($0) }
+if parityFrames != nil {
+    jsSeedRandom(UInt32(env["PARITY_SEED"].flatMap { UInt32($0) } ?? 1)); jsClock = 0
+    JSHost.viewport = (w: 1280, h: 800, scale: 1)
+}
 JSHost.install()
 // the page's query: the Open World (Islander) by default
 let query = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "?openworld=1"
@@ -56,9 +65,28 @@ if let dev = MTLCreateSystemDefaultDevice(), let src = try? String(contentsOfFil
         }
     } catch { print("Shaders.metal: \(error)") }
 } else { print("no Metal device") }
-let t0 = jsNow()
+let t0 = Date()
 let game = IslanderJS()
-print("loaded: \(Int(jsNow() - t0)) ms")
+print("loaded: \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+if let n = parityFrames {
+    let shots = Set((env["PARITY_SHOTS"] ?? "60,180").split(separator: ",").compactMap { Int($0) })
+    func settle() {
+        let until = Date().addingTimeInterval(60)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.005)); jsDrainMicrotasks() } while JSHost.inFlight > 0 && Date() < until
+        if JSHost.inFlight > 0 { print("parity: \(JSHost.inFlight) requests still open after 60 s") }
+    }
+    settle()
+    for f in 1...n {
+        let t = Double(f) * 1000 / 60
+        JSHost.advance(to: t); JSHost.frame(now: t); settle()
+        if shots.contains(f) { shot?("parity-\(f)") }
+    }
+    print("parity: \(n) frames, \(JSHost.renders) renders, \(JSHost.fetches) fetches")
+    print("missing from the host (count):")
+    for (k, c) in jsHostMissingSeen.sorted(by: { $0.value > $1.value }).prefix(40) { print("  \(k) \(c)") }
+    withExtendedLifetime(game) {}
+    exit(0)
+}
 let seconds = Double(CommandLine.arguments.dropFirst().first ?? "15") ?? 15
 let end = Date().addingTimeInterval(seconds)
 var frames = 0, busy = 0.0, worst = 0.0
