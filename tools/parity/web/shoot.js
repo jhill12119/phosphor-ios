@@ -111,6 +111,13 @@ function shim(seed) {
         const until = Date.now() + 60000;
         do { await new Promise(r => setTimeout(r, 5)); } while (await page.evaluate(() => window.__parity.inFlight()) > 0 && Date.now() < until);
     };
+    // the 3D canvas at 1280x800 like the Swift frames: the page keeps a bar, so the window grows by its height
+    const vh = await page.evaluate(() => { const c = document.getElementById('view'); return c ? c.getBoundingClientRect().height : 800; });
+    if (Math.round(vh) !== 800) {
+        await page.setViewport({ width: 1280, height: 800 + (800 - Math.round(vh)), deviceScaleFactor: 1 });
+        await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+        console.log('view canvas was', vh, 'tall; now', await page.evaluate(() => document.getElementById('view').getBoundingClientRect().height));
+    }
     await settle();
     const shots = new Set(shotList.split(',').map(Number));
     for (let f = 1; f <= +frames; f++) {
