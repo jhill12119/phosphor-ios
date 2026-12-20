@@ -82,6 +82,9 @@ function shim(seed) {
     page.on('console', m => log.push(m.type() + ': ' + m.text()));
     page.on('pageerror', e => log.push('pageerror: ' + e.message));
     page.on('requestfailed', r => log.push('requestfailed: ' + r.url().slice(0, 120) + ' ' + (r.failure() || {}).errorText));
+    // the device the Swift host says it is (JSHost navigator): an iPad, so the game takes its touch-device paths on both
+    await page.setUserAgent('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) PhosphorApp');
+    await page.evaluateOnNewDocument(() => { for (const [k, v] of [['platform', 'iPad'], ['maxTouchPoints', 5], ['hardwareConcurrency', 6], ['language', 'en-US']]) Object.defineProperty(Navigator.prototype, k, { get: () => v }); });
     await page.evaluateOnNewDocument(shim, +seed);
     // the page runs the scripts the translated program has (tools/js2swift/program.json) and no others: beta.js (the
     // studio's sign-in gate) and iconify.js are not part of it, so they get an empty script. Nothing but GET goes out.

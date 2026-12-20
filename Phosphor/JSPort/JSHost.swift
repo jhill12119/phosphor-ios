@@ -324,10 +324,21 @@ enum JSHost {
         let consts: [(String, Double)] = [("TEXTURE_2D", 3553), ("RGBA", 6408), ("UNSIGNED_BYTE", 5121), ("FLOAT", 5126), ("LINEAR", 9729), ("NEAREST", 9728),
                                          ("CLAMP_TO_EDGE", 33071), ("REPEAT", 10497), ("TEXTURE_MIN_FILTER", 10241), ("TEXTURE_MAG_FILTER", 10240),
                                          ("TEXTURE_WRAP_S", 10242), ("TEXTURE_WRAP_T", 10243), ("FRAMEBUFFER", 36160), ("COLOR_ATTACHMENT0", 36064),
-                                         ("UNPACK_FLIP_Y_WEBGL", 37440), ("R8", 33321), ("RED", 6403), ("RGBA8", 32856), ("TEXTURE0", 33984)]
+                                         ("UNPACK_FLIP_Y_WEBGL", 37440), ("R8", 33321), ("R16F", 33325), ("R32F", 33326), ("FLOAT", 5126), ("HALF_FLOAT", 5131), ("TEXTURE12", 33996), ("RED", 6403), ("RGBA8", 32856), ("TEXTURE0", 33984)]
         for (k, v) in consts { g[k] = .num(v) }
         for m in ["createTexture", "createFramebuffer", "createBuffer", "createRenderbuffer"] { g[m] = fn { _ in .obj(obj("WebGLObject")) } }
-        for m in ["deleteTexture", "deleteFramebuffer", "deleteBuffer", "bindTexture", "bindFramebuffer", "texImage2D", "texSubImage2D",
+        // a texture made from numbers (texImage2D with a typed array: waterdepth.js's depth map) keeps them, a copy as
+        // WebGL's upload is, for the Metal engine (PHMetal draws the water with it); image textures are the engine's own
+        var bound: JSObject? = nil
+        g["bindTexture"] = fn { a in bound = arg(a, 1).asObj; return .undefined }
+        g["texImage2D"] = fn { a in
+            if a.count >= 9, let t = bound, case .nums(let x) = arg(a, 8).norm {
+                t["_w"] = arg(a, 3); t["_h"] = arg(a, 4); t["_format"] = arg(a, 2)
+                t["_data"] = .nums(JSNums(x.a, kind: x.kind)); t["_ver"] = .num(t["_ver"].n.isNaN ? 1 : t["_ver"].n + 1)
+            }
+            return .undefined
+        }
+        for m in ["deleteTexture", "deleteFramebuffer", "deleteBuffer", "bindFramebuffer", "texSubImage2D",
                   "texParameteri", "pixelStorei", "generateMipmap", "readPixels", "flush", "finish", "viewport", "framebufferTexture2D"] {
             g[m] = fn { _ in .undefined }
         }

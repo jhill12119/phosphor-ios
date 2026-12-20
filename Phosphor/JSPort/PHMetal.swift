@@ -10,7 +10,7 @@ import simd
 //
 // Water (a material with refract2, or waves and opacity under 1) draws last, with Water.swift's frame grab and
 // Shaders.metal waterVS / waterFS, as the hand-ported Islander does; tiled meshes (m.tiling) draw as instances.
-// Not here yet (phosphor.js draws them; this draws without them): shadows, material textures, water's depth map
+// Not here yet (phosphor.js draws them; this draws without them): shadows, material textures
 // and mirror feed, outlines, point lights past the first, post effects, high graphics.
 
 struct PHFrameU {          // Shaders.metal Frame
@@ -49,6 +49,25 @@ final class PHMetal {
         var count = 0, indexed = false, instN = 0
     }
     private var geos: [ObjectIdentifier: GeoGPU] = [:]
+    // the water's depth map (waterdepth.js uploads it with texImage2D; JSHost keeps the numbers): one texture per
+    // WebGL texture object, filled again when the game uploads again
+    private var depthMaps: [ObjectIdentifier: (tex: MTLTexture, ver: Double)] = [:]
+    private func depthMap(_ t: JS) -> MTLTexture? {
+        guard let o = t.asObj, case .nums(let x) = o["_data"].norm else { return nil }
+        let w = jsInt(o["_w"].n), h = jsInt(o["_h"].n), ver = o["_ver"].n
+        guard w > 0, h > 0, x.a.count >= w * h else { return nil }
+        if let c = depthMaps[ObjectIdentifier(o)], c.ver == ver { return c.tex }
+        var tex = depthMaps[ObjectIdentifier(o)]?.tex
+        if tex == nil || tex!.width != w || tex!.height != h {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: w, height: h, mipmapped: false)
+            d.usage = .shaderRead; tex = dev.makeTexture(descriptor: d)
+        }
+        guard let tx = tex else { return nil }
+        let half = x.a.prefix(w * h).map { Float16(Float($0)) }
+        half.withUnsafeBytes { tx.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 2) }
+        depthMaps[ObjectIdentifier(o)] = (tx, ver)
+        return tx
+    }
 
     init?(device dev: MTLDevice, library lib: MTLLibrary, color: MTLPixelFormat, depth: MTLPixelFormat, samples: Int, terrainTextures: URL?) {
         self.dev = dev
@@ -310,6 +329,9 @@ final class PHMetal {
                            tint: tint.count >= 3 ? SIMD3(tint[0], tint[1], tint[2]) : nil, reflect: num("reflect", 1))
             U.refl.w = num("specular", 1.4); U.misc.x = num("shininess", 120)
             U.misc.y = vp.x; U.misc.z = vp.y
+            // the depth map as phosphor.js gives it (uWDepthO: its corner x, z, 1 / span, on)
+            let dm = mat["depthMap"], dtex = dm.isNullish ? nil : depthMap(dm["tex"])
+            if dtex != nil { U.depthO = SIMD4(Float(dm["x0"].n), Float(dm["z0"].n), Float(1 / dm["span"].n), 1) }
             var D = PHDrawU()
             D.model = PHMetal.m4(m["matrix"]); D.normalM = D.model.inverse.transpose
             let tiled = PHMetal.tiles(m, eye: eye) ?? [.zero]
@@ -319,7 +341,7 @@ final class PHMetal {
             enc.setVertexBuffer(ib, offset: 0, index: 3)
             enc.setVertexBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2)
             enc.setVertexBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4); enc.setFragmentBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4)
-            enc.setFragmentTexture(passes.grab, index: 4); enc.setFragmentTexture(blank, index: 5); enc.setFragmentTexture(blank, index: 6)
+            enc.setFragmentTexture(passes.grab, index: 4); enc.setFragmentTexture(dtex ?? blank, index: 5); enc.setFragmentTexture(blank, index: 6)
             draw(enc, g, instances: tiled.count)
         }
         return enc
