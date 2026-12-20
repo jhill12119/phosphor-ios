@@ -2,10 +2,14 @@ import Foundation
 
 // Runs the translated game (IslanderJS) headless on the headless host (JSHost): the page's scripts at load, then
 // the frame loop for some seconds. Prints how long loading took, the frame time, and what the game reached for that
-// the host does not have yet. Usage: run [seconds]
+// the host does not have yet. Usage: run [seconds] [query, default ?openworld=1]
 setvbuf(stdout, nil, _IOLBF, 0)
 jsLenientCalls = true
 JSHost.install()
+// the page's query: the Open World (Islander) by default
+let query = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "?openworld=1"
+jsGlobal["location"]["search"] = .str(query)
+jsGlobal["location"]["href"] = .str("https://dev.aqua-studios.com/editor/3-world/creator.html" + query)
 JSHost.allowWrites = false     // a test run reads from the servers, never writes
 if let d = FileManager.default.contents(atPath: "tools/js2swift/src/creator-body.html") { JSHost.loadBody(String(decoding: d, as: UTF8.self)) } else { print("no creator-body.html") }
 let t0 = jsNow()

@@ -682,7 +682,7 @@ function ex(n) {                             // -> { code, t }
             return { code: `jsConstruct(${conv(ex(n.callee), T.js)}, [${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js };
         }
         case '_Code': return { code: n.code, t: n.t };
-        case 'AwaitExpression': return { code: `(await jsAwait(${conv(ex(n.argument), T.js)}))`, t: T.js };
+        case 'AwaitExpression': return { code: `(try await jsAwait(${conv(ex(n.argument), T.js)}))`, t: T.js };
         case 'ChainExpression': return ex(n.expression);       // each o?.p link below gives undefined when o is nullish
         case 'ThisExpression': return thisDepth ? { code: 'JS.obj(jsThis)', t: T.js } : unsupported(n, 'this outside a class');
         default: return unsupported(n, n.type);
@@ -1006,9 +1006,9 @@ function asyncIifes(code) {
             const b = open.pop(); if (!b) continue;
             const iife = code.startsWith('()', i + 1);
             if (iife && b.awaits) {
-                edits.push([b.start, 'await ']);
+                edits.push([b.start, 'try await ']);
                 const sig = /^\{ \(\) -> /.exec(code.slice(b.start, b.start + 8));
-                if (sig) edits.push([b.start + 5, 'async ']);
+                if (sig) edits.push([b.start + 5, 'async throws ']);
             }
             const up = open[open.length - 1];
             if (up && b.awaits && !b.boundary) up.awaits = true;

@@ -3,8 +3,8 @@ import Foundation
 // JavaScript promises and async functions. A promise is a JSObject with `promise` set. Everything runs on the main
 // actor, so translated code stays single-threaded, as JS is. Reactions run on a later turn of the main queue, which
 // stands in for JS's microtask queue. An async function's body is a Task on the main actor (jsAsync); `await e` is
-// `await jsAwait(e)`. A rejection nobody handles is printed; an await on a rejected promise gives undefined (the
-// translator does not raise JS exceptions).
+// `try await jsAwait(e)`. A rejection nobody handles is printed; an await on a rejected promise throws (JSThrown), so
+// the enclosing catch gets it, or the async function's own promise rejects.
 
 final class JSPromiseState {
     var settled = false, rejected = false, handled = false
@@ -40,11 +40,11 @@ func jsAsync(_ body: @escaping @MainActor () async throws -> JS) -> JS {
     }
     return p
 }
-@MainActor func jsAwait(_ v: JS) async -> JS {
+@MainActor func jsAwait(_ v: JS) async throws -> JS {
     guard case .obj(let o) = v, let st = o.promise else { return v }
     st.handled = true
     let (val, rej): (JS, Bool) = await withCheckedContinuation { c in st.whenSettled { c.resume(returning: ($0, $1)) } }
-    if rej { print("js2swift: awaited a rejected promise: \(jsErrorText(val))"); return .undefined }
+    if rej { throw JSThrown(val) }        // the await throws, as in JS: the enclosing catch, or the async function's promise, gets it
     return val
 }
 
