@@ -29,6 +29,7 @@ print("page body loaded")
 // the Metal engine (Phosphor/Shaders.metal, the app's terrain textures): frames of the translated game are saved as PNGs
 let W = 1280, H = 800
 var shot: ((String) -> Void)?
+var gpuMs: ((Int) -> [Double])?           // the last frame encoded n times: each one's GPU time (ms)
 if let dev = MTLCreateSystemDefaultDevice(), let src = try? String(contentsOfFile: "Phosphor/Shaders.metal", encoding: .utf8) {
     do {
         let lib = try dev.makeLibrary(source: src, options: nil)
@@ -61,6 +62,17 @@ if let dev = MTLCreateSystemDefaultDevice(), let src = try? String(contentsOfFil
                 CGImageDestinationAddImage(dst, ctx.makeImage()!, nil); CGImageDestinationFinalize(dst)
                 print("shot \(name).png: \(r.draws) draws, \(Int(jsNow() - t)) ms")
                 for (k, v) in r.skipped.sorted(by: { $0.key < $1.key }) { print("  not drawn: \(k) \(v)") }
+            }
+            gpuMs = { n in
+                (0..<n).map { _ in
+                    let pass = MTLRenderPassDescriptor()
+                    pass.colorAttachments[0].texture = color; pass.colorAttachments[0].storeAction = .store; pass.colorAttachments[0].loadAction = .clear
+                    pass.depthAttachment.texture = depth; pass.depthAttachment.loadAction = .clear; pass.depthAttachment.clearDepth = 1
+                    let cmd = queue.makeCommandBuffer()!
+                    r.encode(scene: JSHost.lastScene, camera: JSHost.lastCamera, pass: pass, cmd: cmd, size: CGSize(width: W, height: H), time: Float(jsNow() / 1000))
+                    cmd.commit(); cmd.waitUntilCompleted()
+                    return (cmd.gpuEndTime - cmd.gpuStartTime) * 1000
+                }
             }
         }
     } catch { print("Shaders.metal: \(error)") }
@@ -95,6 +107,16 @@ if let n = parityFrames {
         JSHost.advance(to: t3); JSHost.frame(now: t3); settle(); shot?("debug-water"); PHMetal.debugWater = 0
     }
     print("parity: \(n) frames, \(JSHost.renders) renders, \(JSHost.fetches) fetches")
+    // the GPU's time for the frame, with the sun's shadow passes and without (median of 20 each, 1280x800, 1 sample)
+    if let g = gpuMs {
+        func med(_ a: [Double]) -> Double { let s = a.sorted(); return s.isEmpty ? 0 : s[s.count / 2] }
+        _ = g(3)
+        let on = med(g(20))
+        let was = JSHost.lastEngine["shadows"]; JSHost.lastEngine["shadows"] = .bool(false)
+        let off = med(g(20))
+        JSHost.lastEngine["shadows"] = was
+        print(String(format: "gpu: %.2f ms a frame with shadows, %.2f ms without (median of 20)", on, off))
+    }
     // the water meshes' materials, as the web side prints them (shoot.js), to compare what the engine is given
     let sc = JSHost.lastScene
     print("scene: reflections=\(sc["reflections"].s) sky=\(sc["sky"]["mode"].s) envMap=\(sc["envMap"].isNullish ? "none" : "set") fog=\(sc["fog"]["on"].s),\(sc["fog"]["density"].s)")
