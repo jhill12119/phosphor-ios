@@ -93,17 +93,24 @@ final class JSObject {
     var call: (([JS]) -> JS)?                     // set for functions (a JS function is an object too)
     var re: NSRegularExpression?                  // set for regular expressions (see JSRegExp.swift)
     var promise: JSPromiseState?                  // set for promises (see JSPromise.swift)
+    var cls: String?                              // the class an object was made by (x instanceof C)
+    var lenient = false                           // a host object: a method it lacks is logged and does nothing
     init(_ p: [(String, JS)] = []) { keys.reserveCapacity(p.count); vals.reserveCapacity(p.count); for (k, v) in p { self[k] = v } }
     @inline(__always) private func find(_ k: String) -> Int? {
         if let ix = index { return ix[k] }
         for i in keys.indices where keys[i] == k { return i }
         return nil
     }
-    func has(_ k: String) -> Bool { find(k) != nil }
+    // class getters and setters: consulted only for keys the object does not hold
+    private var getters: [String: JS]?, setters: [String: JS]?
+    func defineGetter(_ k: String, _ f: JS) { if getters == nil { getters = [:] }; getters![k] = f }
+    func defineSetter(_ k: String, _ f: JS) { if setters == nil { setters = [:] }; setters![k] = f }
+    func has(_ k: String) -> Bool { find(k) != nil || getters?[k] != nil }
     subscript(_ k: String) -> JS {
-        get { if let i = find(k) { return vals[i] }; return .undefined }
+        get { if let i = find(k) { return vals[i] }; if let g = getters?[k] { return g.callArgs([]) }; return .undefined }
         set {
             if let i = find(k) { vals[i] = newValue; return }
+            if let f = setters?[k] { f.callArgs([newValue]); return }
             keys.append(k); vals.append(newValue)
             if index != nil { index![k] = keys.count - 1 } else if keys.count > 16 { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
         }
@@ -250,6 +257,7 @@ enum JS {
     @discardableResult func call(_ args: JS...) -> JS { callArgs(args) }
     @discardableResult func callArgs(_ args: [JS]) -> JS {
         if case .obj(let o) = self, let f = o.call { return f(args) }
+        if jsLenientCalls { jsHostMissingSeen["call of " + typeOf, default: 0] += 1; return .undefined }
         fatalError("js2swift: not a function: \(self.s)")
     }
     // obj.m(args): the object's own function, or a built-in method of arrays, strings and maps
@@ -265,7 +273,9 @@ enum JS {
                 if m == "apply" { return self.callArgs(args.count > 1 ? jsIter(args[1]) : []) }
                 if m == "bind" { let pre = Array(args.dropFirst()); return JS.fn { self.callArgs(pre + $0) } }
             }
-            return o[m].callArgs(args)
+            let f = o[m]
+            if o.lenient, f.asObj?.call == nil { jsHostMissing(o, m); return .undefined }
+            return f.callArgs(args)
         case .arr(let a): return jsArrayMethod(a, m, args)
         case .nums(let a): return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)
         case .map(let mp):
@@ -288,6 +298,7 @@ enum JS {
             if m == "toString" { return .str(b ? "true" : "false") }
         default: break
         }
+        if jsLenientCalls { let k = "\(typeOf).\(m)"; if jsHostMissingSeen[k] == nil { print("host: no method \(k)") }; jsHostMissingSeen[k, default: 0] += 1; return .undefined }
         fatalError("js2swift: no method \(m) on \(typeOf)")
     }
 
@@ -461,6 +472,7 @@ func jsInstanceOf(_ v: JS, _ c: String) -> Bool {
     case (.obj(let o), "Promise"): return o.promise != nil
     case (.obj(let o), "Function"): return o.call != nil
     case (.obj(let o), "Error"): return o.has("message") && o.has("name")
+    case (.obj(let o), _): return o.cls == c
     default: return false
     }
 }
@@ -484,6 +496,15 @@ func jsNumsRange(_ n: Double) -> JSNums { JSNums((0..<max(0, Int(n))).map(Double
 
 // the browser's global object (self, window): a host can put data on it before running translated code
 let jsGlobal: JS = { let g = JS.object([]); g["Promise"] = jsPromiseConstructor(); return g }()
+// a method a lenient host object does not have: noted once (JSHost.missing), so a run lists what the game reaches for
+var jsHostMissingSeen: [String: Int] = [:]
+// the run harness sets this: calling what is not a function, or a method a value lacks, is counted, not fatal
+var jsLenientCalls = false
+func jsHostMissing(_ o: JSObject, _ m: String) {
+    let k = (o.cls ?? "host") + "." + m
+    if jsHostMissingSeen[k] == nil { print("host: no \(k)") }
+    jsHostMissingSeen[k, default: 0] += 1
+}
 extension JSMap {
     convenience init(set: Bool) { self.init(); isSet = set }
 }

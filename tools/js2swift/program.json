@@ -1,8 +1,27 @@
 {
   "source": "https://dev.aqua-studios.com/editor/3-world/",
-  "note": "The whole game as one program: the scripts creator.html loads, in its order, sharing one global scope. Not in the app yet; js2swift.yml type-checks it.",
+  "note": "The whole game as one program: the scripts creator.html loads, in its order, sharing one global scope. phosphor.js's WebGL Engine is the host's (PH_Engine on jsGlobal, Metal). Not in the app yet; js2swift.yml type-checks it.",
   "units": [
-    { "program": ["src/terrain.js", "src/flora.js", "src/areas.js", "src/creator-inline.js", "src/ui.js", "src/worldmap.js", "src/build.js", "src/mpworld.js", "src/waterdepth.js"],
-      "name": "IslanderJS", "split": 6000 }
+    {
+      "program": [
+        "src/phosphor.js",
+        "src/terrain.js",
+        "src/flora.js",
+        "src/areas.js",
+        "src/creator-inline.js",
+        "src/ui.js",
+        "src/worldmap.js",
+        "src/build.js",
+        "src/mpworld.js",
+        "src/waterdepth.js"
+      ],
+      "name": "IslanderJS",
+      "split": 6000,
+      "host": {
+        "phosphor.js": {
+          "Engine": "PH_Engine"
+        }
+      }
+    }
   ]
 }

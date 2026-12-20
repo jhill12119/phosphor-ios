@@ -3,8 +3,8 @@ name: js2swift
 on:
   workflow_dispatch:
 jobs:
-  # The whole game as one program (tools/js2swift/program.json): translate it, type-check it and compile it, timed.
-  # It is not run yet (the browser and engine surface it needs come next); this says whether Swift takes it.
+  # The whole game as one program (tools/js2swift/program.json): translate it, compile it with the runtime and the
+  # headless host (Phosphor/JSPort), and run it (tools/js2swift/run): load time, frame time, what the host lacks.
   program:
     runs-on: macos-15
     timeout-minutes: 90
@@ -16,20 +16,13 @@ jobs:
         run: |
           node --max-old-space-size=8000 tools/js2swift/js2swift.js tools/js2swift/program.json prog --report program-report.txt
           wc -l prog/*.swift | tail -1; ls prog | wc -l
-      - name: Type-check
+      - name: Compile and run headless
         run: |
           start=$(date +%s)
-          swiftc -typecheck -Xfrontend -warn-long-function-bodies=2000 -Xfrontend -warn-long-expression-type-checking=1000 \
-            Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift Phosphor/JSPort/JSPromise.swift Phosphor/JSPort/JSStd.swift prog/*.swift > typecheck.txt 2>&1 || true
-          echo "type-check took $(( $(date +%s) - start )) s" | tee -a typecheck.txt
-          echo "errors: $(grep -c 'error:' typecheck.txt)  slow: $(grep -c 'took [0-9]*ms' typecheck.txt)"
-          grep 'error:' typecheck.txt | sed -E 's/^[^:]*:[0-9]+:[0-9]+: //' | sort | uniq -c | sort -rn | head -40
-      - name: Compile
-        run: |
-          start=$(date +%s)
-          swiftc -emit-library -Onone -j3 -module-name IslanderJS -o libislander.dylib Phosphor/JSPort/JSRuntime.swift Phosphor/JSPort/JSRegExp.swift Phosphor/JSPort/JSPromise.swift Phosphor/JSPort/JSStd.swift prog/*.swift > compile.txt 2>&1 || true
-          echo "compile took $(( $(date +%s) - start )) s; library: $(ls -l libislander.dylib 2>/dev/null | awk '{print $5}')" | tee -a compile.txt
-          grep -c 'error:' compile.txt || true
+          swiftc -Onone -j3 -o islander Phosphor/JSPort/*.swift prog/*.swift tools/js2swift/run/main.swift > compile.txt 2>&1 || true
+          echo "compile took $(( $(date +%s) - start )) s" | tee -a compile.txt
+          grep -E '^[^ ].*: error:' compile.txt | head -30
+          test -x islander && (timeout 300 ./islander 20 > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: js2swift-program, path: "*.txt\nprog/*.swift" }

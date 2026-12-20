@@ -1041,22 +1041,30 @@ function closureValue(F) {                      // an anonymous function as a JS
 }
 
 // A class as a constructor value: new C(...) (jsConstruct) makes an object, puts the methods on it as closures over
-// it (this is jsThis), and runs the constructor. No extends, getters or statics yet.
+// it (this is jsThis), its getters and setters as accessors, and runs the constructor. Static methods are properties
+// of the constructor value. No extends yet.
 let thisDepth = 0;
 function classValue(c) {
-    const unsup = c.superClass ? 'extends' : c.body.body.find(m => m.type !== 'MethodDefinition' || m.static || (m.kind !== 'method' && m.kind !== 'constructor') || m.computed);
+    const unsup = c.superClass ? 'extends' : c.body.body.find(m => m.type !== 'MethodDefinition' || m.computed || m.static && m.kind !== 'method');
     if (unsup) return unsupported(c, `class ${c.id.name}: ${unsup === 'extends' ? 'extends' : (unsup.static ? 'static ' : '') + (unsup.kind || unsup.type)}`).code;
     thisDepth++;
-    const lines = [`${IND}let jsThis = JSObject()`];
+    const lines = [`${IND}let jsThis = JSObject()`, `${IND}jsThis.cls = ${swiftStrLit(c.id.name)}`];
     let ctor = null;
     for (const m of c.body.body) {
+        if (m.static) continue;
         if (m.kind === 'constructor') { ctor = m; continue; }
-        lines.push(`${IND}jsThis[${swiftStrLit(m.key.name)}] = ${closureValue(m.value._fn)}`);
+        const k = swiftStrLit(m.key.name);
+        if (m.kind === 'get') lines.push(`${IND}jsThis.defineGetter(${k}, ${closureValue(m.value._fn)})`);
+        else if (m.kind === 'set') lines.push(`${IND}jsThis.defineSetter(${k}, ${closureValue(m.value._fn)})`);
+        else lines.push(`${IND}jsThis[${k}] = ${closureValue(m.value._fn)}`);
     }
     if (ctor) lines.push(`${IND}_ = ${paren(closureValue(ctor.value._fn))}.callArgs(jsA)`);
     thisDepth--;
     lines.push(`${IND}return JS.obj(jsThis)`);
-    return `JS.fn { [self] (jsA: [JS]) -> JS in\n${lines.join('\n')}\n    }`;
+    const ctorV = `JS.fn { [self] (jsA: [JS]) -> JS in\n${lines.join('\n')}\n    }`;
+    const statics = c.body.body.filter(m => m.static);
+    if (!statics.length) return ctorV;
+    return `{ () -> JS in let jsC = ${ctorV}; ${statics.map(m => `jsC[${swiftStrLit(m.key.name)}] = ${closureValue(m.value._fn)}`).join('; ')}; return jsC }()`;
 }
 
 let loopN = 0;
@@ -1184,7 +1192,9 @@ function findFactory(ast, name) {
 // A program's files, as one list of top-level statements. A file that is all one IIFE is unwrapped, so its functions
 // become members like any script's. Its top-level names were private to it, so a name that another file also
 // declares is renamed in that file (S in build.js becomes S_build); property names and object keys are kept.
-function programBody(files, asts) {
+// "host": { "phosphor.js": { "Engine": "PH_Engine" } }: those top-level declarations are not translated; the name is
+// bound to the host's value on jsGlobal instead (the WebGL engine is the Metal one in Swift)
+function programBody(files, asts, host) {
     const declNames = s => s.type === 'FunctionDeclaration' || s.type === 'ClassDeclaration' ? [s.id.name]
         : s.type === 'VariableDeclaration' ? s.declarations.flatMap(d => d.id.type === 'Identifier' ? [d.id.name] : []) : [];
     const bodies = asts.map(a => {
@@ -1206,6 +1216,16 @@ function programBody(files, asts) {
         const tag = path.basename(files[i], '.js').replace(/[^A-Za-z0-9]/g, '');
         const ren = new Map(b.body.flatMap(declNames).filter(n => count.get(n) > 1).map(n => [n, `${n}_${tag}`]));
         if (ren.size) for (const s of b.body) renameIds(s, ren);
+    });
+    bodies.forEach((b, i) => {
+        const h = host[path.basename(files[i])]; if (!h) return;
+        b.body = b.body.map(s => {
+            const n = (s.type === 'ClassDeclaration' || s.type === 'FunctionDeclaration') && s.id.name.replace(/_[A-Za-z0-9]+$/, '');
+            const want = n && (h[s.id.name] || h[n]);
+            if (!want) return s;
+            return { type: 'VariableDeclaration', kind: 'var', loc: s.loc, declarations: [{ type: 'VariableDeclarator', loc: s.loc, id: { type: 'Identifier', name: s.id.name, loc: s.id.loc },
+                init: { type: '_Code', code: `jsGlobal[${swiftStrLit(want)}]`, t: T.js, loc: s.loc } }] };
+        });
     });
     return bodies.flatMap(b => b.body.filter(s => !(s.type === 'ExpressionStatement' && s.directive)));
 }
@@ -1318,7 +1338,7 @@ function main() {
         if (u.program) {
             curFile = path.resolve(base, u.program[0]);
             const asts = u.program.map(f => acorn.parse(fs.readFileSync(path.resolve(base, f), 'utf8'), { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: path.basename(f) }));
-            ast = { type: 'Program', body: programBody(u.program, asts), loc: asts[0].loc };
+            ast = { type: 'Program', body: programBody(u.program, asts, u.host || {}), loc: asts[0].loc };
             u.factory = '(script)'; u.file = u.program.join(' ');
         } else {
             curFile = path.resolve(base, u.file);
