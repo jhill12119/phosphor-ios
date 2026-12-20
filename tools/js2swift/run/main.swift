@@ -86,6 +86,10 @@ if let n = parityFrames {
         for m in ms.a where m["material"]["refract2"].n > 0 { m["visible"] = .bool(false) }
         let t = Double(n + 1) * 1000 / 60
         JSHost.advance(to: t); JSHost.frame(now: t); settle(); shot?("parity-dry")
+        // and the water again, opaque and without refraction: its own lit color, without the blend
+        for m in ms.a where m["material"]["refract2"].n > 0 { m["visible"] = .bool(true); m["material"]["opacity"] = .num(0.999); m["material"]["refract2"] = .num(0) }
+        let t2 = Double(n + 2) * 1000 / 60
+        JSHost.advance(to: t2); JSHost.frame(now: t2); settle(); shot?("parity-wet")
     }
     print("parity: \(n) frames, \(JSHost.renders) renders, \(JSHost.fetches) fetches")
     // the water meshes' materials, as the web side prints them (shoot.js), to compare what the engine is given

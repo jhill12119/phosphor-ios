@@ -154,6 +154,21 @@ function shim(seed) {
         await page.evaluate(() => { for (const [e, v] of window.__hid) e.style.visibility = v; });
         console.log('shot parity-dry.png');
     }
+    // and the water again, opaque and without refraction: its own lit color (main.swift does the same)
+    {
+        await page.evaluate(() => { for (const m of scene.meshes) if (m.material && m.material.refract2 > 0) { m.visible = true; m.material.opacity = 0.999; m.material.refract2 = 0; } });
+        await page.evaluate(t => window.__parity.step(t), (+frames + 2) * 1000 / 60);
+        await settle();
+        const box = await page.evaluate(() => {
+            const c = document.getElementById('view') || [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+            window.__hid = [];
+            document.querySelectorAll('body *').forEach(e => { if (e !== c && !e.contains(c)) { window.__hid.push([e, e.style.visibility]); e.style.visibility = 'hidden'; } });
+            const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height };
+        });
+        await page.screenshot({ path: path.join(out, 'parity-wet.png'), clip: box });
+        await page.evaluate(() => { for (const [e, v] of window.__hid) e.style.visibility = v; });
+        console.log('shot parity-wet.png');
+    }
     // what the page is: a whole-page shot and a few facts, for when the canvas shot is empty
     await page.screenshot({ path: path.join(out, 'page.png') });
     const facts = await page.evaluate(() => {
