@@ -1214,8 +1214,8 @@ function closureValue2(F, dyn) {
     const ind = IND;
     F.params.forEach((p, i) => {
         if (!p) return;
-        lines.push(`${ind}var ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`);
-        const d = F.node.params[i];
+        const d = F.node.params[i], mut = p.assigns > 0 || (d && d.type === 'AssignmentPattern');
+        lines.push(`${ind}${mut ? 'var' : 'let'} ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`);
         if (d && d.type === 'AssignmentPattern') lines.push(`${ind}if case .undefined = ${bindingName(p)} { ${bindingName(p)} = ${conv(ex(d.right), T.js)} }`);
     });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } if (!perIter(b)) lines.push(ind + varDecl(b)); }
@@ -1225,7 +1225,11 @@ function closureValue2(F, dyn) {
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
     F._closureRet = true;
     if (F.isArrowExpr) lines.push(`${ind}return ${conv(ex(F.node.body), T.js)}`);
-    else { for (const s of F.node.body.body) lines.push(...stmt(s, ind, F)); lines.push(`${ind}return JS.undefined`); }
+    else {
+        for (const s of F.node.body.body) lines.push(...stmt(s, ind, F));
+        const last = F.node.body.body[F.node.body.body.length - 1];
+        if (!(last && /ReturnStatement|ThrowStatement/.test(last.type))) lines.push(`${ind}return JS.undefined`);    // none after a last return
+    }
     F._closureRet = false;
     if (F.node.async) return `JS.fn { [self] (jsA: [JS]) -> JS in jsAsync { [self] () async throws -> JS in\n${asyncIifes(lines.map(l => '    ' + l).join('\n'))}\n    } }`;
     if (F.mayThrow) return `jsFnT { [self] (jsA: [JS]) throws -> JS in\n${lines.map(l => '    ' + l).join('\n')}\n    }`;
