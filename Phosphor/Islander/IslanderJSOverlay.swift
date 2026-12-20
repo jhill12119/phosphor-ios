@@ -225,13 +225,14 @@ private struct JSPointerView: UIViewRepresentable {
     func updateUIView(_ v: V, context: Context) { v.send = send }
     final class V: UIView {
         var send: ((String, Int, CGPoint) -> Void)?
-        private var ids: [ObjectIdentifier: Int] = [:], next = 1
+        private var ids: [ObjectIdentifier: Int] = [:], nextId = 1
         private func each(_ t: Set<UITouch>, _ type: String, end: Bool) {
             for x in t {
                 let k = ObjectIdentifier(x)
-                let id = ids[k] ?? { let i = next; next += 1; ids[k] = i; return i }()
+                var id = 0
+                if let i = ids[k] { id = i } else { id = nextId; nextId += 1; ids[k] = id }
                 send?(type, id, x.location(in: self))
-                if end { ids[k] = nil; if ids.isEmpty { next = 1 } }
+                if end { ids[k] = nil; if ids.isEmpty { nextId = 1 } }
             }
         }
         override func touchesBegan(_ t: Set<UITouch>, with e: UIEvent?) { each(t, "pointerdown", end: false) }
