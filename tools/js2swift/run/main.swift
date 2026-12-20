@@ -51,6 +51,7 @@ if let dev = MTLCreateSystemDefaultDevice(), let src = try? String(contentsOfFil
                 let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: "shots/\(name).png") as CFURL, UTType.png.identifier as CFString, 1, nil)!
                 CGImageDestinationAddImage(dst, ctx.makeImage()!, nil); CGImageDestinationFinalize(dst)
                 print("shot \(name).png: \(r.draws) draws, \(Int(jsNow() - t)) ms")
+                for (k, v) in r.skipped.sorted(by: { $0.key < $1.key }) { print("  not drawn: \(k) \(v)") }
             }
         }
     } catch { print("Shaders.metal: \(error)") }

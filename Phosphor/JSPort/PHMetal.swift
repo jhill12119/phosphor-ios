@@ -35,6 +35,8 @@ final class PHMetal {
     private let zero: MTLBuffer
     private var terCol: MTLTexture?, terNor: MTLTexture?, terRough: MTLTexture?
     var draws = 0
+    var skipped: [String: Int] = [:]          // meshes not drawn last frame, by reason
+    private func skip(_ why: String) { skipped[why, default: 0] += 1 }
 
     // a geo object's buffers: vertex attributes in buffers 10 (pos) 11 (nor) 12 (uv) 13 (col), instances in 3
     final class GeoGPU {
@@ -134,7 +136,7 @@ final class PHMetal {
 
     // ------------------------------------------------------------------ a frame
     func encode(scene: JS, camera: JS, enc: MTLRenderCommandEncoder, size: CGSize, time: Float) {
-        draws = 0
+        draws = 0; skipped = [:]
         let aspect = Float(size.width / max(size.height, 1))
         let proj = phPerspective(fovY: Float(camera["fov"].n), aspect: aspect, near: Float(camera["near"].n), far: Float(camera["far"].n))
         let view = PHMetal.m4(camera.method("view"))
@@ -184,7 +186,7 @@ final class PHMetal {
         guard case .arr(let meshes) = scene["meshes"] else { return }
         let lodBias = Float(1)
         for m in meshes.a {
-            guard m["visible"].truthy else { continue }
+            guard m["visible"].truthy else { skip("hidden"); continue }
             let mat = m["material"]
             // auto LOD, as phosphor.js: the simplified geometry past each level's distance
             var geoV = m["geo"]
@@ -194,7 +196,7 @@ final class PHMetal {
                 for l in lods.a where d >= Float(l["dist"].n) * k { geoV = l["geo"] }
             }
             if m["_inst"].truthy {
-                guard let g = gpu(geoV), g.instN > 0, let inst = g.inst else { continue }
+                guard let g = gpu(geoV), g.instN > 0, let inst = g.inst else { skip("instanced, no geometry or instances"); continue }
                 var U = PHFloU()
                 U.mat = SIMD4(Float(mat["specular"].n.isNaN ? 0.15 : mat["specular"].n), Float(mat["shininess"].n.isNaN ? 16 : mat["shininess"].n), 0, 0)
                 let fade = PHMetal.floats(mat["instFade"]); if fade.count >= 4 { U.fade = SIMD4(fade[0], fade[1], fade[2], fade[3]) }
@@ -205,8 +207,9 @@ final class PHMetal {
                 draw(enc, g, instances: g.instN)
                 continue
             }
+            if mat["shading"].s == "terrain", terCol == nil { skip("terrain, no textures") }
             if mat["shading"].s == "terrain", let tc = terCol {
-                guard let g = gpu(geoV) else { continue }
+                guard let g = gpu(geoV) else { skip("terrain, no geometry"); continue }
                 var T = PHTerU()
                 T.place = SIMD4(PHMetal.v3(m["position"]), 0)
                 let off = PHMetal.floats(mat["terOff"]); if off.count >= 2 { T.off = SIMD4(off[0], off[1], 0, 0) }
@@ -223,7 +226,7 @@ final class PHMetal {
             let parts: [JS] = { if case .arr(let p) = m["parts"] { return p.a }; return [.null] }()
             for part in parts {
                 let pm = part.isNullish ? mat : part["material"]
-                guard let g = gpu(part.isNullish ? geoV : part["geo"]) else { continue }
+                guard let g = gpu(part.isNullish ? geoV : part["geo"]) else { skip("mesh, no geometry (\(PHMetal.describe(part.isNullish ? geoV : part["geo"])))"); continue }
                 var D = PHDrawU()
                 D.model = model; D.normalM = model.inverse.transpose
                 let opacity = pm["opacity"].isNullish ? Float(1) : Float(pm["opacity"].n)
@@ -244,6 +247,11 @@ final class PHMetal {
                 draw(enc, g, instances: 1)
             }
         }
+    }
+    static func describe(_ geo: JS) -> String {
+        guard case .obj(let o) = geo else { return "geo is \(geo.typeOf)" }
+        let p = o["pos"]
+        switch p { case .nums(let a): return "pos nums \(a.a.count)"; case .arr(let a): return "pos array \(a.a.count)"; default: return "pos \(p.typeOf)" }
     }
     private func draw(_ enc: MTLRenderCommandEncoder, _ g: GeoGPU, instances: Int) {
         guard g.count > 0 else { return }
