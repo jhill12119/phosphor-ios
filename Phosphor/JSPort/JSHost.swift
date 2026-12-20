@@ -489,7 +489,8 @@ enum JSHost {
         for t in ["KeyboardEvent", "PointerEvent", "MouseEvent", "Event", "CustomEvent", "TouchEvent"] {
             g[t] = fn { a in let e = obj(t, [("type", arg(a, 0))]); jsCopyProps(e, arg(a, 1)); e["preventDefault"] = fn { _ in .undefined }; e["stopPropagation"] = fn { _ in .undefined }; return .obj(e) }
         }
-        for t in ["Worker", "WebSocket", "MutationObserver", "ResizeObserver", "IntersectionObserver", "SpeechSynthesisUtterance", "FontFace",
+        // no Worker: workers run JS source text, which a translated game cannot; the game's own no-worker paths run instead
+        for t in ["WebSocket", "MutationObserver", "ResizeObserver", "IntersectionObserver", "SpeechSynthesisUtterance", "FontFace",
                   "Blob", "File", "DecompressionStream", "TextEncoder", "TextDecoder", "AudioContext", "OfflineAudioContext", "URLSearchParams"] {
             g[t] = fn { a in let o = obj(t, [("readyState", 3), ("text", arg(a, 0))]); return .obj(o) }
         }

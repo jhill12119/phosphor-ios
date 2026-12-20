@@ -260,7 +260,7 @@ enum JS {
     @discardableResult func call(_ args: JS...) -> JS { callArgs(args) }
     @discardableResult func callArgs(_ args: [JS]) -> JS {
         if case .obj(let o) = self, let f = o.call { return f(args) }
-        if jsLenientCalls { jsHostMissingSeen["call of " + typeOf, default: 0] += 1; return .undefined }
+        if jsLenientCalls { jsHostMissingSeen["call of " + typeOf + jsCallerName(), default: 0] += 1; return .undefined }
         fatalError("js2swift: not a function: \(self.s)")
     }
     // obj.m(args): the object's own function, or a built-in method of arrays, strings and maps
@@ -289,6 +289,13 @@ enum JS {
             case "delete": return .bool(mp.delete(args.first ?? .undefined))
             case "add": mp.set(args.first ?? .undefined, args.first ?? .undefined); return self
             case "clear": mp.d = [:]; mp.order = []; return .undefined
+            case "keys": return .array(mp.order.map { $0.v })
+            case "values": return .array(mp.isSet ? mp.order.map { $0.v } : mp.order.map { mp.d[$0] ?? .undefined })
+            case "entries": return .array(mp.order.map { .array([$0.v, mp.isSet ? $0.v : mp.d[$0] ?? .undefined]) })
+            case "forEach":
+                let f = args.first ?? .undefined
+                for k in mp.order { if let v = mp.d[k] { f.call(mp.isSet ? k.v : v, k.v, self) } }
+                return .undefined
             default: break
             }
         case .str(let s): return jsStringMethod(s, m, args)
@@ -587,3 +594,31 @@ func jsThrowOut(_ v: JS) {
 // a JS number where Swift needs an Int (counts, positions): NaN is 0, infinities and huge values are clamped
 @inline(__always) func jsInt(_ d: Double) -> Int { d.isNaN ? 0 : d >= 9e15 ? 9_000_000_000_000_000 : d <= -9e15 ? -9_000_000_000_000_000 : Int(d) }
 @inline(__always) func jsCount(_ d: Double) -> Int { max(0, jsInt(d)) }
+// where a lenient miss happened: the first translated function on the stack (harness runs only; looked up 20 times at most)
+var jsCallerLookups = 0
+func jsCallerName() -> String {
+    guard jsCallerLookups < 20 else { return "" }
+    jsCallerLookups += 1
+    for f in Thread.callStackSymbols.dropFirst(2) where f.contains("IslanderJS") {
+        if let r = f.range(of: #"IslanderJS[A-Za-z0-9_]*?C(\d+)"#, options: .regularExpression) {
+            // mangled: ...10IslanderJSC8terrFrame... ; take the name after the class
+            let tail = f[r.upperBound...]
+            _ = tail
+        }
+        let parts = f.split(separator: " ").filter { $0.count > 6 }
+        if let sym = parts.first(where: { $0.hasPrefix("$s") || $0.hasPrefix("_$s") }) { return " in " + jsDemangleHint(String(sym)) }
+    }
+    return " (somewhere)"
+}
+// the readable words of a mangled Swift name (enough to find the function)
+func jsDemangleHint(_ s: String) -> String {
+    var out: [String] = [], i = s.startIndex
+    while i < s.endIndex {
+        if s[i].isNumber {
+            var j = i; while j < s.endIndex, s[j].isNumber { j = s.index(after: j) }
+            if let n = Int(s[i..<j]), let e = s.index(j, offsetBy: n, limitedBy: s.endIndex) { out.append(String(s[j..<e])); i = e; continue }
+            i = j
+        } else { i = s.index(after: i) }
+    }
+    return out.filter { $0 != "IslanderJS" && $0 != "islander" }.prefix(3).joined(separator: ".")
+}
