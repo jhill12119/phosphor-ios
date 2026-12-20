@@ -324,8 +324,21 @@ enum JSHost {
     }
 
     // ------------------------------------------------------------------ the engine (phosphor.js's Engine API)
+    // Engine.prototype: render lives there, so the game can wrap it (PH.Engine.prototype.render = function () { ... R.call(this, ...) })
+    static let engineProto: JSObject = {
+        let p = JSObject()
+        p["render"] = jsUsesThis(fn { a in
+            _ = jsTakeThis()
+            renders += 1
+            lastScene = arg(a, 0); lastCamera = arg(a, 1)
+            if case .arr(let ms) = arg(a, 0)["meshes"] { meshesDrawn += ms.a.count }
+            renderHook?(arg(a, 0), arg(a, 1))
+            return .undefined
+        })
+        return p
+    }()
     static func engineConstructor() -> JS {
-        fn { a in
+        let ctor = fn { a in
             let canvas = arg(a, 0)
             let e = obj("Engine", [("canvas", canvas), ("lodBias", 1), ("fixedFps", 0), ("renderScale", 1), ("shadows", true),
                                    ("lineNoiseScale", 1), ("lineNoiseEvery", 0), ("shaderErrors", .array([])), ("dbg", .object([]))])
@@ -337,12 +350,10 @@ enum JSHost {
             e["distanceTexture"] = fn { a in let t = obj("WebGLTexture"); t["_src"] = arg(a, 0); return .obj(t) }
             e["dropGeometry"] = fn { a in metal?.drop(arg(a, 0)); return .undefined }
             e["updateColors"] = fn { _ in .undefined }
-            e["render"] = fn { a in
-                renders += 1
-                lastScene = arg(a, 0); lastCamera = arg(a, 1)
-                if case .arr(let ms) = arg(a, 0)["meshes"] { meshesDrawn += ms.a.count }
-                renderHook?(arg(a, 0), arg(a, 1))
-                return .undefined
+            e["render"] = fn { [unowned e] a in
+                let r = engineProto["render"]
+                if r.asObj?.usesThis == true { jsCurThis = .obj(e) }
+                return r.callArgs(a)
             }
             // run(scene, camera, tick): phosphor.js's loop, as written there
             e["run"] = fn { a in
@@ -370,6 +381,8 @@ enum JSHost {
             let ee = JS.obj(e)
             return ee
         }
+        ctor["prototype"] = .obj(engineProto)
+        return ctor
     }
     static var allowWrites = true, fetches = 0
     static func response(_ data: Data, _ status: Int, _ url: String, _ headers: [String: String]) -> JS {

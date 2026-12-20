@@ -147,6 +147,13 @@ final class JSNums {
     func set(_ src: JSNums, _ off: Double = 0) { for (i, v) in src.a.enumerated() { self[off + Double(i)] = v } }
 }
 
+// ---------------------------------------------------------------- this in plain functions
+// o.f(...) sets jsCurThis to o just before calling a function that uses this, which takes it at once (a call
+// that is not a method call gets undefined, as in strict mode)
+var jsCurThis: JS = .undefined
+@inline(__always) func jsTakeThis() -> JS { let t = jsCurThis; jsCurThis = .undefined; return t }
+func jsUsesThis(_ f: JS) -> JS { f.asObj?.usesThis = true; return f }
+
 // ---------------------------------------------------------------- binary data
 // the bytes of a typed array, little-endian as on every device the game runs on
 func jsBytes(_ x: JSNums) -> [UInt8] {
@@ -253,6 +260,7 @@ final class JSObject {
     var promise: JSPromiseState?                  // set for promises (see JSPromise.swift)
     var cls: String?                              // the class an object was made by (x instanceof C)
     var lenient = false                           // a host object: a method it lacks is logged and does nothing
+    var usesThis = false                          // a function that reads this (jsTakeThis): o.f() and f.call(o) hand it o
     init(_ p: [(String, JS)] = []) { keys.reserveCapacity(p.count); vals.reserveCapacity(p.count); for (k, v) in p { self[k] = v } }
     @inline(__always) private func find(_ k: String) -> Int? {
         if let ix = index { return ix[k] }
@@ -466,11 +474,13 @@ enum JS {
             if o.promise != nil, let r = jsPromiseMethod(o, m, args) { return r }
             // f.call(thisArg, ...), f.apply(thisArg, list), f.bind(thisArg, ...): translated functions take no this
             if o.call != nil, !o.has(m) {
-                if m == "call" { return self.callArgs(Array(args.dropFirst())) }
-                if m == "apply" { return self.callArgs(args.count > 1 ? jsIter(args[1]) : []) }
-                if m == "bind" { let pre = Array(args.dropFirst()); return JS.fn { self.callArgs(pre + $0) } }
+                let t = arg(args, 0), u = o.usesThis
+                if m == "call" { if u { jsCurThis = t }; return self.callArgs(Array(args.dropFirst())) }
+                if m == "apply" { let l = args.count > 1 ? jsIter(args[1]) : []; if u { jsCurThis = t }; return self.callArgs(l) }
+                if m == "bind" { let pre = Array(args.dropFirst()); return JS.fn { if u { jsCurThis = t }; return self.callArgs(pre + $0) } }
             }
             let f = o[m]
+            if let fo = f.asObj, fo.usesThis { jsCurThis = self }
             if o.lenient, f.asObj?.call == nil { jsHostMissing(o, m); return .undefined }
             if jsLenientCalls, f.asObj?.call == nil { jsHostMissingSeen["." + m + "() is " + f.typeOf + jsCallerName(), default: 0] += 1; return .undefined }
             return f.callArgs(args)

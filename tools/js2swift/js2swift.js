@@ -703,7 +703,9 @@ function ex(n) {                             // -> { code, t }
         case '_Code': return { code: n.code, t: n.t };
         case 'AwaitExpression': return { code: `(try await jsAwait(${conv(ex(n.argument), T.js)}))`, t: T.js };
         case 'ChainExpression': return ex(n.expression);       // each o?.p link below gives undefined when o is nullish
-        case 'ThisExpression': return thisDepth ? { code: 'JS.obj(jsThis)', t: T.js } : unsupported(n, 'this outside a class');
+        case 'ThisExpression':
+            if (thisDyn) return { code: 'jsThisD', t: T.js };
+            return thisDepth ? { code: 'JS.obj(jsThis)', t: T.js } : unsupported(n, 'this outside a class');
         default: return unsupported(n, n.type);
     }
 }
@@ -1178,8 +1180,33 @@ function tryIifes(code) {
 function closureValue(F) {                      // an anonymous function as a JS value: parameters arrive as JS
     return withThrows(!!(F.mayThrow || F.node.async), () => closureValue1(F));
 }
+// does a function's own body use this (not counting nested non-arrow functions and classes, which have their own)
+function usesOwnThis(node) {
+    let found = false;
+    const walk = (x, top) => {
+        if (found || !x || typeof x.type !== 'string') return;
+        if (x.type === 'ThisExpression') { found = true; return; }
+        if (!top && (x.type === 'FunctionExpression' || x.type === 'FunctionDeclaration' || x.type === 'ClassDeclaration' || x.type === 'ClassExpression')) return;
+        for (const k in x) {
+            if (k[0] === '_' || k === 'loc' || k === 'range') continue;
+            const v = x[k];
+            if (Array.isArray(v)) v.forEach(y => walk(y, false)); else if (v && typeof v.type === 'string') walk(v, false);
+        }
+    };
+    walk(node, true);
+    return found;
+}
+let thisDyn = false;
 function closureValue1(F) {
+    // a function expression (not a class's method) that uses this: this is the object it was called on (o.f(), f.call(o))
+    const dyn = F.node.type === 'FunctionExpression' && !F.node._classMethod && usesOwnThis(F.node);
+    const saveDyn = thisDyn;
+    if (F.node.type === 'FunctionExpression' && !F.node._classMethod) thisDyn = dyn;
+    try { const code = closureValue2(F, dyn); return dyn ? `jsUsesThis(${code})` : code; } finally { thisDyn = saveDyn; }
+}
+function closureValue2(F, dyn) {
     const lines = [];
+    if (dyn) lines.push(`${IND}let jsThisD = jsTakeThis()`);
     const own = declaredBindings(F).filter(b => !F.params.includes(b));
     const taken = new Set();
     F.params.forEach((p, i) => { if (p) { let nm = swiftName(p.name); let k = 2; while (taken.has(nm)) nm = swiftName(p.name).replace(/`/g, '') + '_' + k++; taken.add(nm); p.swift = nm; } });
@@ -1213,6 +1240,8 @@ function classValue(c) {
     const unsup = c.superClass ? 'extends' : c.body.body.find(m => m.type !== 'MethodDefinition' || m.computed || m.static && m.kind !== 'method');
     if (unsup) return unsupported(c, `class ${c.id.name}: ${unsup === 'extends' ? 'extends' : (unsup.static ? 'static ' : '') + (unsup.kind || unsup.type)}`).code;
     thisDepth++;
+    const saveDyn = thisDyn; thisDyn = false;
+    for (const m of c.body.body) if (m.value) m.value._classMethod = true;
     const lines = [`${IND}let jsThis = JSObject()`, `${IND}jsThis.cls = ${swiftStrLit(c.id.name)}`];
     let ctor = null;
     for (const m of c.body.body) {
@@ -1224,7 +1253,7 @@ function classValue(c) {
         else lines.push(`${IND}jsThis[${k}] = ${closureValue(m.value._fn)}`);
     }
     if (ctor) lines.push(`${IND}_ = ${paren(closureValue(ctor.value._fn))}.callArgs(jsA)`);
-    thisDepth--;
+    thisDepth--; thisDyn = saveDyn;
     lines.push(`${IND}return JS.obj(jsThis)`);
     const ctorV = `JS.fn { [self] (jsA: [JS]) -> JS in\n${lines.join('\n')}\n    }`;
     const statics = c.body.body.filter(m => m.static);
