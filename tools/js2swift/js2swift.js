@@ -958,8 +958,14 @@ function signature(F, name, taken) {
 // a function declaration the code assigns to elsewhere is a JS variable; like any function declaration it holds its
 // function from the top of its scope (hoisting), so the scope starts by storing it
 function hoistedFnInits(bs, ind) {
-    return bs.filter(b => b.fnNode && b.fnNode.type === 'FunctionDeclaration' && b.assigns > 0 && b.fnNode._fn)
+    const out = bs.filter(b => b.fnNode && b.fnNode.type === 'FunctionDeclaration' && b.assigns > 0 && b.fnNode._fn)
         .map(b => `${ind}${bindingName(b)} = ${closureValue(b.fnNode._fn)}`);
+    // one that also carries properties (frame.last = ...) is a function object too, made at the same time
+    for (const b of bs) {
+        const Fb = bindingFn(b);
+        if (Fb && b.propSet && b.fnNode && b.fnNode.type === 'FunctionDeclaration') out.push(`${ind}${bindingName(b)}_v = ${wrapFn(Fb, bindingName(b))}`);
+    }
+    return out;
 }
 // a function body: hoisted variables, nested functions, then the statements
 function body(F, ind, isUnitTop) {
