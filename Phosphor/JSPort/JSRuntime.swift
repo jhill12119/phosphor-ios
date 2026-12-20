@@ -84,16 +84,33 @@ final class JSNums {
 }
 
 // ---------------------------------------------------------------- dynamic values
+// Objects keep their properties in insertion order in two arrays; small objects (the usual case) are searched
+// directly, which beats hashing the key, and big ones get an index.
 final class JSObject {
-    var props: [String: JS] = [:]
-    var keys: [String] = []                       // insertion order, for for-in and Object.keys
+    private(set) var keys: [String] = []
+    private var vals: [JS] = []
+    private var index: [String: Int]?
     var call: (([JS]) -> JS)?                     // set for functions (a JS function is an object too)
-    init(_ p: [(String, JS)] = []) { for (k, v) in p { self[k] = v } }
-    subscript(_ k: String) -> JS {
-        get { props[k] ?? .undefined }
-        set { if props[k] == nil { keys.append(k) }; props[k] = newValue }
+    init(_ p: [(String, JS)] = []) { keys.reserveCapacity(p.count); vals.reserveCapacity(p.count); for (k, v) in p { self[k] = v } }
+    @inline(__always) private func find(_ k: String) -> Int? {
+        if let ix = index { return ix[k] }
+        for i in keys.indices where keys[i] == k { return i }
+        return nil
     }
-    func delete(_ k: String) { if props.removeValue(forKey: k) != nil { keys.removeAll { $0 == k } } }
+    func has(_ k: String) -> Bool { find(k) != nil }
+    subscript(_ k: String) -> JS {
+        get { if let i = find(k) { return vals[i] }; return .undefined }
+        set {
+            if let i = find(k) { vals[i] = newValue; return }
+            keys.append(k); vals.append(newValue)
+            if index != nil { index![k] = keys.count - 1 } else if keys.count > 16 { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
+        }
+    }
+    func delete(_ k: String) {
+        guard let i = find(k) else { return }
+        keys.remove(at: i); vals.remove(at: i)
+        if index != nil { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
+    }
 }
 final class JSArray { var a: [JS]; init(_ a: [JS] = []) { self.a = a } }
 final class JSMap {
@@ -221,7 +238,10 @@ enum JS {
             }
         }
     }
-    subscript(_ k: String) -> JS { get { self[.str(k)] } nonmutating set { self[.str(k)] = newValue } }
+    subscript(_ k: String) -> JS {
+        get { if case .obj(let o) = self { return o[k] }; return self[.str(k)] }
+        nonmutating set { if case .obj(let o) = self { o[k] = newValue } else { self[.str(k)] = newValue } }
+    }
     subscript(_ k: Double) -> JS { get { self[.num(k)] } nonmutating set { self[.num(k)] = newValue } }
 
     // calling a function value

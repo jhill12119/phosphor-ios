@@ -124,10 +124,12 @@ struct Project {
     var name: String
     var stages: [Stage]
     var functions: [String: [Block]]
+    var card: [String: Any]?             // the hub card: hue, em (its mark), pat
 
     // the JSON a drive project holds in "data" (an object, or the same as a string)
     init(json: [String: Any], name fallback: String) throws {
         name = json["name"] as? String ?? fallback
+        card = json["card"] as? [String: Any]
         var sts: [Stage] = []
         for (i, sv) in ((json["stages"] as? [Any]) ?? []).enumerated() {
             guard let s = sv as? [String: Any] else { continue }

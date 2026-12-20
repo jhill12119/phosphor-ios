@@ -135,40 +135,25 @@ struct ProjectsView: View {
 
 struct Playing: Identifiable { let id = UUID(); let project: Project }
 
-// ---- the player: the Metal view, the touch sticks, the toast and the way out
+// ---- the player, as the web's play.html: the bar on top, the game under it, the touch pad, toast and game over
 struct PlayerScreen: View {
     let project: Project
     let close: () -> Void
     @StateObject private var host = GameHost()
 
     var body: some View {
-        ZStack {
-            MetalView(host: host).ignoresSafeArea()
-            if !host.hasController { TouchControls(host: host) }
-            VStack {
-                HStack {
-                    Button { close() } label: {
-                        Image(systemName: "xmark").font(.headline).padding(12).background(.ultraThinMaterial, in: Circle())
-                    }.accessibilityLabel("Stop playing")
-                    Spacer()
-                    Text(host.stageName).font(.subheadline.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }.padding()
-                Spacer()
-            }
-            if let t = host.toast {
-                Text(t).font(.title3.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center)
-                    .padding(.horizontal, 22).padding(.vertical, 12).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
-                    .padding(.top, 90).frame(maxHeight: .infinity, alignment: .top).transition(.opacity)
-            }
-            if host.gameOver {
-                VStack(spacing: 16) {
-                    Text("Game over").font(.largeTitle.bold()).foregroundStyle(.white)
-                    Button("Play again") { host.restart() }.buttonStyle(.borderedProminent)
-                    Button("Done") { close() }.foregroundStyle(.white)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.65))
-            }
+        let look = CardLook(name: project.name, card: project.card)
+        VStack(spacing: 0) {
+            PlayerBar(title: project.name, by: nil, hue: look.hue, home: close)
+            ZStack {
+                MetalView(host: host)
+                Crosshair()
+                if !host.hasController { TouchControls(host: host) }
+                if let t = host.toast { WebToast(text: t) }
+                if host.gameOver { GameOverCard(look: look, again: { host.restart() }, home: close) }
+            }.ignoresSafeArea(edges: .bottom)
         }
+        .background(Color.black)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onAppear { host.start(project) }
@@ -189,7 +174,7 @@ final class GameHost: ObservableObject {
     private var watchers: [NSObjectProtocol] = []
 
     // touch input, read every frame
-    var stick: SIMD2<Float> = .zero
+    var stick: SIMD2<Float> = .zero, lookStick: SIMD2<Float> = .zero
     var touchJump = false
 
     func start(_ p: Project) {
@@ -211,17 +196,19 @@ final class GameHost: ObservableObject {
     func restart() { gameOver = false; if let p = project { start(p) } }
     func stop() { renderer?.game = nil; watchers.forEach(NotificationCenter.default.removeObserver); watchers = [] }
 
+    // the web toast simply appears and is gone after 2.6 s; a new one replaces it
     private func show(_ m: String) {
-        withAnimation { toast = m }
+        toast = m
         toastTask?.cancel()
-        toastTask = Task { try? await Task.sleep(nanoseconds: 2_600_000_000); if !Task.isCancelled { withAnimation { toast = nil } } }
+        toastTask = Task { try? await Task.sleep(nanoseconds: 2_600_000_000); if !Task.isCancelled { toast = nil } }
     }
 
     // called on the render loop, before the game ticks
     func feed() {
         guard let g = game else { return }
         if gameOver { g.move = .zero; g.lookRate = .zero; g.jump = false; return }
-        var move = stick, look: SIMD2<Float> = .zero, jump = touchJump
+        // the web's 0.08 dead zone on the move stick
+        var move = simd_length(stick) > 0.08 ? stick : .zero, look = lookStick, jump = touchJump
         if let pad = GCController.current?.extendedGamepad {
             let l = SIMD2(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value)
             if simd_length(l) > 0.12 { move = l }
@@ -264,51 +251,4 @@ struct MetalView: UIViewRepresentable {
     func updateUIView(_ uiView: MTKView, context: Context) {}
 }
 
-// Left half: a move stick where you put your thumb. Right half: drag to look. A jump button bottom right.
-protocol PlayInput: ObservableObject {
-    var stick: SIMD2<Float> { get set }
-    var touchJump: Bool { get set }
-    func drag(_ d: CGSize)
-}
 extension GameHost: PlayInput {}
-
-struct TouchControls<H: PlayInput>: View {
-    @ObservedObject var host: H
-    @State private var origin: CGPoint?
-    @State private var knob: CGPoint = .zero
-    @State private var lastLook: CGSize = .zero
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                HStack(spacing: 0) {
-                    Color.clear.contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 0).onChanged { v in
-                            if origin == nil { origin = v.startLocation }
-                            let o = origin!, r: CGFloat = 60
-                            var d = CGSize(width: v.location.x - o.x, height: v.location.y - o.y)
-                            let len = hypot(d.width, d.height); if len > r { d.width *= r / len; d.height *= r / len }
-                            knob = CGPoint(x: d.width, y: d.height)
-                            host.stick = [Float(d.width / r), Float(-d.height / r)]
-                        }.onEnded { _ in origin = nil; knob = .zero; host.stick = .zero })
-                    Color.clear.contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 0).onChanged { v in
-                            host.drag(CGSize(width: v.translation.width - lastLook.width, height: v.translation.height - lastLook.height))
-                            lastLook = v.translation
-                        }.onEnded { _ in lastLook = .zero })
-                }
-                if let o = origin {
-                    ZStack {
-                        Circle().stroke(.white.opacity(0.5), lineWidth: 2).frame(width: 120, height: 120)
-                        Circle().fill(.white.opacity(0.55)).frame(width: 52, height: 52).offset(x: knob.x, y: knob.y)
-                    }.position(o).allowsHitTesting(false)
-                }
-                Circle().fill(.white.opacity(host.touchJump ? 0.55 : 0.28)).frame(width: 78, height: 78)
-                    .overlay(Text("Jump").font(.footnote.weight(.semibold)).foregroundStyle(.white))
-                    .position(x: geo.size.width - 70, y: geo.size.height - 80)
-                    .gesture(DragGesture(minimumDistance: 0).onChanged { _ in host.touchJump = true }.onEnded { _ in host.touchJump = false })
-                    .accessibilityLabel("Jump")
-            }
-        }.ignoresSafeArea()
-    }
-}

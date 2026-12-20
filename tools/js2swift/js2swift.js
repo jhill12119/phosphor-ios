@@ -681,7 +681,7 @@ function member(n) {
         return unsupported(n, `.${prop} of a number array`);
     }
     if (ot.k === 'num' || ot.k === 'bool') return { code: `${conv(o, T.js)}[${memberKey(n)}]`, t: T.js };
-    return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : str(prop)}]`, t: T.js };
+    return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : swiftStrLit(prop)}]`, t: T.js };
 }
 // a computed key: numbers index natively (subscript Double), anything else is a JS key
 function numberKey(p) { const e = ex(p); return fin(e.t).k === 'num' ? e.code : conv(e, T.js); }
@@ -696,7 +696,7 @@ function lvalue(n) {
         const o = ex(n.object), ot = fin(o.t);
         if (ot.k === 'unit') { const u = unitByName(ot.name), b = u && u.scope.vars.get(n.property.name); return b ? { code: `${o.code}.${bindingName(b)}`, t: fin(b.tv.t), inout: true } : null; }
         if (ot.k === 'nums') { if (!n.computed) return null; return { code: `${paren(o.code)}[${conv(ex(n.property), T.num)}]`, t: T.num, inout: true }; }
-        if (ot.k === 'js') return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : str(n.property.name)}]`, t: T.js, inout: false };
+        if (ot.k === 'js') return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : swiftStrLit(n.property.name)}]`, t: T.js, inout: false };
         if (n.object.type === 'Identifier' && n.object._b && bindingFn(n.object._b)) return { code: `${bindingName(n.object._b)}_v[${memberKey(n)}]`, t: T.js, inout: false };
         return null;
     }
@@ -730,7 +730,7 @@ function binary(n) {
         const f = strict ? 'jsStrictEq' : 'jsLooseEq';
         return { code: `${neg ? '!' : ''}${f}(${conv(a, T.js)}, ${conv(b, T.js)})`, t: T.bool };
     }
-    if (op === 'in') return { code: `(${paren(conv(b, T.js))}.asObj?.props[${paren(conv(a, T.js))}.s] != nil)`, t: T.bool };
+    if (op === 'in') return { code: `(${paren(conv(b, T.js))}.asObj?.has(${paren(conv(a, T.js))}.s) == true)`, t: T.bool };
     return unsupported(n, 'operator ' + op);
 }
 

@@ -8,40 +8,29 @@ struct IslanderScreen: View {
     @StateObject private var host = IslanderHost()
 
     var body: some View {
-        ZStack {
-            IslanderMetalView(host: host).ignoresSafeArea()
-            if !host.hasController { TouchControls(host: host) }
-            VStack {
-                HStack(spacing: 10) {
-                    Button { close() } label: {
-                        Image(systemName: "xmark").font(.headline).padding(12).background(.ultraThinMaterial, in: Circle())
-                    }.accessibilityLabel("Stop playing")
-                    Spacer()
-                    Text(host.clock).font(.subheadline.weight(.semibold).monospacedDigit()).padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    Button { host.toggleFly() } label: {
-                        Text(host.flying ? "Walk" : "Fly").font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
+        VStack(spacing: 0) {
+            PlayerBar(title: "Islander", by: "Van Hill", hue: 150, home: close)
+            ZStack(alignment: .topLeading) {
+                IslanderMetalView(host: host)
+                Crosshair().frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !host.hasController { TouchControls(host: host) }
+                // build.js's clock (left, under the bar) and the white buttons of the right column
+                Text(host.clock).font(Web.sys(13, .bold).monospacedDigit()).tracking(13 * 0.04)
+                    .padding(.horizontal, 10).padding(.vertical, 5).owGlass(9)
+                    .padding(.leading, 12).padding(.top, 14)
+                VStack(alignment: .trailing, spacing: 10) {
+                    OwButton(label: host.flying ? "WALK" : "FLY", on: host.flying) { host.toggleFly() }
+                    if host.flying && !host.hasController {
+                        OwHold(label: "UP") { host.up = $0 }
+                        OwHold(label: "DOWN") { host.down = $0 }
                     }
-                }.padding()
-                Spacer()
-            }
-            if host.flying && !host.hasController {
-                VStack(spacing: 14) {
-                    hold("Up") { host.up = $0 }
-                    hold("Down") { host.down = $0 }
-                }.position(x: 70, y: 200).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
+                }.frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 12).padding(.top, 60)
+            }.ignoresSafeArea(edges: .bottom)
         }
+        .background(Color.black)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onDisappear { host.stop() }
-    }
-
-    private func hold(_ label: String, _ set: @escaping (Bool) -> Void) -> some View {
-        Text(label).font(.footnote.weight(.semibold)).foregroundStyle(.white).frame(width: 64, height: 44)
-            .background(.white.opacity(0.28), in: Capsule())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in set(true) }.onEnded { _ in set(false) })
     }
 }
 
@@ -50,7 +39,7 @@ final class IslanderHost: ObservableObject, PlayInput {
     @Published var clock = "9:00 AM"
     @Published var flying = false
     @Published var hasController = GCController.current != nil
-    var stick: SIMD2<Float> = .zero
+    var stick: SIMD2<Float> = .zero, lookStick: SIMD2<Float> = .zero
     var touchJump = false
     var up = false, down = false
     let world = IslanderWorld()
@@ -71,7 +60,7 @@ final class IslanderHost: ObservableObject, PlayInput {
     // the render loop: input, then the world
     func frame(_ dt: Double) {
         let p = world.player
-        var move = stick, look: SIMD2<Float> = .zero, jump = touchJump || up, dn = down
+        var move = simd_length(stick) > 0.08 ? stick : .zero, look = lookStick, jump = touchJump || up, dn = down
         if let pad = GCController.current?.extendedGamepad {
             let l = SIMD2(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value)
             if simd_length(l) > 0.12 { move = l }
