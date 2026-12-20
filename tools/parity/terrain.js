@@ -1,5 +1,5 @@
 // Prints terrain samples from the web game's own terrain.js, for comparing with the Swift port.
-const T = require(process.argv[2]);
+const T = require(require('path').resolve(process.argv[2]));
 const C = T.core;
 const pts = [];
 let r = 12345;
