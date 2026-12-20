@@ -45,7 +45,78 @@ let jsNS_console: JS = ns([
     ("error", { a in print("error:", a.map { jsDescribe($0) }.joined(separator: " ")); return .undefined }),
 ])
 let jsNS_performance: JS = ns([("now", { _ in .num(jsNow()) }), ("getEntriesByType", { _ in .array([]) })])
-let jsNS_Date: JS = ns([("now", { _ in .num(jsDateNow()) })])
+// Date: Date.now(), and new Date(), new Date(ms), new Date(iso string), new Date(y, m, d, h, mi, s, ms) in local time
+let jsNS_Date: JS = {
+    let d = ns([("now", { _ in .num(jsDateNow()) })])
+    d.asObj!.call = { a in
+        var t: Double
+        if a.isEmpty { t = jsDateNow() }
+        else if a.count == 1 { if case .str(let s) = a[0] { t = jsParseDate(s) } else { t = a[0].n } }
+        else {
+            var c = DateComponents(); c.timeZone = TimeZone.current
+            c.year = jsInt(a[0].n); c.month = 1; c.day = 1
+            let n = a.map { $0.n }
+            if n.contains(where: { !$0.isFinite }) { t = .nan } else {
+                let cal = Calendar(identifier: .gregorian)
+                let base = cal.date(from: c)?.timeIntervalSince1970 ?? .nan
+                // months, days and the rest carry over as in JS (month 12 is January of the next year)
+                var dt = Date(timeIntervalSince1970: base)
+                dt = cal.date(byAdding: .month, value: jsInt(n[1]), to: dt) ?? dt
+                if n.count > 2 { dt = cal.date(byAdding: .day, value: jsInt(n[2]) - 1, to: dt) ?? dt }
+                t = dt.timeIntervalSince1970 * 1000
+                if n.count > 3 { t += n[3] * 3_600_000 }
+                if n.count > 4 { t += n[4] * 60_000 }
+                if n.count > 5 { t += n[5] * 1000 }
+                if n.count > 6 { t += n[6] }
+            }
+        }
+        return jsMakeDate(t.isFinite ? t.rounded(.towardZero) : .nan)
+    }
+    return d
+}()
+func jsParseDate(_ s: String) -> Double {
+    let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = f.date(from: s) { return (d.timeIntervalSince1970 * 1000).rounded() }
+    f.formatOptions = [.withInternetDateTime]; if let d = f.date(from: s) { return d.timeIntervalSince1970 * 1000 }
+    f.formatOptions = [.withFullDate]; if let d = f.date(from: s) { return d.timeIntervalSince1970 * 1000 }
+    return .nan
+}
+func jsMakeDate(_ t: Double) -> JS {
+    let o = JSObject(); o.cls = "Date"
+    let cal = Calendar(identifier: .gregorian)
+    func part(_ c: Calendar.Component) -> JS {
+        guard t.isFinite else { return .num(.nan) }
+        return .num(Double(cal.component(c, from: Date(timeIntervalSince1970: t / 1000))))
+    }
+    let ms = t.isFinite ? Double((Int64(t) % 1000 + 1000) % 1000) : .nan
+    o["getTime"] = JS.fn { _ in .num(t) }
+    o["valueOf"] = JS.fn { _ in .num(t) }
+    o["getFullYear"] = JS.fn { _ in part(.year) }
+    o["getMonth"] = JS.fn { _ in t.isFinite ? .num(part(.month).n - 1) : .num(.nan) }
+    o["getDate"] = JS.fn { _ in part(.day) }
+    o["getDay"] = JS.fn { _ in t.isFinite ? .num(part(.weekday).n - 1) : .num(.nan) }
+    o["getHours"] = JS.fn { _ in part(.hour) }
+    o["getMinutes"] = JS.fn { _ in part(.minute) }
+    o["getSeconds"] = JS.fn { _ in part(.second) }
+    o["getMilliseconds"] = JS.fn { _ in .num(ms) }
+    o["getTimezoneOffset"] = JS.fn { _ in .num(-Double(TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: t / 1000))) / 60) }
+    let iso: () -> JS = {
+        guard t.isFinite else { return .str("Invalid Date") }
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return .str(f.string(from: Date(timeIntervalSince1970: t / 1000)))
+    }
+    o["toISOString"] = JS.fn { _ in iso() }
+    o["toJSON"] = JS.fn { _ in iso() }
+    o["toLocaleTimeString"] = JS.fn { _ in
+        guard t.isFinite else { return .str("Invalid Date") }
+        let f = DateFormatter(); f.dateStyle = .none; f.timeStyle = .medium; return .str(f.string(from: Date(timeIntervalSince1970: t / 1000)))
+    }
+    o["toLocaleDateString"] = JS.fn { _ in
+        guard t.isFinite else { return .str("Invalid Date") }
+        let f = DateFormatter(); f.dateStyle = .short; f.timeStyle = .none; return .str(f.string(from: Date(timeIntervalSince1970: t / 1000)))
+    }
+    return .obj(o)
+}
 let jsNS_Array: JS = ns([
     ("from", { a in
         let src = arg(a, 0), f = arg(a, 1)
@@ -59,9 +130,15 @@ let jsNS_Number: JS = ns([
     ("isInteger", { a in if case .num(let v) = arg(a, 0) { return .bool(v.isFinite && v == v.rounded()) }; return false }),
     ("isFinite", { a in if case .num(let v) = arg(a, 0) { return .bool(v.isFinite) }; return false }),
     ("isNaN", { a in if case .num(let v) = arg(a, 0) { return .bool(v.isNaN) }; return false }),
-    ("parseFloat", { a in .num(jsParseNumber(arg(a, 0).s)) }),
+    ("parseFloat", { a in .num(jsParseFloat(arg(a, 0).s)) }),
+    ("parseInt", { a in .num(jsParseInt(arg(a, 0), arg(a, 1))) }),
 ])
-let jsNS_String: JS = ns([("fromCharCode", { a in .str(String(utf16CodeUnits: a.map { UInt16(truncatingIfNeeded: jsToInt32($0.n)) }, count: a.count)) })])
+// String is a function too: String(x), [1, 2].map(String)
+let jsNS_String: JS = {
+    let s = ns([("fromCharCode", { a in .str(String(utf16CodeUnits: a.map { UInt16(truncatingIfNeeded: jsToInt32($0.n)) }, count: a.count)) })])
+    s.asObj!.call = { a in .str(a.isEmpty ? "" : a[0].s) }
+    return s
+}()
 let jsNS_Math: JS = ns([("random", { _ in .num(jsRandom()) })])
 let jsNS_JSON: JS = ns([
     ("stringify", { a in

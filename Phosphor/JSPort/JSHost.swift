@@ -26,7 +26,7 @@ enum JSHost {
 
     static func frame(now: Double) {
         let due = rafs; rafs = []
-        for (_, f) in due { f.call(.num(now)) }
+        for (_, f) in due { f.call(.num(now)); jsReportPending() }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -50,8 +50,8 @@ enum JSHost {
         }
         o["dispatchEvent"] = fn { a in
             let e = arg(a, 0), t = e["type"].s
-            if case .arr(let l) = ls[t] { for f in l.a { f.call(e) } }
-            let on = o["on" + t]; if on.asObj?.call != nil { on.call(e) }
+            if case .arr(let l) = ls[t] { for f in l.a { f.call(e); jsReportPending() } }
+            let on = o["on" + t]; if on.asObj?.call != nil { on.call(e); jsReportPending() }
             return .bool(true)
         }
         o["_listeners"] = .obj(ls)
@@ -287,7 +287,7 @@ enum JSHost {
             return .object([("width", .num(Double(arg(a, 0).s.count) * px * 0.55)), ("actualBoundingBoxAscent", .num(px * 0.8)), ("actualBoundingBoxDescent", .num(px * 0.2))])
         }
         let imageData = { (w: Double, h: Double) -> JS in
-            .object([("width", .num(w)), ("height", .num(h)), ("data", .nums(JSNums(count: max(0, jsInt(w * h * 4)), kind: .u8)))])
+            .object([("width", .num(w)), ("height", .num(h)), ("data", .nums(JSNums(count: max(0, jsInt(w * h * 4)), kind: .u8c)))])
         }
         c["getImageData"] = fn { a in imageData(arg(a, 2).n, arg(a, 3).n) }
         c["createImageData"] = fn { a in imageData(arg(a, 0).n, arg(a, 1).n) }
@@ -355,7 +355,7 @@ enum JSHost {
                     if fps > 0, now - last < 1000 / fps - 0.5 { e["_raf"] = requestFrame(frame); return .undefined }
                     let dt = min((now - last) / 1000, 0.1)
                     last = now
-                    if tick.asObj?.call != nil { tick.call(.num(dt), .num(now / 1000)) }
+                    if tick.asObj?.call != nil { tick.call(.num(dt), .num(now / 1000)); jsReportPending() }
                     JS.obj(e).method("render", scene, cam)
                     e["_raf"] = requestFrame(frame)
                     return .undefined
@@ -442,7 +442,7 @@ enum JSHost {
         g["setTimeout"] = fn { a in
             let id = nextTimer; nextTimer += 1
             let f = arg(a, 0), rest = Array(a.dropFirst(2))
-            let w = DispatchWorkItem { timers[id] = nil; if f.asObj?.call != nil { f.callArgs(rest) } }
+            let w = DispatchWorkItem { timers[id] = nil; if f.asObj?.call != nil { f.callArgs(rest); jsReportPending() } }
             timers[id] = w
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0, arg(a, 1).n.isNaN ? 0 : arg(a, 1).n) / 1000, execute: w)
             return .num(Double(id))
@@ -451,7 +451,7 @@ enum JSHost {
             let id = nextTimer; nextTimer += 1
             let f = arg(a, 0), ms = max(4, arg(a, 1).n.isNaN ? 4 : arg(a, 1).n)
             func schedule() {
-                let w = DispatchWorkItem { guard timers[id] != nil else { return }; f.call(); schedule() }
+                let w = DispatchWorkItem { guard timers[id] != nil else { return }; f.call(); jsReportPending(); schedule() }
                 timers[id] = w
                 DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000, execute: w)
             }
@@ -462,7 +462,7 @@ enum JSHost {
         g["clearTimeout"] = clear; g["clearInterval"] = clear
         g["requestAnimationFrame"] = fn { a in requestFrame(arg(a, 0)) }
         g["cancelAnimationFrame"] = fn { a in cancelFrame(arg(a, 0)); return .undefined }
-        g["queueMicrotask"] = fn { a in let f = arg(a, 0); DispatchQueue.main.async { f.call() }; return .undefined }
+        g["queueMicrotask"] = fn { a in let f = arg(a, 0); DispatchQueue.main.async { f.call(); jsReportPending() }; return .undefined }
 
         // storage: localStorage lasts (UserDefaults), sessionStorage does not
         func storage(_ persistent: Bool) -> JS {
@@ -581,7 +581,7 @@ enum JSHost {
 
         // typed arrays as values (typeof Float32Array, new on a value)
         let kinds: [(String, JSNums.Kind)] = [("Float32Array", .f32), ("Float64Array", .f64), ("Int32Array", .i32), ("Int16Array", .i16),
-                                             ("Uint8Array", .u8), ("Uint8ClampedArray", .u8), ("Uint16Array", .u16), ("Uint32Array", .u32), ("Int8Array", .i16)]
+                                             ("Uint8Array", .u8), ("Uint8ClampedArray", .u8c), ("Uint16Array", .u16), ("Uint32Array", .u32), ("Int8Array", .i8)]
         for (n, k) in kinds {
             g[n] = fn { a in
                 if case .num(let c) = arg(a, 0) { return .nums(JSNums(count: max(0, jsInt(c)), kind: k)) }

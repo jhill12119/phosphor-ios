@@ -57,9 +57,9 @@ func jsPromiseMethod(_ o: JSObject, _ m: String, _ args: [JS]) -> JS? {
     let fin: JS = m == "finally" ? (args.first ?? .undefined) : .undefined
     let (p, next) = jsNewPromise()
     st.whenSettled { v, rej in
-        if fin.asObj?.call != nil { _ = fin.call(); next.settle(v, rejected: rej); return }
+        if fin.asObj?.call != nil { _ = fin.call(); if let e = jsPending { jsPending = nil; next.settle(e, rejected: true) } else { next.settle(v, rejected: rej) }; return }
         let h = rej ? onErr : onOk
-        if h.asObj?.call != nil { next.resolve(h.call(v)) } else { next.settle(v, rejected: rej) }
+        if h.asObj?.call != nil { let r = h.call(v); if let e = jsPending { jsPending = nil; next.settle(e, rejected: true) } else { next.resolve(r) } } else { next.settle(v, rejected: rej) }
     }
     return p
 }
@@ -71,6 +71,7 @@ func jsPromiseConstructor() -> JS {
         let res = JS.fn { st.resolve($0.first ?? .undefined); return .undefined }
         let rej = JS.fn { st.settle($0.first ?? .undefined, rejected: true); return .undefined }
         (a.first ?? .undefined).call(res, rej)
+        if let e = jsPending { jsPending = nil; st.settle(e, rejected: true) }     // the executor threw: the promise rejects
         return p
     }
     ctor["resolve"] = JS.fn { jsResolved($0.first ?? .undefined) }

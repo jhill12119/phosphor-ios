@@ -25,7 +25,7 @@ const MATH = {
 const MATH_CONST = { PI: 'Double.pi', E: 'M_E', LN2: 'M_LN2', LN10: 'M_LN10', SQRT2: '2.0.squareRoot()', SQRT1_2: '(0.5).squareRoot()', LOG2E: 'M_LOG2E' };
 
 // ------------------------------------------------------------------ classes the translator can construct
-const TYPED = { Float64Array: '.f64', Float32Array: '.f32', Int32Array: '.i32', Uint32Array: '.u32', Int16Array: '.i16', Uint16Array: '.u16', Uint8Array: '.u8', Uint8ClampedArray: '.u8', Int8Array: '.i16' };
+const TYPED = { Float64Array: '.f64', Float32Array: '.f32', Int32Array: '.i32', Uint32Array: '.u32', Int16Array: '.i16', Uint16Array: '.u16', Uint8Array: '.u8', Uint8ClampedArray: '.u8c', Int8Array: '.i8' };
 
 // ------------------------------------------------------------------ methods of number arrays and typed arrays (JSNums)
 const NUMS = {
@@ -36,7 +36,7 @@ const NUMS = {
     subarray: { code: '$o.slice($*)', t: 'nums' },
     set: { code: '$o.set($0, $1)', t: 'void', args: ['nums', 'num'] },
     indexOf: { code: 'Double($o.a.firstIndex(of: $0) ?? -1)', t: 'num' },
-    includes: { code: '$o.a.contains($0)', t: 'bool' },
+    includes: { code: 'jsNumsIncludes($o, $0)', t: 'bool' },
 };
 
 // ------------------------------------------------------------------ global functions and values
@@ -46,8 +46,8 @@ const GLOBALS = {
     Boolean: { code: '$0.truthy', t: 'bool', args: ['js'] },
     isFinite: { code: '$0.isFinite', t: 'bool' },
     isNaN: { code: '$0.isNaN', t: 'bool' },
-    parseFloat: { code: 'jsParseNumber($0.s)', t: 'num', args: ['js'] },
-    parseInt: { code: 'jsParseNumber($0.s).rounded(.towardZero)', t: 'num', args: ['js'] },
+    parseFloat: { code: 'jsParseFloat($0.s)', t: 'num', args: ['js'] },
+    parseInt: { code: 'jsParseInt($*)', t: 'num', args: 'js' },
     atob: { code: 'JS.str(jsAtob($0.s))', t: 'js', args: ['js'] },
 };
 const GLOBAL_VALUES = { self: 'jsGlobal', window: 'jsGlobal', globalThis: 'jsGlobal' };
@@ -139,8 +139,8 @@ exports.construct = function (node, argT, args) {
         return { t: ty('js'), code: emit ? `jsNewMap(${args.length ? H.conv(args[0], ty('js')) : 'JS.undefined'}, set: ${/Set/.test(c.name)})` : undefined };
     if (c.name === 'RegExp' && argT.length >= 1)
         return { t: ty('js'), code: emit ? `jsRegExp(${H.conv(args[0], ty('js'))}.s, ${args[1] ? H.conv(args[1], ty('js')) + '.s' : '""'})` : undefined };
-    if (/^(Error|TypeError|RangeError)$/.test(c.name))
-        return { t: ty('js'), code: emit ? `JS.object([("name", ${JSON.stringify(c.name)}), ("message", ${args.length ? H.conv(args[0], ty('js')) : '""'})])` : undefined };
+    if (/^(Error|TypeError|RangeError|SyntaxError|ReferenceError)$/.test(c.name))
+        return { t: ty('js'), code: emit ? `JS.object([("name", ${JSON.stringify(c.name)}), ("message", ${args.length ? 'JS.str(' + H.conv(args[0], ty('js')) + '.s)' : 'JS.str("")'})])` : undefined };
     if (c.name === 'Array' && argT.length === 1) return { t: ty('js'), code: emit ? `JS.array([JS](repeating: .undefined, count: jsCount(${H.conv(args[0], ty('num'))})))` : undefined };
     return null;
 };

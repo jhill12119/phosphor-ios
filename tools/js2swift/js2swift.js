@@ -138,7 +138,7 @@ function analyse(root, rootScope) {
             if (s.type === 'ClassDeclaration') scope.declare(s.id.name, 'class', s);
             if (s.type === 'VariableDeclaration') for (const d of s.declarations) for (const id of patternNames(d.id, [])) {
                 const b = scope.declare(id.name, s.kind, d);
-                if (s.kind === 'const' && d.id.type === 'Identifier' && d.init && /FunctionExpression|ArrowFunctionExpression/.test(d.init.type)) b.fnNode = d.init;
+                if (s.kind === 'const' && d.id.type === 'Identifier' && d.init && /FunctionExpression|ArrowFunctionExpression/.test(d.init.type)) { b.fnNode = d.init; d.init._hoisted = true; }
             }
         }
         // var declarations nested in blocks are function-scoped
@@ -182,8 +182,15 @@ function analyse(root, rootScope) {
                 if (init && init.type === 'VariableDeclaration') declareBlock([init], s);
                 children(n).forEach(c => visit(c, s)); return;
             }
-            case 'CatchClause': { const s = new Scope(scope, scope.fnScope, n); n._scope = s; if (n.param) for (const id of patternNames(n.param, [])) s.declare(id.name, 'let', n); visit(n.body, s); return; }
-            case 'Identifier': n._b = scope.lookup(n.name); if (n._b && n._b.scope.fnScope !== scope.fnScope) n._b.captured = true; return;
+            case 'CatchClause': { const s = new Scope(scope, scope.fnScope, n); n._scope = s; if (n.param) { for (const id of patternNames(n.param, [])) id._b = s.declare(id.name, 'let', n); if (n.param.type !== 'Identifier') visit(n.param, s); } visit(n.body, s); return; }
+            case 'Identifier': n._b = scope.lookup(n.name);
+                if (n._b && n._b.scope.fnScope !== scope.fnScope) {
+                    n._b.captured = true;
+                    // a function declaration (or const f = () => ...) is a Swift func at the top of its function, out of any loop
+                    for (let f = scope.fnScope; f && f !== n._b.scope.fnScope; f = f.parent && f.parent.fnScope)
+                        if (f.node && (f.node.type === 'FunctionDeclaration' || f.node._hoisted)) { n._b.capturedByDecl = true; break; }
+                }
+                return;
             case 'MemberExpression': visit(n.object, scope); if (n.computed) visit(n.property, scope); return;
             case 'Property': if (n.computed) visit(n.key, scope); visit(n.value, scope); return;
             case 'MethodDefinition': visit(n.value, scope); return;
@@ -398,24 +405,23 @@ function useKind(n, P, tk) {
     switch (P.type) {
         case 'BinaryExpression':
             if (/^(-|\*|\/|%|\*\*|\||&|\^|<<|>>|>>>)$/.test(P.operator)) return 'strict';
-            if (P.operator === '+') return tk(other) === 'num' || tk(other) === 'bool' ? 'strict' : strLit(other) ? 'neutral' : 'block';
+            if (P.operator === '+') return tk(other) === 'num' || tk(other) === 'bool' ? 'strict' : 'block';     // 'x' + undefined is not 'x' + NaN
             if (/^(<|>|<=|>=)$/.test(P.operator)) return tk(other) === 'num' ? 'strict' : 'neutral';
-            if (/^(===|!==)$/.test(P.operator)) return 'neutral';
+            if (/^(===|!==)$/.test(P.operator)) return tk(other) === 'num' ? 'neutral' : 'block';   // x === undefined
             if (/^(==|!=)$/.test(P.operator)) return tk(other) === 'num' ? 'neutral' : 'block';
             return 'block';
         case 'UnaryExpression': return P.operator === '!' ? 'neutral' : /^[-+~]$/.test(P.operator) ? 'strict' : 'block';
         case 'UpdateExpression': return 'strict';
         case 'AssignmentExpression':
             if (P.left === n) return P.operator === '=' ? (tk(P.right) === 'num' ? 'neutral' : 'block') : (P.operator !== '+=' || tk(P.right) === 'num' ? 'strict' : 'block');
-            if (P.left.type === 'MemberExpression') return 'neutral';           // stored on an object or into an array
+            if (P.left.type === 'MemberExpression') return 'block';             // stored: undefined would become NaN
             return P.left.type === 'Identifier' && P.left._b && /num|any/.test(P.left._b.tv.t.k) ? 'neutral' : 'block';
         case 'VariableDeclarator': return /num|any/.test(P.id._b ? P.id._b.tv.t.k : 'js') ? 'neutral' : 'block';
         case 'IfStatement': case 'WhileStatement': case 'DoWhileStatement': return 'neutral';
         case 'ForStatement': return P.test === n ? 'neutral' : 'block';
         case 'ConditionalExpression': return P.test === n ? 'neutral' : 'block';
         case 'LogicalExpression': return P.operator !== '??' && P.left === n ? 'neutral' : 'block';
-        case 'Property': return P.value === n ? 'neutral' : 'block';
-        case 'ArrayExpression': return 'neutral';
+        case 'Property': case 'ArrayExpression': return 'block';            // stored: undefined would become NaN
         case 'MemberExpression': return P.computed && P.property === n ? (/nums|earr/.test(infer(P.object).k) ? 'strict' : 'neutral') : 'block';
         case 'CallExpression': {
             if (P.callee === n) return 'block';
@@ -533,7 +539,7 @@ function balanced(c) { let d = 0; for (const ch of c) { if (ch === '(') d++; els
 function wrapsWhole(c) { let d = 0; for (let i = 0; i < c.length; i++) { if (c[i] === '(') d++; else if (c[i] === ')') { d--; if (d === 0 && i < c.length - 1) return false; } } return true; }
 
 function cond(n) {                          // an expression as a Swift Bool
-    if (n.type === 'LogicalExpression' && n.operator !== '??') return `(${cond(n.left)} ${n.operator} ${cond(n.right)})`;
+    if (n.type === 'LogicalExpression' && n.operator !== '??') { const rc = cond(n.right); return tryAround(`(${cond(n.left)} ${n.operator} ${rc})`, rc); }
     if (n.type === 'UnaryExpression' && n.operator === '!') return `!${paren(cond(n.argument))}`;
     const c = conv(ex(n), T.bool);
     return c.startsWith('{') ? `(${c})` : c;            // if { ... }() { would read the closure as the if's body
@@ -542,7 +548,7 @@ function cond(n) {                          // an expression as a Swift Bool
 // a let or const of a loop that a closure captures: JS makes a new one each iteration, so it is a Swift variable
 // declared where the JS one is (inside the loop) and not with the function's other variables
 function perIter(b) {
-    return !!(b && b.captured && b.scope.inLoop && (b.kind === 'let' || b.kind === 'const') && !bindingFn(b) && b.scope !== b.scope.fnScope);
+    return !!(b && b.captured && !b.capturedByDecl && b.scope.inLoop && (b.kind === 'let' || b.kind === 'const') && !bindingFn(b) && b.scope !== b.scope.fnScope);
 }
 function bindingName(b) {
     if (!b.swift) b.swift = swiftName(b.name);
@@ -555,9 +561,10 @@ function fnValue(F, b) {                     // a typed function as a JS value
 function wrapFn(F, callName) {
     // JS.fn { a in ... }: arguments arrive as JS, the typed function is called
     const args = F.params.map((p, i) => p ? conv({ code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t)) : `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`);
-    const call = `${callName}(${args.join(', ')})`;
+    const call = (F.mayThrow ? 'try ' : '') + `${callName}(${args.join(', ')})`;
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
-    return `JS.fn { [self] (jsA: [JS]) -> JS in ${rt.k === 'void' ? call + '; return JS.undefined' : 'return ' + conv({ code: call, t: rt }, T.js)} }`;
+    const head = F.mayThrow ? 'jsFnT { [self] (jsA: [JS]) throws -> JS in' : 'JS.fn { [self] (jsA: [JS]) -> JS in';
+    return `${head} ${rt.k === 'void' ? call + '; return JS.undefined' : 'return ' + conv({ code: call, t: rt }, T.js)} }`;
 }
 
 function ex(n) {                             // -> { code, t }
@@ -662,10 +669,10 @@ function ex(n) {                             // -> { code, t }
         case 'BinaryExpression': return binary(n);
         case 'LogicalExpression': {
             const a = ex(n.left), b = ex(n.right), t = infer(n);
-            if (n.operator === '??') { if (fin(a.t).k === 'num') return a; return { code: `jsNullish(${conv(a, T.js)}, ${conv(b, T.js)})`, t: T.js }; }
-            if (t.k === 'bool') return { code: `(${a.code} ${n.operator} ${b.code})`, t: T.bool };
-            if (t.k === 'num') return { code: `${n.operator === '||' ? 'jsOrN' : 'jsAndN'}(${a.code}, ${b.code})`, t: T.num };
-            return { code: `${n.operator === '||' ? 'jsOr' : 'jsAnd'}(${conv(a, T.js)}, ${conv(b, T.js)})`, t: T.js };
+            if (n.operator === '??') { if (fin(a.t).k === 'num') return a; const bc = conv(b, T.js); return { code: tryAround(`jsNullish(${conv(a, T.js)}, ${bc})`, bc), t: T.js }; }
+            if (t.k === 'bool') return { code: tryAround(`(${a.code} ${n.operator} ${b.code})`, b.code), t: T.bool };
+            if (t.k === 'num') return { code: tryAround(`${n.operator === '||' ? 'jsOrN' : 'jsAndN'}(${a.code}, ${b.code})`, b.code), t: T.num };
+            { const bc = conv(b, T.js); return { code: tryAround(`${n.operator === '||' ? 'jsOr' : 'jsAnd'}(${conv(a, T.js)}, ${bc})`, bc), t: T.js }; }
         }
         case 'ConditionalExpression': {
             const t = fin(infer(n));
@@ -691,7 +698,7 @@ function ex(n) {                             // -> { code, t }
             // functions on jsGlobal that return the new object
             if (n.callee.type === 'Identifier' && n.callee._b && bindingFn(n.callee._b)) return unsupported(n, 'new ' + n.callee.name + ' (a constructor function)');
             if (n.callee.type === 'Identifier' && /^(Float|Int|Uint|BigInt|BigUint)\w*Array$/.test(n.callee.name)) return unsupported(n, 'new ' + n.callee.name + ' (a view over a buffer)');
-            return { code: `jsConstruct(${conv(ex(n.callee), T.js)}, [${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js };
+            return tryDyn({ code: `jsConstruct(${conv(ex(n.callee), T.js)}, [${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js });
         }
         case '_Code': return { code: n.code, t: n.t };
         case 'AwaitExpression': return { code: `(try await jsAwait(${conv(ex(n.argument), T.js)}))`, t: T.js };
@@ -770,8 +777,9 @@ function binary(n) {
     }
     if (NUM_OPS[op]) return { code: `${NUM_OPS[op]}(${conv(a, T.num)}, ${conv(b, T.num)})`, t: T.num };
     if (/^(<|>|<=|>=)$/.test(op)) {
-        if (at.k === 'js' && bt.k === 'js') { const sw = op === '<' ? `jsLess(${a.code}, ${b.code})` : op === '>' ? `jsLess(${b.code}, ${a.code})` : op === '<=' ? `!jsLess(${b.code}, ${a.code})` : `!jsLess(${a.code}, ${b.code})`; return { code: sw, t: T.bool }; }
-        return { code: `(${conv(a, T.num)} ${op} ${conv(b, T.num)})`, t: T.bool };
+        if (at.k === 'js' && bt.k === 'js') { const sw = op === '<' ? `jsLess(${a.code}, ${b.code})` : op === '>' ? `jsLess(${b.code}, ${a.code})` : op === '<=' ? `jsLessEq(${a.code}, ${b.code})` : `jsLessEq(${b.code}, ${a.code})`; return { code: sw, t: T.bool }; }
+        const lit = c => /^-?[0-9.]+(e[-+]?[0-9]+)?$/.test(c) ? `Double(${c})` : c;      // 10.0 < 9.0 alone is ambiguous to Swift
+        return { code: `(${lit(conv(a, T.num))} ${op} ${conv(b, T.num)})`, t: T.bool };
     }
     if (/^(===|!==|==|!=)$/.test(op)) {
         const neg = op[0] === '!', strict = op.length === 3;
@@ -885,6 +893,11 @@ function spreadCall(n) {
 }
 
 function call(n) {
+    const r = call1(n);
+    if (calleeFn(n.callee) && !n.arguments.some(a => a.type === 'SpreadElement')) return r;     // typed: tried by tryCall if it throws
+    return tryDyn(r);
+}
+function call1(n) {
     const c = n.callee;
     if (n.arguments.some(a => a.type === 'SpreadElement')) return spreadCall(n);
     const F = calleeFn(c);
@@ -903,7 +916,7 @@ function call(n) {
         else fname = `${ex(c.object).code}.${bindingName(unitByName(fin(ex(c.object).t).name).scope.vars.get(c.property.name))}`;
         const labels = args.join(', ');
         const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
-        const code = `${fname}(${labels})`;
+        const code = tryCall(`${fname}(${labels})`, F, rt);
         if (extra.length) return { code: `{ ${extra.map(e => `_ = ${e.code}`).join('; ')}; return ${code} }()`, t: rt };
         return { code, t: rt };
     }
@@ -929,6 +942,63 @@ function call(n) {
     const args = n.arguments.map(a => conv(ex(a), T.js));
     return { code: `${paren(conv(f, T.js))}.call(${args.join(', ')})`, t: T.js };
 }
+
+// ------------------------------------------------------------------ exceptions
+// Which functions can throw: one with a throw, or a call that can (a typed function that can, or anything called
+// through a JS value: a callback, a host method). Those are Swift throws functions; calls to them are tried.
+const PURE_GLOBALS = new Set(['Number', 'String', 'Boolean', 'isNaN', 'isFinite', 'parseInt', 'parseFloat']);
+const PURE_NEW = new Set(['Map', 'Set', 'WeakMap', 'WeakSet', 'Array', 'Object', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'Date',
+    'Float32Array', 'Float64Array', 'Int8Array', 'Int16Array', 'Int32Array', 'Uint8Array', 'Uint8ClampedArray', 'Uint16Array', 'Uint32Array']);
+function computeThrows(fns) {
+    const isFnNode = n => /^(FunctionExpression|ArrowFunctionExpression|FunctionDeclaration|ClassDeclaration|ClassExpression)$/.test(n.type);
+    const fnArg = a => /FunctionExpression|ArrowFunctionExpression/.test(a.type) || (a.type === 'Identifier' && a._b && bindingFn(a._b));
+    for (const F of fns) {
+        F.mayThrow = false; F.calls = [];
+        let direct = false;
+        const walk = n => {
+            if (!n || typeof n.type !== 'string' || direct) return;
+            if (isFnNode(n) && n !== F.node) return;
+            if (n.type === 'ThrowStatement' || n.type === 'TaggedTemplateExpression') direct = true;
+            else if (n.type === 'CallExpression') {
+                const c = n.callee, G = calleeFn(c);
+                if (G) { if (!G.node.async) F.calls.push(G); }
+                else if (MATH_FN(c)) {}
+                else if (c.type === 'Identifier' && !c._b && PURE_GLOBALS.has(c.name)) {}
+                else if (c.type === 'MemberExpression' && c.object.type === 'Identifier' && !c.object._b && c.object.name === 'console') {}
+                else if (c.type === 'MemberExpression' && /^(num|nums|bool|earr)$/.test(fin(infer(c.object)).k) && !n.arguments.some(fnArg)) {}
+                else direct = true;
+            } else if (n.type === 'NewExpression') {
+                if (!(n.callee.type === 'Identifier' && !n.callee._b && PURE_NEW.has(n.callee.name))) direct = true;
+            }
+            for (const c of children(n)) walk(c);
+        };
+        for (const p of F.node.params) walk(p);
+        walk(F.node.body);
+        if (direct && !F.node.async) F.mayThrow = true;
+    }
+    for (let again = true; again;) {
+        again = false;
+        for (const F of fns) if (!F.mayThrow && !F.node.async && F.calls.some(G => G.mayThrow)) { F.mayThrow = true; again = true; }
+    }
+}
+// whether the Swift code being written can throw (a throws function, an async body, the init's guarded statements)
+let EMIT_THROWS = false;
+function withThrows(v, f) { const o = EMIT_THROWS; EMIT_THROWS = v; try { return f(); } finally { EMIT_THROWS = o; } }
+const DYN_CALL = /\.(method|methodArgs|callArgs|call)\(|jsConstruct\(|JSON|jsNS_/;
+// a call through a JS value: an exception it held (jsPending) is raised here
+function tryDyn(r) {
+    if (!EMIT_THROWS || !r || !r.code || !DYN_CALL.test(r.code)) return r;
+    return { ...r, code: `(try jsR(${r.code}))` };
+}
+// a call of a typed function that throws
+function tryCall(code, F, rt) {
+    if (!F.mayThrow) return code;
+    if (EMIT_THROWS) return `(try ${code})`;
+    const d = { num: 'Double.nan', bool: 'false', js: 'JS.undefined', void: '()', nums: 'JSNums()' }[rt.k];
+    return d ? `jsPend(${d}, { try ${code} })` : `(try! ${code})`;
+}
+// Swift's && and || and the jsOr family take their right side as an autoclosure: a try inside needs one outside
+const tryAround = (code, ...parts) => parts.some(p => /\btry\b/.test(p)) ? `(try ${code})` : code;
 
 // ------------------------------------------------------------------ statements
 function declaredBindings(F) {            // every binding a function owns (hoisted to its top), not nested functions'
@@ -973,7 +1043,7 @@ function signature(F, name, taken) {
         return `_ ${bindingName(p)}: ${swiftType(t)}`;
     });
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
-    return `func ${name}(${ps.join(', ')})${rt.k === 'void' ? '' : ' -> ' + swiftType(rt)}`;
+    return `func ${name}(${ps.join(', ')})${F.mayThrow ? ' throws' : ''}${rt.k === 'void' ? '' : ' -> ' + swiftType(rt)}`;
 }
 
 // a function declaration the code assigns to elsewhere is a JS variable; like any function declaration it holds its
@@ -1017,6 +1087,9 @@ function body(F, ind, isUnitTop) {
     return lines;
 }
 function funcDecl(F, name, ind) {
+    return withThrows(!!(F.mayThrow || F.node.async), () => funcDecl1(F, name, ind));
+}
+function funcDecl1(F, name, ind) {
     const out = [`${ind}${signature(F, name)} {`];
     if (F.node.async) {
         // the body runs as a task on the main actor; the caller gets its promise at once
@@ -1060,7 +1133,52 @@ function asyncIifes(code) {
     for (const [p, t] of edits) code = code.slice(0, p) + t + code.slice(p);
     return code;
 }
+// A closure called at once ({ () -> JS in ... }(), { ... }(x)) that holds a try throws: it is marked so and called with
+// try. (One that holds an await was made async by asyncIifes.) JS.fn, jsFnT and jsAsync closures are values, not called here.
+function tryIifes(code) {
+    const open = [], edits = [];
+    const closeParen = (i) => {               // code[i] is '(': the index of its ')'
+        let d = 0;
+        for (let j = i; j < code.length; j++) {
+            const ch = code[j];
+            if (ch === '"') { j++; while (j < code.length && code[j] !== '"') { if (code[j] === '\\') j++; j++; } continue; }
+            if (ch === '(') d++; else if (ch === ')' && --d === 0) return j;
+        }
+        return -1;
+    };
+    for (let i = 0; i < code.length; i++) {
+        const ch = code[i];
+        if (ch === '"') { i++; while (i < code.length && code[i] !== '"') { if (code[i] === '\\') i++; i++; } continue; }
+        if (ch === '/' && code[i + 1] === '/') { while (i < code.length && code[i] !== '\n') i++; continue; }
+        if (ch === '{') {
+            const before = code.slice(Math.max(0, i - 12), i);
+            open.push({ start: i, tries: false, awaits: false, boundary: /(JS\.fn|jsFnT|jsAsync) $/.test(before) });
+        } else if (ch === '}') {
+            const b = open.pop(); if (!b) continue;
+            if (b.tries && !b.awaits && code[i + 1] === '(' && !b.boundary) {
+                const end = closeParen(i + 1);
+                if (end > 0) {
+                    edits.push([b.start, '(try '], [end + 1, ')']);
+                    const sig = /^\{ \(\) -> /.exec(code.slice(b.start, b.start + 8));
+                    if (sig) edits.push([b.start + 5, 'throws ']);
+                }
+            }
+            const up = open[open.length - 1];
+            if (up && !b.boundary) { if (b.tries) up.tries = true; if (b.awaits) up.awaits = true; }
+        } else if (ch === 't' && code.startsWith('try', i) && !/\w/.test(code[i - 1] || '') && !/\w/.test(code[i + 3] || '')) {
+            if (open.length) open[open.length - 1].tries = true;
+        } else if (ch === 'a' && code.startsWith('await ', i) && !/\w/.test(code[i - 1] || '')) {
+            if (open.length) open[open.length - 1].awaits = true;
+        }
+    }
+    edits.sort((x, y) => y[0] - x[0]);
+    for (const [p, t] of edits) code = code.slice(0, p) + t + code.slice(p);
+    return code;
+}
 function closureValue(F) {                      // an anonymous function as a JS value: parameters arrive as JS
+    return withThrows(!!(F.mayThrow || F.node.async), () => closureValue1(F));
+}
+function closureValue1(F) {
     const lines = [];
     const own = declaredBindings(F).filter(b => !F.params.includes(b));
     const taken = new Set();
@@ -1083,6 +1201,7 @@ function closureValue(F) {                      // an anonymous function as a JS
     else { for (const s of F.node.body.body) lines.push(...stmt(s, ind, F)); lines.push(`${ind}return JS.undefined`); }
     F._closureRet = false;
     if (F.node.async) return `JS.fn { [self] (jsA: [JS]) -> JS in jsAsync { [self] () async throws -> JS in\n${asyncIifes(lines.map(l => '    ' + l).join('\n'))}\n    } }`;
+    if (F.mayThrow) return `jsFnT { [self] (jsA: [JS]) throws -> JS in\n${lines.map(l => '    ' + l).join('\n')}\n    }`;
     return `JS.fn { [self] (jsA: [JS]) -> JS in\n${lines.map(l => '    ' + l).join('\n')}\n    }`;
 }
 
@@ -1200,25 +1319,38 @@ function stmt(s, ind, F) {
             // (inside try { } with a catch) or ends an async function (its promise rejects). Elsewhere it is reported
             // and the function returns, as if the caller had caught it and gone on.
             const v = conv(ex(s.argument), T.js);
-            if (F._catchDepth || (F.node && F.node.async)) return [ind + `throw JSThrown(${v})`];
+            if (EMIT_THROWS) return [ind + `throw JSThrown(${v})`];
             if (F.isUnit) return [ind + `jsThrowOut(${v})`];
             return [`${ind}jsThrowOut(${v})`, ...stmt({ type: 'ReturnStatement', argument: null }, ind, F)];
         }
         case 'TryStatement': {
-            const out = [`${ind}do {`];
-            if (s.handler) F._catchDepth = (F._catchDepth || 0) + 1;
-            out.push(...stmt(s.block, ind + IND, F));
-            if (s.handler) F._catchDepth--;
-            if (s.handler) {
-                const p = s.handler.param;
-                out.push(`${ind}} catch {`);
-                const pb = p && p.type === 'Identifier' && (p._b || (s.handler._scope && s.handler._scope.vars.get(p.name)));
-                if (pb) out.push(`${ind}${IND}${bindingName(pb)} = jsCaught(error)`);
-                out.push(...stmt(s.handler.body, ind + IND, F));
-            }
-            out.push(`${ind}}`);
-            if (s.finalizer) out.push(...stmt(s.finalizer, ind, F));
-            return out;
+            // finally: a Swift defer when it can be one (it runs however the block is left: return, break, a throw);
+            // else the block's exception is held, the finally runs, and the exception goes on
+            const fin_ = s.finalizer ? stmt(s.finalizer, ind + IND + IND, F) : null;
+            const deferOK = fin_ && !fin_.some(l => /\b(try|return|break|continue|throw)\b/.test(l));
+            const inner = (i2) => {
+                const out = [`${i2}do {`];
+                if (!s.handler && !EMIT_THROWS) return [...out, ...stmt(s.block, i2 + IND, F), `${i2}}`];
+                out.push(...withThrows(true, () => stmt(s.block, i2 + IND, F)), `${i2}${IND}try jsR(())`);
+                if (s.handler) {
+                    const p = s.handler.param;
+                    out.push(`${i2}} catch {`);
+                    if (p && p.type === 'Identifier') {
+                        const pb = p._b || (s.handler._scope && s.handler._scope.vars.get(p.name));
+                        if (pb) out.push(`${i2}${IND}${bindingName(pb)} = jsCaught(error)`);
+                    } else if (p) out.push(...bindPattern(p, { code: 'jsCaught(error)', t: T.js }).map(l => i2 + IND + l));
+                    out.push(...stmt(s.handler.body, i2 + IND, F));
+                } else out.push(`${i2}} catch {`, `${i2}${IND}throw error`);
+                out.push(`${i2}}`);
+                return out;
+            };
+            if (!fin_) return inner(ind);
+            if (deferOK) return [`${ind}do {`, `${ind}${IND}defer {`, ...fin_, `${ind}${IND}}`, ...inner(ind + IND), `${ind}}`];
+            const back = l => l.slice(2 * IND.length);
+            if (!EMIT_THROWS) return [...inner(ind), ...fin_.map(back)];
+            const e = `_fe${++loopN}`;
+            return [`${ind}var ${e}: Error? = nil`, `${ind}do {`, ...inner(ind + IND), `${ind}} catch { ${e} = error }`,
+                ...fin_.map(back), `${ind}if let e = ${e} { throw e }`];
         }
         case 'SwitchStatement': {
             const d = `_sw${++loopN}`, m = `_m${loopN}`;
@@ -1299,7 +1431,15 @@ function programBody(files, asts, host) {
                 init: { type: '_Code', code: `jsGlobal[${swiftStrLit(want)}]`, t: T.js, loc: s.loc } }] };
         });
     });
+    bodies.forEach((b, i) => b.body.forEach(s => { s._script = i; }));
     return bodies.flatMap(b => b.body.filter(s => !(s.type === 'ExpressionStatement' && s.directive)));
+}
+// a top-level statement of the init: one that can throw runs only while its script has not thrown
+function topStmt(s, ind, F) {
+    const L = withThrows(true, () => stmt(s, ind + IND + IND, F));
+    if (!L.some(l => /\btry\b|\bthrow\b/.test(l))) return L.map(l => l.slice(2 * IND.length));
+    const k = s._script || 0;
+    return [`${ind}if !jsAborted.contains(${k}) {`, `${ind}${IND}do {`, ...L, `${ind}${IND}} catch { jsUncaught(error); jsAborted.insert(${k}) }`, `${ind}}`];
 }
 function renameIds(node, ren) {
     if (!node || typeof node.type !== 'string') return;
@@ -1335,6 +1475,7 @@ function emitUnit(U) {
     F.params.forEach((b, i) => { if (b && b.unit) { lines.push(`${IND}let ${bindingName(b)}: ${b.unit}`); ctor.push(`_ ${bindingName(b)}: ${b.unit}`); } });
     const own = [...F.scope.vars.values()].filter(b => !F.params.includes(b));
     nameBindings(own, new Set(F.params.filter(Boolean).map(bindingName)));
+    lines.push(`${IND}var jsAborted = Set<Int>()                  // scripts that threw at the top level`);
     // members: functions become methods, everything else stored properties set by init
     for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${IND}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } lines.push(IND + varDecl(b)); }
     // inner block scopes of the factory body (rare): hoisted too
@@ -1345,7 +1486,7 @@ function emitUnit(U) {
     lines.push(`${IND}init(${ctor.join(', ')}) {`);
     F.params.forEach(b => { if (b && b.unit) lines.push(`${IND}${IND}self.${bindingName(b)} = ${bindingName(b)}`); });
     lines.push(...hoistedFnInits([...own, ...inner], IND + IND));
-    for (const s of F.node.body.body) { if (s.type === 'ReturnStatement') continue; lines.push(...stmt(s, IND + IND, F)); }
+    for (const s of F.node.body.body) { if (s.type === 'ReturnStatement') continue; lines.push(...topStmt(s, IND + IND, F)); }
     lines.push(`${IND}}`, '');
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), IND), ''); }
     // what the JS factory returns, as a JS value: the API other code reaches by name (stable whatever types the members get)
@@ -1366,7 +1507,7 @@ function emitUnit(U) {
 function emitSplit(U) {
     const F = U.F, head = [], parts = [];
     head.push(`// Generated by tools/js2swift from ${U.file}. Do not edit: change the JavaScript or the mappings and run the translator.`);
-    head.push('import Foundation', '', `final class ${U.name} {`);
+    head.push('import Foundation', '', `final class ${U.name} {`, `${IND}var jsAborted = Set<Int>()                  // scripts that threw at the top level`);
     const own = [...F.scope.vars.values()].filter(b => !F.params.includes(b));
     nameBindings(own, new Set());
     for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) head.push(`${IND}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } head.push(IND + varDecl(b)); }
@@ -1377,7 +1518,7 @@ function emitSplit(U) {
     const chunks = []; let cur = hoistedFnInits([...own, ...inner], IND + IND);
     for (const s of F.node.body.body) {
         if (s.type === 'ReturnStatement' || s.type === 'FunctionDeclaration') continue;
-        const L = stmt(s, IND + IND, F);
+        const L = topStmt(s, IND + IND, F);
         if (!L.length) continue;
         cur.push(...L);
         if (cur.length > 1500) { chunks.push(cur); cur = []; }
@@ -1455,9 +1596,11 @@ function main() {
     }
     report.unsupported.length = 0;
     inferPass++;
+    computeThrows(UNITS.flatMap(U => [U.F, ...U.fns]));
     for (const U of UNITS) {
         curFile = U.path;
         const files = U.split ? emitSplit(U) : { [U.name + '.swift']: emitUnit(U) };
+        for (const f of Object.keys(files)) files[f] = tryIifes(files[f]);
         for (const f of fs.readdirSync(outDir)) if (f.startsWith(U.name + '+') && f.endsWith('.swift') && !files[f]) fs.unlinkSync(path.join(outDir, f));
         for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(outDir, f), t);
         const code = Object.values(files).join('');

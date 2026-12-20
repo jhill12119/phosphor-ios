@@ -32,10 +32,57 @@ import Foundation
 func jsNumberToString(_ v: Double) -> String {
     if v.isNaN { return "NaN" }
     if v.isInfinite { return v > 0 ? "Infinity" : "-Infinity" }
-    if v == v.rounded() && abs(v) < 1e21 { return String(Int64(v)) }
-    var s = "\(v)"
-    if s.hasSuffix(".0") { s.removeLast(2) }
-    return s
+    if v == 0 { return "0" }
+    if v == v.rounded() && abs(v) < 9e15 { return String(Int64(v)) }
+    // ECMAScript Number::toString: Swift's description has the shortest digits that round-trip; lay them out as JS does
+    var d = "\(abs(v))", e = 0
+    if let i = d.firstIndex(where: { $0 == "e" || $0 == "E" }) { e = Int(d[d.index(after: i)...]) ?? 0; d = String(d[..<i]) }
+    var digits = d.replacingOccurrences(of: ".", with: "")
+    let point = (d.firstIndex(of: ".").map { d.distance(from: d.startIndex, to: $0) } ?? d.count) + e
+    var lead = 0; while lead < digits.count - 1, digits.first == "0" { digits.removeFirst(); lead += 1 }
+    while digits.count > 1, digits.last == "0" { digits.removeLast() }
+    let k = digits.count, n = point - lead          // value = 0.digits * 10^n
+    var out: String
+    if k <= n && n <= 21 { out = digits + String(repeating: "0", count: n - k) }
+    else if 0 < n && n <= 21 { out = String(digits.prefix(n)) + "." + String(digits.dropFirst(n)) }
+    else if -6 < n && n <= 0 { out = "0." + String(repeating: "0", count: -n) + digits }
+    else {
+        let x = n - 1
+        out = String(digits.prefix(1)) + (k > 1 ? "." + String(digits.dropFirst()) : "") + "e" + (x >= 0 ? "+" : "-") + String(abs(x))
+    }
+    return v < 0 ? "-" + out : out
+}
+// parseFloat: the longest decimal number at the start ('3.14abc' is 3.14), NaN if none
+func jsParseFloat(_ s: String) -> Double {
+    let t = Array(s.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+    var i = 0
+    if i < t.count, t[i] == 43 || t[i] == 45 { i += 1 }
+    if t.count >= i + 8, String(decoding: t[i..<i + 8], as: UTF8.self) == "Infinity" { return t.first == 45 ? -.infinity : .infinity }
+    var end = 0, digits = false
+    while i < t.count, t[i] >= 48 && t[i] <= 57 { i += 1; digits = true }
+    if i < t.count, t[i] == 46 { i += 1; while i < t.count, t[i] >= 48 && t[i] <= 57 { i += 1; digits = true } }
+    if !digits { return .nan }
+    end = i
+    if i < t.count, t[i] == 101 || t[i] == 69 {
+        var j = i + 1
+        if j < t.count, t[j] == 43 || t[j] == 45 { j += 1 }
+        let d0 = j; while j < t.count, t[j] >= 48 && t[j] <= 57 { j += 1 }
+        if j > d0 { end = j }
+    }
+    return Double(String(decoding: t[0..<end], as: UTF8.self)) ?? .nan
+}
+// parseInt(s, radix): the digits at the start ('12px' is 12, '0x1f' is 31), NaN if none
+func jsParseInt(_ v: JS = .undefined, _ radix: JS = .undefined, _ rest: JS...) -> Double {
+    var t = Substring(v.s.trimmingCharacters(in: .whitespacesAndNewlines))
+    var neg = false
+    if t.first == "-" || t.first == "+" { neg = t.first == "-"; t = t.dropFirst() }
+    var r = radix.isNullish ? 0 : Int(jsToInt32(radix.n))
+    if r != 0 && (r < 2 || r > 36) { return .nan }
+    if (r == 0 || r == 16), t.lowercased().hasPrefix("0x") { t = t.dropFirst(2); r = 16 }
+    if r == 0 { r = 10 }
+    var n = 0.0, any = false
+    for c in t { guard let d = c.hexDigitValue ?? (c.isLetter && c.isASCII ? Int(c.lowercased().unicodeScalars.first!.value) - 87 : nil), d < r else { break }; n = n * Double(r) + Double(d); any = true }
+    return any ? (neg ? -n : n) : .nan
 }
 func jsParseNumber(_ s: String) -> Double {
     let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -48,7 +95,7 @@ func jsParseNumber(_ s: String) -> Double {
 
 // ---------------------------------------------------------------- arrays of numbers and typed arrays
 final class JSNums {
-    enum Kind { case f64, f32, i32, i16, u8, u16, u32 }
+    enum Kind { case f64, f32, i32, i16, i8, u8, u8c, u16, u32 }
     var a: [Double]
     let kind: Kind
     // A plain array the translator made for numbers that JS code then gave something else ([1, 2].push('x')): from
@@ -66,6 +113,8 @@ final class JSNums {
         case .i16: return Double(Int16(truncatingIfNeeded: jsToInt32(v)))
         case .u16: return Double(UInt16(truncatingIfNeeded: jsToInt32(v)))
         case .u8: return Double(UInt8(truncatingIfNeeded: jsToInt32(v)))
+        case .i8: return Double(Int8(truncatingIfNeeded: jsToInt32(v)))
+        case .u8c: return v.isNaN ? 0 : min(255, max(0, v.rounded(.toNearestOrEven)))     // Uint8ClampedArray
         }
     }
     var length: Double { gen.map { Double($0.a.count) } ?? Double(a.count) }
@@ -98,6 +147,7 @@ final class JSObject {
     private(set) var keys: [String] = []
     private var vals: [JS] = []
     private var index: [String: Int]?
+    private var nInt = 0                          // how many of keys (at the front) are array indexes
     var call: (([JS]) -> JS)?                     // set for functions (a JS function is an object too)
     var re: NSRegularExpression?                  // set for regular expressions (see JSRegExp.swift)
     var promise: JSPromiseState?                  // set for promises (see JSPromise.swift)
@@ -119,12 +169,23 @@ final class JSObject {
         set {
             if let i = find(k) { vals[i] = newValue; return }
             if let f = setters?[k] { f.callArgs([newValue]); return }
+            // JS order: keys that are array indexes first, ascending; then the others in the order they were added
+            if let n = jsIndexKey(k) {
+                var p = 0; while p < nInt, jsIndexKey(keys[p])! < n { p += 1 }
+                nInt += 1
+                if p < keys.count {
+                    keys.insert(k, at: p); vals.insert(newValue, at: p)
+                    if index != nil { for j in p..<keys.count { index![keys[j]] = j } } else if keys.count > 16 { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
+                    return
+                }
+            }
             keys.append(k); vals.append(newValue)
             if index != nil { index![k] = keys.count - 1 } else if keys.count > 16 { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
         }
     }
     func delete(_ k: String) {
         guard let i = find(k) else { return }
+        if i < nInt { nInt -= 1 }
         keys.remove(at: i); vals.remove(at: i)
         if index != nil { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
     }
@@ -140,13 +201,28 @@ final class JSMap {
     var size: Double { Double(d.count) }
 }
 // Map and Set keys: numbers and strings by value, objects by identity
+// "0", "17": a canonical array index (no sign, no leading zero, below 2^32 - 1)
+@inline(__always) func jsIndexKey(_ k: String) -> UInt32? {
+    guard let f = k.utf8.first, f >= 48, f <= 57, k.utf8.count <= 10, f != 48 || k.utf8.count == 1 else { return nil }
+    guard let n = UInt32(k), n != UInt32.max else { return nil }
+    return n
+}
+func jsNumsIncludes(_ a: JSNums, _ v: Double) -> Bool {
+    if let g = a.gen { return g.a.contains { jsSameValueZero($0, .num(v)) } }
+    return v.isNaN ? a.a.contains { $0.isNaN } : a.a.contains(v)
+}
+// SameValueZero: === except that NaN equals NaN (includes, Map and Set keys)
+@inline(__always) func jsSameValueZero(_ a: JS, _ b: JS) -> Bool {
+    if case .num(let x) = a, case .num(let y) = b, x.isNaN && y.isNaN { return true }
+    return jsStrictEq(a, b)
+}
 struct JSKey: Hashable {
     let v: JS
     init(_ v: JS) { self.v = v }
-    static func == (a: JSKey, b: JSKey) -> Bool { jsStrictEq(a.v, b.v) }
+    static func == (a: JSKey, b: JSKey) -> Bool { jsSameValueZero(a.v, b.v) }
     func hash(into h: inout Hasher) {
         switch v {
-        case .num(let n): h.combine(0); h.combine(n == 0 ? 0 : n)
+        case .num(let n): h.combine(0); h.combine(n.isNaN ? Double.nan.bitPattern : n == 0 ? 0 : n.bitPattern)
         case .str(let s): h.combine(1); h.combine(s)
         case .bool(let b): h.combine(2); h.combine(b)
         case .undefined: h.combine(3)
@@ -174,6 +250,7 @@ enum JS {
         case .str(let s): return jsParseNumber(s)
         case .arr(let a): return a.a.isEmpty ? 0 : a.a.count == 1 ? a.a[0].n : .nan
         case .nums(let a): return a.a.isEmpty ? 0 : a.a.count == 1 ? a.a[0] : .nan
+        case .obj(let o): if o.call == nil, o.has("valueOf"), let f = o["valueOf"].asObj?.call { return f([]).n }; return .nan     // a Date
         default: return .nan
         }
     }
@@ -242,6 +319,7 @@ enum JS {
                 if case .num(let i) = k { let u = Array(s.utf16); if let j = jsIndex(i), j < u.count { return .str(String(utf16CodeUnits: [u[j]], count: 1)) }; return .undefined }
                 return .undefined
             case .map(let m): return k.s == "size" ? .num(m.size) : .undefined
+            case .undefined, .null: jsTypeError("Cannot read properties of \(self.s) (reading '\(k.s)')"); return .undefined
             default: return .undefined
             }
         }
@@ -257,6 +335,7 @@ enum JS {
                 if a.kind == .f64, case .num = k { if case .num = newValue {} else { JS.arr(a.upgrade())[k] = newValue; return } }
                 if case .str("length") = k { let n = jsIndex(newValue.n) ?? a.a.count; if n < a.a.count { a.a.removeLast(a.a.count - n) } else if a.kind == .f64 { while a.a.count < n { a.a.append(.nan) } }; return }
                 a[k.n] = newValue.n
+            case .undefined, .null: jsTypeError("Cannot set properties of \(self.s) (setting '\(k.s)')")
             default: break
             }
         }
@@ -320,8 +399,8 @@ enum JS {
         case .str(let s): return jsStringMethod(s, m, args)
         case .num(let v):
             if m == "toFixed" { return .str(jsToFixed(v, args.first?.n ?? 0)) }
-            if m == "toString" { let r = jsInt(args.first.map { $0.isNullish ? 10 : $0.n } ?? 10); return .str(r == 10 || v != v.rounded() ? jsNumberToString(v) : String(Int64(v), radix: r)) }
-            if m == "toPrecision" { return .str(String(format: "%.\(jsInt(args.first?.n ?? 6))g", v)) }
+            if m == "toString" { let r = jsInt(args.first.map { $0.isNullish ? 10 : $0.n } ?? 10); return .str(jsRadixString(v, r)) }
+            if m == "toPrecision" { return .str(args.first.map { $0.isNullish } ?? true ? jsNumberToString(v) : jsToPrecision(v, jsInt(args[0].n))) }
             if m == "valueOf" { return self }
             if m == "toLocaleString" { let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 3; return .str(f.string(from: NSNumber(value: v)) ?? jsNumberToString(v)) }
         case .bool(let b):
@@ -356,7 +435,7 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
     case "find": return a.a.enumerated().first { f.call($1, .num(Double($0))).truthy }?.element ?? .undefined
     case "findIndex": return .num(Double(a.a.enumerated().first { f.call($1, .num(Double($0))).truthy }?.offset ?? -1))
     case "indexOf": return .num(Double(a.a.firstIndex { jsStrictEq($0, f) } ?? -1))
-    case "includes": return .bool(a.a.contains { jsStrictEq($0, f) })
+    case "includes": return .bool(a.a.contains { jsSameValueZero($0, f) })
     case "reduce":
         var acc = args.count > 1 ? args[1] : (a.a.first ?? .undefined)
         for (i, v) in a.a.enumerated().dropFirst(args.count > 1 ? 0 : 1) { acc = f.call(acc, v, .num(Double(i))) }
@@ -427,8 +506,12 @@ func jsStringMethod(_ s: String, _ m: String, _ args: [JS]) -> JS {
         if args.count > 1, !args[1].isNullish { parts = Array(parts.prefix(max(0, jsInt(args[1].n)))) }
         return .array(parts)
     case "slice", "substring":
-        let n = u.count, a0 = jsInt(args.first?.n ?? 0), b0 = args.count > 1 ? jsInt(args[1].n) : n
-        let lo = a0 < 0 ? max(0, n + a0) : min(n, a0), hi = b0 < 0 ? max(0, n + b0) : min(n, b0)
+        let n = u.count
+        let a0 = args.first.map { $0.n.isNaN ? 0 : jsInt(max(-1e9, min(1e9, $0.n))) } ?? 0
+        let b0 = args.count > 1 && !{ if case .undefined = args[1] { return true }; return false }() ? (args[1].n.isNaN ? 0 : jsInt(max(-1e9, min(1e9, args[1].n)))) : n
+        var lo: Int, hi: Int
+        if m == "slice" { lo = a0 < 0 ? max(0, n + a0) : min(n, a0); hi = b0 < 0 ? max(0, n + b0) : min(n, b0) }
+        else { lo = min(n, max(0, a0)); hi = min(n, max(0, b0)); if lo > hi { swap(&lo, &hi) } }    // substring: negatives are 0, the ends swap
         return .str(lo < hi ? String(utf16CodeUnits: Array(u[lo..<hi]), count: hi - lo) : "")
     case "padStart":
         let w = jsInt(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
@@ -485,13 +568,31 @@ func + (a: JS, b: JS) -> JS {
     if prim(a) || prim(b) { return .str(a.s + b.s) }
     return .num(a.n + b.n)
 }
-func jsLess(_ a: JS, _ b: JS) -> Bool { if case .str(let x) = a, case .str(let y) = b { return x < y }; return a.n < b.n }
+// a < b and a <= b as JS: strings by UTF-16 code units, arrays and objects through their string form (a Date through its
+// number), anything with NaN false
+private func jsPrim(_ v: JS) -> JS {
+    switch v.norm {
+    case .arr, .nums, .map: return .str(v.s)
+    case .obj(let o): return o.has("valueOf") && o.call == nil ? .num(v.n) : .str(v.s)
+    default: return v.norm
+    }
+}
+func jsLess(_ a: JS, _ b: JS) -> Bool {
+    let x = jsPrim(a), y = jsPrim(b)
+    if case .str(let p) = x, case .str(let q) = y { return p.utf16.lexicographicallyPrecedes(q.utf16) }
+    return x.n < y.n
+}
+func jsLessEq(_ a: JS, _ b: JS) -> Bool {
+    let x = jsPrim(a), y = jsPrim(b)
+    if case .str(let p) = x, case .str(let q) = y { return !q.utf16.lexicographicallyPrecedes(p.utf16) }
+    return x.n <= y.n
+}
 // a || b, a && b, a ?? b keep the value, as in JS
-@inline(__always) func jsOr(_ a: JS, _ b: @autoclosure () -> JS) -> JS { a.truthy ? a : b() }
-@inline(__always) func jsAnd(_ a: JS, _ b: @autoclosure () -> JS) -> JS { a.truthy ? b() : a }
-@inline(__always) func jsNullish(_ a: JS, _ b: @autoclosure () -> JS) -> JS { a.isNullish ? b() : a }
-@inline(__always) func jsOrN(_ a: Double, _ b: @autoclosure () -> Double) -> Double { jsTruthy(a) ? a : b() }
-@inline(__always) func jsAndN(_ a: Double, _ b: @autoclosure () -> Double) -> Double { jsTruthy(a) ? b() : a }
+@inline(__always) func jsOr(_ a: JS, _ b: @autoclosure () throws -> JS) rethrows -> JS { try a.truthy ? a : b() }
+@inline(__always) func jsAnd(_ a: JS, _ b: @autoclosure () throws -> JS) rethrows -> JS { try a.truthy ? b() : a }
+@inline(__always) func jsNullish(_ a: JS, _ b: @autoclosure () throws -> JS) rethrows -> JS { try a.isNullish ? b() : a }
+@inline(__always) func jsOrN(_ a: Double, _ b: @autoclosure () throws -> Double) rethrows -> Double { try jsTruthy(a) ? a : b() }
+@inline(__always) func jsAndN(_ a: Double, _ b: @autoclosure () throws -> Double) rethrows -> Double { try jsTruthy(a) ? b() : a }
 @discardableResult @inline(__always) func jsPostInc(_ v: inout Double) -> Double { let o = v; v += 1; return o }
 @discardableResult @inline(__always) func jsPostDec(_ v: inout Double) -> Double { let o = v; v -= 1; return o }
 @discardableResult @inline(__always) func jsPreInc(_ v: inout Double) -> Double { v += 1; return v }
@@ -526,7 +627,49 @@ func jsCopyProps(_ o: JSObject, _ src: JS) {
 func jsToFixed(_ v: Double, _ d: Double) -> String {
     if v.isNaN { return "NaN" }
     if abs(v) >= 1e21 { return jsNumberToString(v) }
-    return String(format: "%.\(max(0, min(100, jsInt(d))))f", v == 0 ? 0 : v)   // (-0).toFixed(1) is "0.0"; (-0.001).toFixed(1) is "-0.0"
+    let f = max(0, min(100, jsInt(d))), x = v == 0 ? 0 : v      // (-0).toFixed(1) is "0.0"; (-0.001).toFixed(1) is "-0.0"
+    // printf rounds a value exactly halfway to even; JS rounds it up (away from zero): (2.5).toFixed(0) is "3"
+    let long = String(format: "%.\(f + 30)f", abs(x)), tail = long.split(separator: ".").last.map { String($0.dropFirst(f)) } ?? ""
+    if tail.first == "5", tail.dropFirst().allSatisfy({ $0 == "0" }) { return String(format: "%.\(f)f", x > 0 ? x.nextUp : x.nextDown) }
+    return String(format: "%.\(f)f", x)
+}
+func jsToPrecision(_ v: Double, _ p: Int) -> String {
+    if !v.isFinite { return jsNumberToString(v) }
+    let p = max(1, min(100, p))
+    if v == 0 { return p > 1 ? "0." + String(repeating: "0", count: p - 1) : "0" }
+    let e = String(format: "%.\(p - 1)e", v)                    // d.ddde+XX: the digits, rounded
+    let parts = e.split(separator: "e"), x = Int(parts[1]) ?? 0
+    var digits = parts[0].replacingOccurrences(of: ".", with: ""); let neg = digits.hasPrefix("-"); if neg { digits.removeFirst() }
+    var out: String
+    if x < -6 || x >= p {
+        let frac: String = p > 1 ? "." + String(digits.dropFirst()) : "", sign: String = x >= 0 ? "+" : "-"
+        out = String(digits.prefix(1)) + frac + "e" + sign + String(abs(x))
+    } else if x >= 0 {
+        let frac: String = p > x + 1 ? "." + String(digits.dropFirst(x + 1)) : ""
+        out = String(digits.prefix(x + 1)) + frac
+    }
+    else { out = "0." + String(repeating: "0", count: -x - 1) + digits }
+    return neg ? "-" + out : out
+}
+// (255).toString(16), (0.5).toString(2): digits in a radix, the fraction to about the precision of a double
+func jsRadixString(_ v: Double, _ r: Int) -> String {
+    if r == 10 || r < 2 || r > 36 || !v.isFinite { return jsNumberToString(v) }
+    let digit = Array("0123456789abcdefghijklmnopqrstuvwxyz")
+    var ip = abs(v).rounded(.down), fp = abs(v) - ip
+    var head = ""
+    if ip == 0 { head = "0" } else { while ip > 0 { let q = (ip / Double(r)).rounded(.down); head = String(digit[Int(ip - q * Double(r))]) + head; ip = q } }
+    var frac = ""
+    if fp > 0 {
+        var delta = max(0.5 * (abs(v).nextUp - abs(v)), Double.leastNonzeroMagnitude)
+        repeat { fp *= Double(r); delta *= Double(r); let d = Int(fp); frac.append(digit[d]); fp -= Double(d) } while fp >= delta && frac.count < 1100
+        // rounding of the last digit as V8 does it
+        if fp > 0.5 || (fp == 0.5 && (Int(String(frac.last!), radix: r)! & 1) == 1), var cs = Optional(Array(frac)) {
+            var i = cs.count - 1
+            while i >= 0 { let d = Int(String(cs[i]), radix: r)! + 1; if d < r { cs[i] = digit[d]; break }; cs.removeLast(); i -= 1 }
+            frac = String(cs)
+        }
+    }
+    return (v < 0 ? "-" : "") + head + (frac.isEmpty ? "" : "." + frac)
 }
 func jsNewMap(_ src: JS, set: Bool) -> JS {
     let m = JSMap(set: set)
@@ -550,11 +693,12 @@ func jsInstanceOf(_ v: JS, _ c: String) -> Bool {
     case (.map(let m), "Map"), (.map(let m), "WeakMap"): return !m.isSet
     case (.map(let m), "Set"), (.map(let m), "WeakSet"): return m.isSet
     case (.nums(let a), _): return c == "Float32Array" && a.kind == .f32 || c == "Float64Array" && a.kind == .f64 || c == "Int32Array" && a.kind == .i32 ||
-        c == "Uint8Array" && a.kind == .u8 || c == "Uint16Array" && a.kind == .u16 || c == "Int16Array" && a.kind == .i16 || c == "Uint32Array" && a.kind == .u32
+        c == "Uint8Array" && a.kind == .u8 || c == "Uint8ClampedArray" && a.kind == .u8c || c == "Int8Array" && a.kind == .i8 || c == "Uint16Array" && a.kind == .u16 || c == "Int16Array" && a.kind == .i16 || c == "Uint32Array" && a.kind == .u32
     case (.obj(let o), "RegExp"): return o.re != nil
     case (.obj(let o), "Promise"): return o.promise != nil
     case (.obj(let o), "Function"): return o.call != nil
     case (.obj(let o), "Error"): return o.has("message") && o.has("name")
+    case (.obj(let o), "TypeError"), (.obj(let o), "RangeError"), (.obj(let o), "SyntaxError"), (.obj(let o), "ReferenceError"): return o.has("message") && o["name"].s == c
     case (.obj(let o), _): return o.cls == c
     default: return false
     }
@@ -599,6 +743,33 @@ func jsCaught(_ e: Error) -> JS { (e as? JSThrown)?.value ?? .str("\(e)") }
 func jsErrorText(_ v: JS) -> String {
     if case .obj(let o) = v, o.has("message") { return (o["name"].isNullish ? "Error" : o["name"].s) + ": " + o["message"].s }
     return v.s
+}
+// Exceptions. A translated function that can throw is a Swift throws function and a JS throw is a Swift throw, so
+// it reaches the caller's catch. A JS function value (JS.fn) cannot throw in Swift: when one throws, its exception is
+// held here (jsPending) and raised again where translated code gets control back (jsR after a dynamic call). Where
+// the host called it (a timer, an animation frame, an event), it is reported as uncaught.
+var jsPending: JS? = nil
+struct JSPendingThrow: Error {}
+@inline(__always) func jsR(_ v: JS) throws -> JS { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
+@inline(__always) func jsR(_ v: Double) throws -> Double { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
+@inline(__always) func jsR(_ v: Bool) throws -> Bool { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
+@inline(__always) func jsR(_ v: Void) throws { if let p = jsPending { jsPending = nil; throw JSThrown(p) } }
+@inline(__always) func jsR<T>(_ v: T) throws -> T { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
+// what the engine throws (null.x): held, and raised where translated code next checks
+func jsTypeError(_ m: String) { if jsPending == nil { jsPending = .object([("name", .str("TypeError")), ("message", .str(m))]) } }
+// a translated function that throws, as a JS function value
+func jsFnT(_ f: @escaping ([JS]) throws -> JS) -> JS {
+    JS.fn { a in do { return try f(a) } catch { jsPending = jsCaught(error); return .undefined } }
+}
+// a throwing call where Swift cannot throw (a property getter): the exception is held
+func jsPend<T>(_ d: T, _ f: () throws -> T) -> T { do { return try f() } catch { jsPending = jsCaught(error); return d } }
+// the host's end of a callback: an exception nothing caught
+func jsReportPending() { if let p = jsPending { jsPending = nil; jsUncaught(p) } }
+func jsUncaught(_ e: Error) { jsUncaught(jsCaught(e)) }
+func jsUncaught(_ v: JS) {
+    let t = jsErrorText(v)
+    if jsThrowOutSeen[t] == nil { print("Uncaught \(t)") }
+    jsThrowOutSeen[t, default: 0] += 1
 }
 // a throw nothing in its function catches: reported (once per message), and the function returns
 var jsThrowOutSeen: [String: Int] = [:]
