@@ -75,7 +75,9 @@ jobs:
             -destination generic/platform=iOS -archivePath build/Phosphor.xcarchive archive \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_SHA" \
             OTHER_CODE_SIGN_FLAGS="--keychain $KC" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            ${{ inputs.translated && 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=ISLANDER_JS' || '' }} | tail -60
+            ${{ inputs.translated && 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=ISLANDER_JS' || '' }} > build.log 2>&1 \
+            || { echo "---- errors"; grep -E ': error: ' build.log | sort -u | head -80; echo "---- end of the log"; tail -40 build.log; exit 1; }
+          tail -20 build.log
           /usr/libexec/PlistBuddy -c "Clear dict" \
             -c "Add :method string $M" -c "Add :teamID string Y25R377MRS" \
             -c "Add :signingStyle string manual" -c "Add :signingCertificate string $SIGN_SHA" \
