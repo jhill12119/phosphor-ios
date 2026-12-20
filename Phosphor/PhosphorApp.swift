@@ -53,6 +53,7 @@ struct ProjectsView: View {
     @State private var playing: Playing?
     @State private var opening: String?
     @State private var islander = false
+    @AppStorage("islander_js") private var islanderJS = false   // the translated web game instead of the hand port
 
     var body: some View {
         NavigationStack {
@@ -62,12 +63,18 @@ struct ProjectsView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Islander").font(.headline)
-                                Text("The open world: islands, forests and lakes").font(.subheadline).foregroundStyle(.secondary)
+                                Text(islanderTranslated ? "The web game, translated to Swift (test)" : "The open world: islands, forests and lakes")
+                                    .font(.subheadline).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Image(systemName: "play.fill").foregroundStyle(.tint)
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
+                    #if ISLANDER_JS
+                    .contextMenu {
+                        Toggle("Play the translated web game", isOn: $islanderJS)
+                    }
+                    #endif
                 }
                 if let p = problem { Text(p).foregroundStyle(.red) }
                 if !loading && items.isEmpty && problem == nil {
@@ -99,10 +106,24 @@ struct ProjectsView: View {
             .refreshable { await load() }
             .task { await account.loadMe(); await load() }
         }
-        .fullScreenCover(isPresented: $islander) { IslanderScreen { islander = false } }
+        .fullScreenCover(isPresented: $islander) {
+            #if ISLANDER_JS
+            if islanderJS { IslanderJSScreen { islander = false } } else { IslanderScreen { islander = false } }
+            #else
+            IslanderScreen { islander = false }
+            #endif
+        }
         .fullScreenCover(item: $playing) { p in
             PlayerScreen(project: p.project) { playing = nil }
         }
+    }
+
+    private var islanderTranslated: Bool {
+        #if ISLANDER_JS
+        return islanderJS
+        #else
+        return false
+        #endif
     }
 
     private func summary(_ it: DriveItem) -> String {

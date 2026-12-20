@@ -11,10 +11,15 @@ on:
         description: Build for the App Store
         type: boolean
         default: false
+      translated:
+        description: Include the translated web Islander (a test, switched on from the Islander tile's long-press menu)
+        type: boolean
+        default: true
 jobs:
   ipa:
     runs-on: macos-15
-    timeout-minutes: 40
+    # with the translated Islander the optimized whole-module compile takes most of an hour (about 46 min in js2swift.yml)
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - name: Xcode
@@ -23,6 +28,17 @@ jobs:
           xcodebuild -version
       - name: Tools
         run: brew install xcodegen
+      # the translated Islander: the web game's scripts (tools/js2swift/fetch.js), translated (js2swift) into
+      # Phosphor/IslanderJS with the page's HTML beside them; Phosphor/Islander/IslanderJSScreen.swift is built with it
+      - name: Translate the web Islander
+        if: inputs.translated
+        run: |
+          node tools/js2swift/fetch.js tools/js2swift/program.json
+          mkdir -p Phosphor/IslanderJS
+          node --max-old-space-size=8000 tools/js2swift/js2swift.js tools/js2swift/program.json Phosphor/IslanderJS --report Phosphor/IslanderJS/report.txt
+          mv Phosphor/IslanderJS/report.txt translate-report.txt
+          cp tools/js2swift/src/creator-body.html Phosphor/IslanderJS/
+          ls Phosphor/IslanderJS | wc -l
       - name: Signing
         env:
           DIST_P12: ${{ secrets.DIST_P12 }}
@@ -58,7 +74,8 @@ jobs:
           xcodebuild -project Phosphor.xcodeproj -scheme Phosphor -configuration Release \
             -destination generic/platform=iOS -archivePath build/Phosphor.xcarchive archive \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_SHA" \
-            OTHER_CODE_SIGN_FLAGS="--keychain $KC" CURRENT_PROJECT_VERSION=${{ github.run_number }} | tail -60
+            OTHER_CODE_SIGN_FLAGS="--keychain $KC" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            ${{ inputs.translated && 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=ISLANDER_JS' || '' }} | tail -60
           /usr/libexec/PlistBuddy -c "Clear dict" \
             -c "Add :method string $M" -c "Add :teamID string Y25R377MRS" \
             -c "Add :signingStyle string manual" -c "Add :signingCertificate string $SIGN_SHA" \

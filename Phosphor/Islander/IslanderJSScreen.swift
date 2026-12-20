@@ -1,0 +1,171 @@
+#if ISLANDER_JS
+import GameController
+import MetalKit
+import SwiftUI
+
+// The translated Islander: the web game's own JavaScript, turned into Swift by tools/js2swift (IslanderJS, made by
+// the build: .github/workflows/build.yml, input translated) and run on the host in Phosphor/JSPort, drawn by PHMetal.
+// A test of the translation next to the hand port (IslanderScreen), which stays the default: the Islander tile's
+// long-press menu switches between them (ProjectsView, "islander_js").
+//
+// What the web page shows in HTML (its clock, buttons and menus) is not drawn: the host has no DOM to render. The
+// app's own touch sticks drive the game's own TouchControls (phosphor.js), as its HTML pad would.
+struct IslanderJSScreen: View {
+    let close: () -> Void
+    @StateObject private var host = IslanderJSHost()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PlayerBar(title: "Islander (translated)", by: "Van Hill", hue: 150, home: close)
+            ZStack(alignment: .topLeading) {
+                IslanderJSMetalView(host: host)
+                Crosshair().frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !host.hasController { TouchControls(host: host) }
+                if let p = host.problem {
+                    Text(p).font(.footnote).foregroundStyle(.white).padding(10).background(.black.opacity(0.7))
+                        .padding(.leading, 12).padding(.top, 14)
+                }
+            }.ignoresSafeArea(edges: .bottom)
+        }
+        .background(Color.black)
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+    }
+}
+
+// The game, once per app run: its page and scripts load the first time the screen opens and stay; closing the
+// screen only stops its frames (timers it set keep their schedule).
+@MainActor
+enum IslanderJSGame {
+    private(set) static var game: IslanderJS?
+    private(set) static var metal: PHMetal?
+    static func start(_ dev: MTLDevice, _ lib: MTLLibrary, color: MTLPixelFormat, depth: MTLPixelFormat, samples: Int, size: CGSize, scale: Double) -> String? {
+        if game != nil { return nil }
+        guard let r = PHMetal(device: dev, library: lib, color: color, depth: depth, samples: samples, terrainTextures: Bundle.main.resourceURL) else {
+            return "The Metal engine did not start."
+        }
+        metal = r
+        jsLenientCalls = true                          // what the host lacks is skipped, as in the headless runs
+        JSHost.viewport = (w: Double(size.width), h: Double(size.height), scale: scale)
+        JSHost.install()
+        JSHost.metal = r
+        JSHost.allowWrites = false                     // a test build reads from the servers, never writes
+        let q = "?openworld=1"
+        jsGlobal["location"]["search"] = .str(q)
+        jsGlobal["location"]["href"] = .str("https://dev.aqua-studios.com/editor/3-world/creator.html" + q)
+        guard let u = Bundle.main.url(forResource: "creator-body", withExtension: "html"), let d = try? Data(contentsOf: u) else {
+            return "The page's HTML is missing from the app."
+        }
+        JSHost.loadBody(String(decoding: d, as: UTF8.self))
+        game = IslanderJS()
+        return nil
+    }
+}
+
+@MainActor
+final class IslanderJSHost: ObservableObject, PlayInput {
+    @Published var hasController = GCController.current != nil
+    @Published var problem: String?
+    var stick: SIMD2<Float> = .zero, lookStick: SIMD2<Float> = .zero
+    var touchJump = false
+    private var look = CGSize.zero
+    private var keys: [String: Bool] = [:]
+    private var watchers: [NSObjectProtocol] = []
+
+    init() {
+        let nc = NotificationCenter.default
+        watchers = [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect].map { n in
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.hasController = GCController.current != nil }
+            }
+        }
+    }
+    deinit { watchers.forEach(NotificationCenter.default.removeObserver) }
+    func drag(_ d: CGSize) { look.width += d.width; look.height += d.height }
+
+    // into the game's TouchControls, as its HTML pad does (phosphor.js makeStick, bindBtn, the canvas drag):
+    // state.move (y down) with W A S D past 0.35, state.look as a turn rate, _look as dragged points, Space
+    func feed() {
+        guard let g = IslanderJSGame.game else { return }
+        let tc = g.touch
+        guard tc.truthy, tc["enabled"].truthy else { return }
+        var move = simd_length(stick) > 0.08 ? stick : .zero, turn = lookStick, jump = touchJump
+        if let pad = GCController.current?.extendedGamepad {
+            let l = SIMD2(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value)
+            if simd_length(l) > 0.12 { move = l }
+            let r = SIMD2(pad.rightThumbstick.xAxis.value, -pad.rightThumbstick.yAxis.value)
+            if simd_length(r) > 0.1 { turn = r }
+            jump = jump || pad.buttonA.isPressed
+        }
+        if let kb = GCKeyboard.coalesced?.keyboardInput {
+            func k(_ c: GCKeyCode) -> Float { kb.button(forKeyCode: c)?.isPressed == true ? 1 : 0 }
+            let kx = k(.keyD) - k(.keyA), ky = k(.keyW) - k(.keyS)
+            if kx != 0 || ky != 0 { move = [kx, ky] }
+            turn += [k(.rightArrow) - k(.leftArrow), k(.downArrow) - k(.upArrow)]
+            jump = jump || k(.spacebar) > 0
+        }
+        let x = Double(move.x), y = Double(-move.y)
+        let st = tc["state"]
+        st["move"] = .array([.num(x), .num(y)])
+        st["look"] = .array([.num(Double(turn.x)), .num(Double(turn.y))])
+        st["jump"] = .bool(jump)
+        key(tc, "KeyW", y < -0.35); key(tc, "KeyS", y > 0.35); key(tc, "KeyA", x < -0.35); key(tc, "KeyD", x > 0.35)
+        key(tc, "Space", jump)
+        if look != .zero {
+            let l = tc["_look"]
+            l[0.0] = .num(l[0.0].n + Double(look.width)); l[1.0] = .num(l[1.0].n + Double(look.height))
+            look = .zero
+        }
+    }
+    private func key(_ tc: JS, _ code: String, _ down: Bool) {
+        if (keys[code] ?? false) == down { return }
+        keys[code] = down
+        tc.method("_key", .str(code), .bool(down))
+    }
+}
+
+final class IslanderJSDelegate: NSObject, MTKViewDelegate {
+    let queue: MTLCommandQueue
+    weak var host: IslanderJSHost?
+    private let inflight = DispatchSemaphore(value: 3)
+    private let started = CACurrentMediaTime()
+    init(_ q: MTLCommandQueue, _ h: IslanderJSHost) { queue = q; host = h }
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func draw(in view: MTKView) {
+        MainActor.assumeIsolated {
+            host?.feed()
+            JSHost.frame(now: jsNow())                  // the game's requestAnimationFrame callbacks: it renders into the host
+        }
+        guard let r = MainActor.assumeIsolated({ IslanderJSGame.metal }), !JSHost.lastScene.isNullish,
+              let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return }
+        inflight.wait()
+        let cmd = queue.makeCommandBuffer()!
+        cmd.addCompletedHandler { [inflight] _ in inflight.signal() }
+        r.encode(scene: JSHost.lastScene, camera: JSHost.lastCamera, pass: pass, cmd: cmd, size: view.drawableSize,
+                 time: Float(CACurrentMediaTime() - started))
+        cmd.present(drawable)
+        cmd.commit()
+    }
+}
+
+struct IslanderJSMetalView: UIViewRepresentable {
+    let host: IslanderJSHost
+    func makeCoordinator() -> Coord { Coord() }
+    final class Coord { var d: IslanderJSDelegate? }
+    func makeUIView(context: Context) -> MTKView {
+        let v = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        guard let dev = v.device, let lib = dev.makeDefaultLibrary(), let q = dev.makeCommandQueue() else { return v }
+        v.colorPixelFormat = .bgra8Unorm; v.depthStencilPixelFormat = .depth32Float
+        v.preferredFramesPerSecond = 60; v.sampleCount = 4
+        v.depthStencilStorageMode = .private          // the water continues the pass after its frame grab: depth must be kept
+        let screen = UIScreen.main
+        if let p = IslanderJSGame.start(dev, lib, color: v.colorPixelFormat, depth: v.depthStencilPixelFormat, samples: 4,
+                                         size: screen.bounds.size, scale: Double(screen.scale)) {
+            host.problem = p; return v
+        }
+        let d = IslanderJSDelegate(q, host); context.coordinator.d = d; v.delegate = d
+        return v
+    }
+    func updateUIView(_ uiView: MTKView, context: Context) {}
+}
+#endif

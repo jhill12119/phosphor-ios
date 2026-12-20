@@ -5,3 +5,5 @@ build/
 tools/js2swift/src/*
 !tools/js2swift/src/terrain.js
 !tools/js2swift/src/flora.js
+# the translated Islander: build.yml makes it (fetch.js, js2swift) when its input translated is on
+Phosphor/IslanderJS/
