@@ -600,25 +600,19 @@ func jsCallerName() -> String {
     guard jsCallerLookups < 20 else { return "" }
     jsCallerLookups += 1
     for f in Thread.callStackSymbols.dropFirst(2) where f.contains("IslanderJS") {
-        if let r = f.range(of: #"IslanderJS[A-Za-z0-9_]*?C(\d+)"#, options: .regularExpression) {
-            // mangled: ...10IslanderJSC8terrFrame... ; take the name after the class
-            let tail = f[r.upperBound...]
-            _ = tail
-        }
-        let parts = f.split(separator: " ").filter { $0.count > 6 }
-        if let sym = parts.first(where: { $0.hasPrefix("$s") || $0.hasPrefix("_$s") }) { return " in " + jsDemangleHint(String(sym)) }
+        if let sym = f.split(separator: " ").first(where: { $0.hasPrefix("$s") || $0.hasPrefix("_$s") }) { return " in " + jsDemangleHint(String(sym)) }
     }
     return " (somewhere)"
 }
 // the readable words of a mangled Swift name (enough to find the function)
-func jsDemangleHint(_ s: String) -> String {
-    var out: [String] = [], i = s.startIndex
-    while i < s.endIndex {
-        if s[i].isNumber {
-            var j = i; while j < s.endIndex, s[j].isNumber { j = s.index(after: j) }
-            if let n = Int(s[i..<j]), let e = s.index(j, offsetBy: n, limitedBy: s.endIndex) { out.append(String(s[j..<e])); i = e; continue }
-            i = j
-        } else { i = s.index(after: i) }
+func jsDemangleHint(_ str: String) -> String {
+    let c = Array(str)
+    var out: [String] = [], i = 0
+    while i < c.count {
+        guard c[i].isNumber else { i += 1; continue }
+        var j = i, n = 0
+        while j < c.count, let d = c[j].wholeNumberValue { n = n * 10 + d; j += 1 }
+        if n > 0, j + n <= c.count { out.append(String(c[j..<(j + n)])); i = j + n } else { i = j }
     }
     return out.filter { $0 != "IslanderJS" && $0 != "islander" }.prefix(3).joined(separator: ".")
 }
