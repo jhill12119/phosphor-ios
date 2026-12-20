@@ -461,7 +461,11 @@ enum JS {
     // calling a function value
     @discardableResult func call(_ args: JS...) -> JS { callArgs(args) }
     @discardableResult func callArgs(_ args: [JS]) -> JS {
-        if case .obj(let o) = self, let f = o.call { return f(args) }
+        if case .obj(let o) = self, let f = o.call {
+            // translated code runs with TypeErrors on (a host function turns them off for its own reads)
+            let h = jsInHost; jsInHost = 0; defer { jsInHost = h }
+            return f(args)
+        }
         if jsLenientCalls { jsHostMissingSeen["call of " + typeOf + jsCallerName(), default: 0] += 1; return .undefined }
         fatalError("js2swift: not a function: \(self.s)")
     }
@@ -872,7 +876,10 @@ struct JSPendingThrow: Error {}
 @inline(__always) func jsR(_ v: Void) throws { if let p = jsPending { jsPending = nil; throw JSThrown(p) } }
 @inline(__always) func jsR<T>(_ v: T) throws -> T { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
 // what the engine throws (null.x): held, and raised where translated code next checks
-func jsTypeError(_ m: String) { if jsPending == nil { jsPending = .object([("name", .str("TypeError")), ("message", .str(m))]) } }
+// > 0 while the host's own Swift runs (JSHost.fn): its reads of a missing object's properties are not the program's
+var jsInHost = 0
+func jsHostFn(_ f: @escaping ([JS]) -> JS) -> JS { JS.fn { a in jsInHost += 1; defer { jsInHost -= 1 }; return f(a) } }
+func jsTypeError(_ m: String) { if jsInHost == 0, jsPending == nil { jsPending = .object([("name", .str("TypeError")), ("message", .str(m))]) } }
 // a translated function that throws, as a JS function value
 func jsFnT(_ f: @escaping ([JS]) throws -> JS) -> JS {
     JS.fn { a in do { return try f(a) } catch { jsPending = jsCaught(error); return .undefined } }

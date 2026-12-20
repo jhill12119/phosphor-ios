@@ -43,7 +43,7 @@ enum JSHost {
     }
 
     // ------------------------------------------------------------------ helpers
-    static func fn(_ f: @escaping ([JS]) -> JS) -> JS { JS.fn(f) }
+    static func fn(_ f: @escaping ([JS]) -> JS) -> JS { jsHostFn(f) }
     static func arg(_ a: [JS], _ i: Int) -> JS { i < a.count ? a[i] : .undefined }
     static func obj(_ cls: String, _ p: [(String, JS)] = []) -> JSObject { let o = JSObject(p); o.cls = cls; o.lenient = true; return o }
     static func resolved(_ v: JS) -> JS { jsResolved(v) }

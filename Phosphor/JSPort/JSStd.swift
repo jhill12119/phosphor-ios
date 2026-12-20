@@ -21,7 +21,7 @@ func jsRandom() -> Double {
     return Double(t ^ (t >> 14)) / 4294967296
 }
 
-private func ns(_ fns: [(String, ([JS]) -> JS)]) -> JS { let o = JSObject(); for (k, f) in fns { o[k] = JS.fn(f) }; return .obj(o) }
+private func ns(_ fns: [(String, ([JS]) -> JS)]) -> JS { let o = JSObject(); for (k, f) in fns { o[k] = jsHostFn(f) }; return .obj(o) }
 
 let jsNS_Object: JS = ns([
     ("assign", { a in let t = arg(a, 0); if let o = t.asObj { for s in a.dropFirst() { jsCopyProps(o, s) } }; return t }),
