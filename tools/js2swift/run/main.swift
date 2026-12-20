@@ -83,6 +83,8 @@ if let n = parityFrames {
     }
     print("parity: \(n) frames, \(JSHost.renders) renders, \(JSHost.fetches) fetches")
     // the water meshes' materials, as the web side prints them (shoot.js), to compare what the engine is given
+    let sc = JSHost.lastScene
+    print("scene: reflections=\(sc["reflections"].s) sky=\(sc["sky"]["mode"].s) envMap=\(sc["envMap"].isNullish ? "none" : "set") fog=\(sc["fog"]["on"].s),\(sc["fog"]["density"].s)")
     if case .arr(let ms) = JSHost.lastScene["meshes"] {
         for m in ms.a where m["material"]["waveAmp"].n > 0 {
             let mat = m["material"]

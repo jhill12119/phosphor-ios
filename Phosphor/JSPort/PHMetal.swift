@@ -49,6 +49,7 @@ final class PHMetal {
         var count = 0, indexed = false, instN = 0
     }
     private var geos: [ObjectIdentifier: GeoGPU] = [:]
+    private var skyRefl = false
     // the water's depth map (waterdepth.js uploads it with texImage2D; JSHost keeps the numbers): one texture per
     // WebGL texture object, filled again when the game uploads again
     private var depthMaps: [ObjectIdentifier: (tex: MTLTexture, ver: Double)] = [:]
@@ -186,6 +187,8 @@ final class PHMetal {
 
     func encode(scene: JS, camera: JS, pass: MTLRenderPassDescriptor, cmd: MTLCommandBuffer, size: CGSize, time: Float) {
         draws = 0; skipped = [:]
+        // sky reflections, as phosphor.js turns them on (uReflOn: scene.reflections with a sky or an environment map)
+        skyRefl = scene["reflections"].truthy && (!scene["sky"].isNullish || !scene["envMap"].isNullish)
         let waters: [JS] = { if case .arr(let ms) = scene["meshes"] { return ms.a.filter { $0["visible"].truthy && PHMetal.isWater($0, $0["material"]) && $0["parts"].isNullish } }; return [] }()
         var enc = passes.begin(pass, cmd, grabs: waters.isEmpty ? 0 : 1)
         defer { enc.endEncoding() }
@@ -327,7 +330,7 @@ final class PHMetal {
                            peak: num("waveTint", 0), refract: num("refract2", 0), cloud: num("cloud", 0),
                            cloudColor: cloudC.count >= 3 ? SIMD3(cloudC[0], cloudC[1], cloudC[2]) : nil,
                            tint: tint.count >= 3 ? SIMD3(tint[0], tint[1], tint[2]) : nil, reflect: num("reflect", 1))
-            U.refl.w = num("specular", 1.4); U.misc.x = num("shininess", 120)
+            U.refl.w = num("specular", 1.4); U.misc.x = num("shininess", 120); U.refl.x = skyRefl ? 1 : 0
             U.misc.y = vp.x; U.misc.z = vp.y
             // the depth map as phosphor.js gives it (uWDepthO: its corner x, z, 1 / span, on)
             let dm = mat["depthMap"], dtex = dm.isNullish ? nil : depthMap(dm["tex"])
