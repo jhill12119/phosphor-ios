@@ -40,11 +40,13 @@ jobs:
           NODE_PATH=ptools/node_modules node tools/parity/web/compare.js shots web-shots parity-out | tee parity.txt
       # whole-module, as Xcode builds the app for Release: the runtime's small helpers (jsImul, jsBitXor) inline
       # into the game only then; built file by file they were calls, most of a frame's time
+      # Exclusivity checks off (a trial: swift_beginAccess was about a tenth of the game's time; the app would
+      # need SWIFT_ENFORCE_EXCLUSIVITY = unchecked for the same)
       - name: Optimized build and run (frame times like the app's)
         if: always() && inputs.optimized
         run: |
           start=$(date +%s)
-          swiftc -O -wmo -num-threads 3 -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
+          swiftc -O -wmo -num-threads 3 -enforce-exclusivity=unchecked -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
           echo "optimized compile took $(( $(date +%s) - start )) s" | tee -a compile-o.txt
           grep -E '^[^ ].*: error:' compile-o.txt | head -10
           test -x islander-o || exit 0
