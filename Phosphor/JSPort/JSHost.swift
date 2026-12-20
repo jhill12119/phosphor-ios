@@ -500,6 +500,63 @@ enum JSHost {
                   "Blob", "File", "DecompressionStream", "TextEncoder", "TextDecoder", "AudioContext", "OfflineAudioContext", "URLSearchParams"] {
             g[t] = fn { a in let o = obj(t, [("readyState", 3), ("text", arg(a, 0))]); return .obj(o) }
         }
+        // Web Audio, silent: the graph is built and nothing plays (sound on the device is its own step)
+        func param(_ v: Double) -> JS {
+            let p = obj("AudioParam", [("value", .num(v)), ("defaultValue", .num(v))])
+            for m in ["setValueAtTime", "linearRampToValueAtTime", "exponentialRampToValueAtTime", "setTargetAtTime", "cancelScheduledValues", "setValueCurveAtTime", "cancelAndHoldAtTime"] {
+                p[m] = fn { a in if m == "setValueAtTime" { p["value"] = arg(a, 0) }; return .obj(p) }
+            }
+            return .obj(p)
+        }
+        func audioNode(_ kind: String, _ params: [(String, Double)] = []) -> JS {
+            let n = obj(kind, [("numberOfInputs", 1), ("numberOfOutputs", 1), ("channelCount", 2)])
+            n["connect"] = fn { a in arg(a, 0) }
+            n["disconnect"] = fn { _ in .undefined }
+            for (k, v) in params { n[k] = param(v) }
+            return .obj(n)
+        }
+        func audioBuffer(_ ch: Int, _ len: Int, _ rate: Double) -> JS {
+            let b = obj("AudioBuffer", [("numberOfChannels", .num(Double(ch))), ("length", .num(Double(len))), ("sampleRate", .num(rate)), ("duration", .num(Double(len) / rate))])
+            let data = (0..<max(ch, 1)).map { _ in JS.nums(JSNums(count: len, kind: .f32)) }
+            b["getChannelData"] = fn { a in data[min(max(jsInt(arg(a, 0).n), 0), data.count - 1)] }
+            b["copyToChannel"] = fn { _ in .undefined }; b["copyFromChannel"] = fn { _ in .undefined }
+            return .obj(b)
+        }
+        for name in ["AudioContext", "webkitAudioContext", "OfflineAudioContext"] {
+            g[name] = fn { _ in
+                let c = obj("AudioContext", [("sampleRate", 44100), ("state", "running"), ("currentTime", 0), ("baseLatency", 0)])
+                c.defineGetter("currentTime", fn { _ in .num(jsNow() / 1000) })
+                c["destination"] = audioNode("AudioDestinationNode")
+                c["listener"] = .obj(obj("AudioListener", ["positionX", "positionY", "positionZ", "forwardX", "forwardY", "forwardZ", "upX", "upY", "upZ"].map { ($0, param(0)) }))
+                c["listener"]["setPosition"] = fn { _ in .undefined }; c["listener"]["setOrientation"] = fn { _ in .undefined }
+                c["createGain"] = fn { _ in audioNode("GainNode", [("gain", 1)]) }
+                c["createDynamicsCompressor"] = fn { _ in audioNode("DynamicsCompressorNode", [("threshold", -24), ("knee", 30), ("ratio", 12), ("attack", 0.003), ("release", 0.25)]) }
+                c["createBiquadFilter"] = fn { _ in let n = audioNode("BiquadFilterNode", [("frequency", 350), ("Q", 1), ("gain", 0), ("detune", 0)]); n["type"] = "lowpass"; return n }
+                c["createStereoPanner"] = fn { _ in audioNode("StereoPannerNode", [("pan", 0)]) }
+                c["createPanner"] = fn { _ in let n = audioNode("PannerNode", [("positionX", 0), ("positionY", 0), ("positionZ", 0)]); n["setPosition"] = fn { _ in .undefined }; return n }
+                c["createDelay"] = fn { _ in audioNode("DelayNode", [("delayTime", 0)]) }
+                c["createConvolver"] = fn { _ in audioNode("ConvolverNode") }
+                c["createWaveShaper"] = fn { _ in audioNode("WaveShaperNode") }
+                c["createAnalyser"] = fn { _ in let n = audioNode("AnalyserNode"); n["fftSize"] = 2048; n["frequencyBinCount"] = 1024
+                    for m in ["getByteFrequencyData", "getFloatFrequencyData", "getByteTimeDomainData", "getFloatTimeDomainData"] { n[m] = fn { _ in .undefined } }; return n }
+                for (m, k, ps) in [("createBufferSource", "AudioBufferSourceNode", [("playbackRate", 1.0), ("detune", 0.0)]), ("createOscillator", "OscillatorNode", [("frequency", 440.0), ("detune", 0.0)]),
+                                   ("createConstantSource", "ConstantSourceNode", [("offset", 1.0)])] {
+                    c[m] = fn { _ in
+                        let n = audioNode(k, ps)
+                        n["start"] = fn { _ in .undefined }; n["stop"] = fn { _ in .undefined }; n["setPeriodicWave"] = fn { _ in .undefined }
+                        return n
+                    }
+                }
+                c["createPeriodicWave"] = fn { _ in .obj(obj("PeriodicWave")) }
+                c["createBuffer"] = fn { a in audioBuffer(jsInt(arg(a, 0).n), min(jsInt(arg(a, 1).n), 44100 * 30), arg(a, 2).isNullish ? 44100 : arg(a, 2).n) }
+                // there is nothing to decode with: the sound stays silent (a short empty buffer)
+                c["decodeAudioData"] = fn { a in let b = audioBuffer(2, 1, 44100); if !arg(a, 1).isNullish { arg(a, 1).call(b) }; return resolved(b) }
+                for m in ["resume", "suspend", "close"] { c[m] = fn { _ in resolved(.undefined) } }
+                c["startRendering"] = fn { _ in resolved(audioBuffer(2, 1, 44100)) }
+                addEvents(c)
+                return .obj(c)
+            }
+        }
         g["URLSearchParams"] = fn { _ in let o = obj("URLSearchParams"); o["get"] = fn { _ in .null }; o["has"] = fn { _ in false }; return .obj(o) }
         g["FontFace"] = fn { _ in let o = obj("FontFace"); o["load"] = fn { _ in resolved(.obj(o)) }; return .obj(o) }
         g["URL"] = fn { a in
