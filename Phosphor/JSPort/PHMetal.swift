@@ -1,0 +1,293 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Metal
+import simd
+
+// phosphor.js's Engine.render on Metal: draws a translated game's scene (PH.Scene) from its camera (PH.Camera) with
+// the app's hand-ported shaders (Shaders.metal): the sky, lit meshes, the terrain with its texture layers, and
+// instanced plants. Geometry is uploaded once per geo object and kept until the game drops it (dropGeometry).
+//
+// Not here yet (phosphor.js draws them; this draws without them): shadows, material textures, water's refraction
+// and reflections, outlines, infinite tiling, point lights past the first, post effects, high graphics.
+
+struct PHFrameU {          // Shaders.metal Frame
+    var viewProj = matrix_identity_float4x4, invViewProj = matrix_identity_float4x4
+    var camPos = SIMD4<Float>(), sunDir = SIMD4<Float>(), sunColor = SIMD4<Float>(), ambient = SIMD4<Float>()
+    var fillPos = SIMD4<Float>(), fillColor = SIMD4<Float>(), fogColor = SIMD4<Float>()
+    var horizon = SIMD4<Float>(), zenith = SIMD4<Float>(), ground = SIMD4<Float>(), skyInfo = SIMD4<Float>()
+    var clip = SIMD4<Float>()
+}
+struct PHDrawU {           // Shaders.metal Draw
+    var model = matrix_identity_float4x4, normalM = matrix_identity_float4x4
+    var color = SIMD4<Float>(), emissive = SIMD4<Float>(), mat = SIMD4<Float>(), wave = SIMD4<Float>()
+    var uvs = SIMD4<Float>(1, 1, 1, 1), maps = SIMD4<Float>(), extra = SIMD4<Float>(1, 0, 0, 0)
+}
+struct PHTerU { var place = SIMD4<Float>(), off = SIMD4<Float>(), levels = SIMD4<Float>(0, 760, 560, 0.42), tile = SIMD4<Float>(4, 8, 8, 4) }
+struct PHFloU { var mat = SIMD4<Float>(0.15, 16, 0, 0), fade = SIMD4<Float>() }
+
+final class PHMetal {
+    let dev: MTLDevice
+    private let skyPipe: MTLRenderPipelineState, meshPipe: MTLRenderPipelineState, meshBlendPipe: MTLRenderPipelineState
+    private let terrainPipe: MTLRenderPipelineState, floraPipe: MTLRenderPipelineState
+    private let depthOn: MTLDepthStencilState, depthRead: MTLDepthStencilState, depthOff: MTLDepthStencilState
+    private let sampler: MTLSamplerState
+    private let zero: MTLBuffer
+    private var terCol: MTLTexture?, terNor: MTLTexture?, terRough: MTLTexture?
+    var draws = 0
+
+    // a geo object's buffers: vertex attributes in buffers 10 (pos) 11 (nor) 12 (uv) 13 (col), instances in 3
+    final class GeoGPU {
+        weak var owner: JSObject?
+        var pos: MTLBuffer?, nor: MTLBuffer?, uv: MTLBuffer?, col: MTLBuffer?, idx: MTLBuffer?, inst: MTLBuffer?
+        var count = 0, indexed = false, instN = 0
+    }
+    private var geos: [ObjectIdentifier: GeoGPU] = [:]
+
+    init?(device dev: MTLDevice, library lib: MTLLibrary, color: MTLPixelFormat, depth: MTLPixelFormat, samples: Int, terrainTextures: URL?) {
+        self.dev = dev
+        func vd(_ attrs: [(Int, MTLVertexFormat, Int)]) -> MTLVertexDescriptor {
+            let d = MTLVertexDescriptor()
+            for (i, f, stride) in attrs {
+                d.attributes[i].format = f; d.attributes[i].offset = 0; d.attributes[i].bufferIndex = 10 + i
+                d.layouts[10 + i].stride = stride
+            }
+            return d
+        }
+        let meshVD = vd([(0, .float3, 12), (1, .float3, 12), (2, .float2, 8)])
+        let terVD = vd([(0, .float3, 12), (1, .float3, 12), (2, .float2, 8), (3, .float4, 16)])
+        let floVD = vd([(0, .float3, 12), (1, .float3, 12), (3, .float4, 16)])
+        func pipe(_ vs: String, _ fs: String, _ v: MTLVertexDescriptor?, blend: Bool = false) -> MTLRenderPipelineState? {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = lib.makeFunction(name: vs); d.fragmentFunction = lib.makeFunction(name: fs)
+            d.vertexDescriptor = v
+            d.colorAttachments[0].pixelFormat = color
+            d.depthAttachmentPixelFormat = depth
+            d.rasterSampleCount = samples
+            if blend {
+                let c = d.colorAttachments[0]!
+                c.isBlendingEnabled = true
+                c.sourceRGBBlendFactor = .sourceAlpha; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
+            do { return try dev.makeRenderPipelineState(descriptor: d) } catch { print("PHMetal pipeline \(vs)/\(fs): \(error)"); return nil }
+        }
+        guard let s = pipe("skyVS", "skyFS", nil), let m = pipe("meshVS", "meshFS", meshVD), let mb = pipe("meshVS", "meshFS", meshVD, blend: true),
+              let t = pipe("terrainVS", "terrainFS", terVD), let f = pipe("floraVS", "floraFS", floVD) else { return nil }
+        skyPipe = s; meshPipe = m; meshBlendPipe = mb; terrainPipe = t; floraPipe = f
+        func depthState(_ write: Bool, _ cmp: MTLCompareFunction) -> MTLDepthStencilState {
+            let d = MTLDepthStencilDescriptor(); d.isDepthWriteEnabled = write; d.depthCompareFunction = cmp
+            return dev.makeDepthStencilState(descriptor: d)!
+        }
+        depthOn = depthState(true, .less); depthRead = depthState(false, .less); depthOff = depthState(false, .lessEqual)
+        let sd = MTLSamplerDescriptor()
+        sd.minFilter = .linear; sd.magFilter = .linear; sd.mipFilter = .linear
+        sd.sAddressMode = .repeat; sd.tAddressMode = .repeat; sd.maxAnisotropy = 8
+        sampler = dev.makeSamplerState(descriptor: sd)!
+        zero = dev.makeBuffer(length: 4096, options: .storageModeShared)!
+        if let dir = terrainTextures { loadTerrainTextures(dir) }
+    }
+
+    // ------------------------------------------------------------------ JS values to Metal
+    private static func floats(_ v: JS) -> [Float] {
+        switch v {
+        case .nums(let a): return a.a.map { Float($0) }
+        case .arr(let a): return a.a.map { Float($0.n) }
+        default: return []
+        }
+    }
+    private static func v3(_ v: JS, _ d: SIMD3<Float> = .zero) -> SIMD3<Float> {
+        let f = floats(v); return f.count >= 3 ? SIMD3(f[0], f[1], f[2]) : d
+    }
+    private static func v4(_ v: JS, _ d: SIMD4<Float>) -> SIMD4<Float> {
+        let f = floats(v); return f.count >= 4 ? SIMD4(f[0], f[1], f[2], f[3]) : d
+    }
+    private static func m4(_ v: JS) -> simd_float4x4 {      // phosphor.js matrices are column-major Float32Array(16), as GL
+        let f = floats(v); guard f.count >= 16 else { return matrix_identity_float4x4 }
+        return simd_float4x4(columns: (SIMD4(f[0], f[1], f[2], f[3]), SIMD4(f[4], f[5], f[6], f[7]), SIMD4(f[8], f[9], f[10], f[11]), SIMD4(f[12], f[13], f[14], f[15])))
+    }
+    private func buffer(_ f: [Float]) -> MTLBuffer? { f.isEmpty ? nil : dev.makeBuffer(bytes: f, length: f.count * 4, options: .storageModeShared) }
+
+    private func gpu(_ geoV: JS) -> GeoGPU? {
+        guard case .obj(let geo) = geoV else { return nil }
+        let key = ObjectIdentifier(geo)
+        if let g = geos[key], g.owner === geo { return g }
+        let pos = PHMetal.floats(geo["pos"]); let n = pos.count / 3
+        guard n > 0 else { return nil }
+        let g = GeoGPU(); g.owner = geo
+        g.pos = buffer(pos)
+        var nor = PHMetal.floats(geo["nor"]); if nor.count < n * 3 { nor = Array(repeating: 0, count: n * 3); for i in 0..<n { nor[i * 3 + 1] = 1 } }
+        g.nor = buffer(nor)
+        var uv = PHMetal.floats(geo["uv"]); if uv.count < n * 2 { uv = Array(repeating: 0, count: n * 2) }
+        g.uv = buffer(uv)
+        var col = PHMetal.floats(geo["col"]); if col.count < n * 4 { col = Array(repeating: 1, count: n * 4) }
+        g.col = buffer(col)
+        let idx = PHMetal.floats(geo["idx"])
+        if !idx.isEmpty { let u = idx.map { UInt32(max(0, $0)) }; g.idx = dev.makeBuffer(bytes: u, length: u.count * 4, options: .storageModeShared); g.indexed = true; g.count = u.count }
+        else { g.count = n }
+        let inst = PHMetal.floats(geo["inst"])
+        if !inst.isEmpty { g.inst = buffer(inst); g.instN = inst.count / 8 }
+        geos[key] = g
+        return g
+    }
+    func drop(_ geo: JS) { if case .obj(let o) = geo { geos[ObjectIdentifier(o)] = nil } }
+
+    // ------------------------------------------------------------------ a frame
+    func encode(scene: JS, camera: JS, enc: MTLRenderCommandEncoder, size: CGSize, time: Float) {
+        draws = 0
+        let aspect = Float(size.width / max(size.height, 1))
+        let proj = phPerspective(fovY: Float(camera["fov"].n), aspect: aspect, near: Float(camera["near"].n), far: Float(camera["far"].n))
+        let view = PHMetal.m4(camera.method("view"))
+        var F = PHFrameU()
+        F.viewProj = proj * view; F.invViewProj = F.viewProj.inverse
+        let eye = PHMetal.v3(camera["position"])
+        F.camPos = SIMD4(eye, 1)
+        let ambient = PHMetal.v3(scene["ambient"], [0.06, 0.07, 0.06])
+        F.ambient = SIMD4(ambient, 0)
+        // lights: the first directional is the sun, the first point light the fill (phosphor.js: Engine.DEFAULT_LIGHTS without lights)
+        var sunDir = simd_normalize(SIMD3<Float>(-0.45, -0.7, -0.5)), sunCol = SIMD3<Float>(0.62, 0.68, 0.62)
+        if case .arr(let ls) = scene["lights"], !ls.a.isEmpty {
+            sunCol = .zero
+            if let d = ls.a.first(where: { $0["type"].s == "dir" }) { sunDir = simd_normalize(PHMetal.v3(d["dir"], [0, -1, 0])); sunCol = PHMetal.v3(d["color"], [1, 1, 1]) }
+            if let p = ls.a.first(where: { $0["type"].s == "point" }) {
+                F.fillPos = SIMD4(PHMetal.v3(p["pos"]), Float(p["range"].isNullish ? 12 : p["range"].n))
+                F.fillColor = SIMD4(PHMetal.v3(p["color"], [1, 1, 1]), 1)
+            }
+        }
+        F.sunDir = SIMD4(sunDir, 0); F.sunColor = SIMD4(sunCol, max(sunCol.x, sunCol.y, sunCol.z, 1e-3))
+        let sky = scene["sky"]
+        if !sky.isNullish {
+            F.horizon = SIMD4(PHMetal.v3(sky["horizon"]), 0); F.zenith = SIMD4(PHMetal.v3(sky["zenith"]), 0); F.ground = SIMD4(PHMetal.v3(sky["ground"]), 0)
+            F.skyInfo = SIMD4(Float(sky["sunSize"].isNullish ? 0.015 : sky["sunSize"].n), sky["mode"].s == "toon" ? Float(sky["bands"].isNullish ? 5 : sky["bands"].n) : 0, time, 0)
+        }
+        let fog = scene["fog"]
+        if fog["on"].truthy {
+            let fc = fog["color"].isNullish ? (sky["mode"].s == "gradient" ? PHMetal.v3(sky["horizon"]) : .zero) : PHMetal.v3(fog["color"])
+            F.fogColor = SIMD4(fc, Float(fog["density"].n))
+        }
+        enc.setFrontFacing(.counterClockwise)
+        enc.setCullMode(.none)
+
+        // the sky first, with its own sun
+        if !sky.isNullish {
+            var S = F
+            S.sunDir = SIMD4(simd_normalize(PHMetal.v3(sky["sunDir"], [0, -1, 0])), 0)
+            S.sunColor = SIMD4(PHMetal.v3(sky["sunColor"], [1, 1, 1]), 1)
+            enc.setRenderPipelineState(skyPipe); enc.setDepthStencilState(depthOff)
+            enc.setFragmentBytes(&S, length: MemoryLayout<PHFrameU>.stride, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+        enc.setVertexBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
+        enc.setFragmentBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
+        enc.setFragmentSamplerState(sampler, index: 0)
+
+        guard case .arr(let meshes) = scene["meshes"] else { return }
+        let lodBias = Float(1)
+        for m in meshes.a {
+            guard m["visible"].truthy else { continue }
+            let mat = m["material"]
+            // auto LOD, as phosphor.js: the simplified geometry past each level's distance
+            var geoV = m["geo"]
+            if case .arr(let lods) = m["lods"] {
+                let p = PHMetal.v3(m["position"]), s = PHMetal.v3(m["scale"], [1, 1, 1])
+                let d = simd_distance(eye, p), k = max(s.x, s.y, s.z) * lodBias
+                for l in lods.a where d >= Float(l["dist"].n) * k { geoV = l["geo"] }
+            }
+            if m["_inst"].truthy {
+                guard let g = gpu(geoV), g.instN > 0, let inst = g.inst else { continue }
+                var U = PHFloU()
+                U.mat = SIMD4(Float(mat["specular"].n.isNaN ? 0.15 : mat["specular"].n), Float(mat["shininess"].n.isNaN ? 16 : mat["shininess"].n), 0, 0)
+                let fade = PHMetal.floats(mat["instFade"]); if fade.count >= 4 { U.fade = SIMD4(fade[0], fade[1], fade[2], fade[3]) }
+                enc.setRenderPipelineState(floraPipe); enc.setDepthStencilState(depthOn)
+                enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.col, offset: 0, index: 13)
+                enc.setVertexBuffer(inst, offset: 0, index: 3)
+                enc.setVertexBytes(&U, length: MemoryLayout<PHFloU>.stride, index: 2); enc.setFragmentBytes(&U, length: MemoryLayout<PHFloU>.stride, index: 2)
+                draw(enc, g, instances: g.instN)
+                continue
+            }
+            if mat["shading"].s == "terrain", let tc = terCol {
+                guard let g = gpu(geoV) else { continue }
+                var T = PHTerU()
+                T.place = SIMD4(PHMetal.v3(m["position"]), 0)
+                let off = PHMetal.floats(mat["terOff"]); if off.count >= 2 { T.off = SIMD4(off[0], off[1], 0, 0) }
+                T.levels = PHMetal.v4(mat["terLevels"], T.levels); T.tile = PHMetal.v4(mat["terTile"], T.tile)
+                enc.setRenderPipelineState(terrainPipe); enc.setDepthStencilState(depthOn)
+                enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11)
+                enc.setVertexBuffer(g.uv, offset: 0, index: 12); enc.setVertexBuffer(g.col, offset: 0, index: 13)
+                enc.setVertexBytes(&T, length: MemoryLayout<PHTerU>.stride, index: 2); enc.setFragmentBytes(&T, length: MemoryLayout<PHTerU>.stride, index: 2)
+                enc.setFragmentTexture(tc, index: 0); enc.setFragmentTexture(terNor, index: 1); enc.setFragmentTexture(terRough, index: 2)
+                draw(enc, g, instances: 1)
+                continue
+            }
+            let model = PHMetal.m4(m["matrix"])
+            let parts: [JS] = { if case .arr(let p) = m["parts"] { return p.a }; return [.null] }()
+            for part in parts {
+                let pm = part.isNullish ? mat : part["material"]
+                guard let g = gpu(part.isNullish ? geoV : part["geo"]) else { continue }
+                var D = PHDrawU()
+                D.model = model; D.normalM = model.inverse.transpose
+                let opacity = pm["opacity"].isNullish ? Float(1) : Float(pm["opacity"].n)
+                D.color = SIMD4(PHMetal.v3(pm["color"], [0.8, 0.8, 0.8]), opacity)
+                let es = pm["emissiveStrength"].isNullish ? Float(1) : Float(pm["emissiveStrength"].n)
+                D.emissive = SIMD4(PHMetal.v3(pm["emissive"]) * es, 0)
+                let unlit = pm["unlit"].truthy || pm["shading"].s == "unlit", toon = pm["shading"].s == "toon"
+                let water = (pm["waveAmp"].n > 0 || pm["refract2"].n > 0) && opacity < 1
+                D.mat = SIMD4(Float(pm["specular"].isNullish ? 0.5 : pm["specular"].n), Float(pm["shininess"].isNullish ? 32 : pm["shininess"].n),
+                              Float(pm["metallic"].isNullish ? 0 : pm["metallic"].n), unlit ? 1 : toon ? 2 : water ? 3 : 0)
+                D.wave = SIMD4(Float(pm["waveAmp"].isNullish ? 0 : pm["waveAmp"].n), 0, 0, 0)
+                let uvs = PHMetal.floats(pm["uvScale"]); if uvs.count >= 2 { D.uvs = SIMD4(uvs[0], uvs[1], uvs[0], uvs[1]) }
+                let blend = opacity < 1
+                enc.setRenderPipelineState(blend ? meshBlendPipe : meshPipe); enc.setDepthStencilState(blend ? depthRead : depthOn)
+                enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.uv, offset: 0, index: 12)
+                enc.setVertexBuffer(zero, offset: 0, index: 3)
+                enc.setVertexBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2); enc.setFragmentBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2)
+                draw(enc, g, instances: 1)
+            }
+        }
+    }
+    private func draw(_ enc: MTLRenderCommandEncoder, _ g: GeoGPU, instances: Int) {
+        guard g.count > 0 else { return }
+        draws += 1
+        if g.indexed, let ib = g.idx { enc.drawIndexedPrimitives(type: .triangle, indexCount: g.count, indexType: .uint32, indexBuffer: ib, indexBufferOffset: 0, instanceCount: instances) }
+        else { enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: g.count, instanceCount: instances) }
+    }
+
+    // ------------------------------------------------------------------ the terrain's texture layers (as IslanderRenderer loads them)
+    private func loadTerrainTextures(_ dir: URL) {
+        let layers = ["grass", "rock", "snow", "dirt"]
+        func array(_ kind: String, _ size: Int, _ fmt: MTLPixelFormat) -> MTLTexture? {
+            let d = MTLTextureDescriptor()
+            d.textureType = .type2DArray; d.pixelFormat = fmt; d.width = size; d.height = size; d.arrayLength = 4
+            d.mipmapLevelCount = Int(log2(Double(size))) + 1; d.usage = .shaderRead
+            guard let tex = dev.makeTexture(descriptor: d) else { return nil }
+            for (i, l) in layers.enumerated() {
+                guard let px = PHMetal.decode(dir.appendingPathComponent("\(l)-\(kind).jpg"), size) else { print("PHMetal: no \(l)-\(kind).jpg"); return nil }
+                tex.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, slice: i, withBytes: px, bytesPerRow: size * 4, bytesPerImage: size * size * 4)
+            }
+            return tex
+        }
+        terCol = array("color", 1024, .rgba8Unorm_srgb); terNor = array("normal", 1024, .rgba8Unorm); terRough = array("rough", 512, .rgba8Unorm)
+        if let q = dev.makeCommandQueue(), let cmd = q.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() {
+            for t in [terCol, terNor, terRough].compactMap({ $0 }) { blit.generateMipmaps(for: t) }
+            blit.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
+        }
+    }
+    static func decode(_ url: URL, _ size: Int) -> [UInt8]? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        var px = [UInt8](repeating: 0, count: size * size * 4)
+        let ok = px.withUnsafeMutableBytes { b -> Bool in
+            guard let ctx = CGContext(data: b.baseAddress, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: size, height: size))
+            return true
+        }
+        return ok ? px : nil
+    }
+}
+
+// Metal clip space (depth 0...1), the projection phosphor.js's M4.perspective makes for GL
+func phPerspective(fovY: Float, aspect: Float, near: Float, far: Float) -> simd_float4x4 {
+    let y = 1 / tan(fovY / 2), x = y / aspect, z = far / (near - far)
+    return simd_float4x4(columns: ([x, 0, 0, 0], [0, y, 0, 0], [0, 0, z, -1], [0, 0, z * near, 0]))
+}

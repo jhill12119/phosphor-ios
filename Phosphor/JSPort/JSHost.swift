@@ -15,6 +15,8 @@ enum JSHost {
     private static var rafs: [(Int, JS)] = []
     private static var nextRaf = 1
     static var renderHook: ((JS, JS) -> Void)?
+    static var metal: PHMetal?                    // the Metal engine, when there is one: it is told what geometry is dropped
+    static var lastScene: JS = .undefined, lastCamera: JS = .undefined
     static var fetchHandler: ((String) -> Data?)?
     static var renders = 0, meshesDrawn = 0
     static var viewport = (w: 1180.0, h: 820.0, scale: 2.0)
@@ -330,10 +332,11 @@ enum JSHost {
                 let t = obj("WebGLTexture"); t["_src"] = arg(a, 0); t["_flipY"] = .bool(!jsStrictEq(arg(a, 1)["flipY"], false)); return .obj(t)
             }
             e["distanceTexture"] = fn { a in let t = obj("WebGLTexture"); t["_src"] = arg(a, 0); return .obj(t) }
-            e["dropGeometry"] = fn { _ in .undefined }
+            e["dropGeometry"] = fn { a in metal?.drop(arg(a, 0)); return .undefined }
             e["updateColors"] = fn { _ in .undefined }
             e["render"] = fn { a in
                 renders += 1
+                lastScene = arg(a, 0); lastCamera = arg(a, 1)
                 if case .arr(let ms) = arg(a, 0)["meshes"] { meshesDrawn += ms.a.count }
                 renderHook?(arg(a, 0), arg(a, 1))
                 return .undefined
