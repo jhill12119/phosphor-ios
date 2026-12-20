@@ -1,0 +1,29 @@
+name: parity
+on: workflow_dispatch
+jobs:
+  terrain:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift samples
+        run: swiftc -O -o par tools/parity/main.swift Phosphor/Islander/TerrainCore.swift && ./par > swift.txt
+      - name: Web samples
+        run: curl -sf -o terrain.js https://dev.aqua-studios.com/editor/3-world/terrain.js && node tools/parity/terrain.js ./terrain.js > web.txt
+      - name: Compare
+        run: |
+          python3 - <<'PY'
+          w = open('web.txt').read().split('\n'); s = open('swift.txt').read().split('\n')
+          bad = 0; worst = 0
+          for a, b in zip(w, s):
+              A, B = a.split(), b.split()
+              if not A: continue
+              if A[1] == 'node':
+                  print('node web', A[2:], 'swift', B[2:]); continue
+              for u, v in zip(A[3:], B[3:]):
+                  d = abs(float(u) - float(v)); worst = max(worst, d)
+                  if d > 1e-3: bad += 1
+              if bad and bad < 6 and any(abs(float(u) - float(v)) > 1e-3 for u, v in zip(A[3:], B[3:])): print('DIFF', a, '|', b)
+          print('lines', len(w), len(s), 'differing values', bad, 'worst', worst)
+          PY
+      - uses: actions/upload-artifact@v4
+        with: { name: parity, path: "*.txt" }
