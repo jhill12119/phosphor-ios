@@ -515,7 +515,8 @@ function conv(e, to) {
     switch (t.k) {
         case 'num': return from.k === 'js' ? `${paren(c)}.n` : from.k === 'bool' ? `(${c} ? 1.0 : 0.0)` : from.k === 'void' ? `{ ${c}; return Double.nan }()` : `${paren(c)}.length`;
         case 'bool': return from.k === 'num' ? `jsTruthy(${c})` : from.k === 'js' ? `${paren(c)}.truthy` : from.k === 'nums' ? 'true' : `{ ${c}; return false }()`;
-        case 'js': return from.k === 'num' ? `JS.num(${c})` : from.k === 'bool' ? `JS.bool(${c})` : from.k === 'nums' ? `JS.nums(${c})` : from.k === 'void' ? `{ ${c}; return JS.undefined }()` : `JS.undefined /* ${from.k} */`;
+        case 'js': if (from.k === 'nums' && c === 'JSNums()') return 'JS.array([])';   // an empty [] held as a JS value may get objects pushed into it
+            return from.k === 'num' ? `JS.num(${c})` : from.k === 'bool' ? `JS.bool(${c})` : from.k === 'nums' ? `JS.nums(${c})` : from.k === 'void' ? `{ ${c}; return JS.undefined }()` : `JS.undefined /* ${from.k} */`;
         case 'nums': return from.k === 'js' ? `${paren(c)}.asNums` : `JSNums()`;
         case 'void': return c;
     }
