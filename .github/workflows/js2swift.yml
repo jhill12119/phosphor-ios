@@ -48,9 +48,7 @@ jobs:
       - name: Translate the cases
         run: node tools/js2swift/conformance/run.js translate conf
       - name: Compile
-        run: |
-          swiftc -Onone -j3 -o conf-bin Phosphor/JSPort/*.swift Phosphor/Water.swift conf/*.swift > conf-build.txt 2>&1 || true
-          grep -E ': error:' conf-build.txt | head -40
+        run: node tools/js2swift/conformance/run.js build conf
       - name: Compare with node
         run: |
           test -x conf-bin && node tools/js2swift/conformance/run.js compare ./conf-bin || echo "no binary: see conf-build.txt"

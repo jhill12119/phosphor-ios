@@ -438,7 +438,9 @@ function inferFn(F) {
     if (!F || inferring.has(F) || F._pass === inferPass) return;
     F._pass = inferPass;
     inferring.add(F);
-    F.node.params.forEach((p, i) => { if (p.type === 'AssignmentPattern' && F.params[i]) F.params[i].tv.add(infer(p.right)); });
+    // a parameter with a default is a JS value: JS applies the default for undefined, passed or left out, and a
+    // number could not tell undefined from NaN
+    F.node.params.forEach((p, i) => { if (p.type === 'AssignmentPattern' && F.params[i]) { infer(p.right); F.params[i].tv.add(T.js); } });
     if (F.isArrowExpr) { const t = infer(F.node.body); F.hasReturnValue = true; F.ret.add(t); }
     else inferStmts(F.node.body.body, F);
     if (F.hasReturnValue && F.hasBareReturn) F.ret.add(T.js);
@@ -799,10 +801,19 @@ function assignment(n) {
     return { stmt: `${lv.code} = ${conv(v, lv.t)}`, value: lv.code, t: lv.t };
 }
 
+// a parameter that is a pattern, a rest (...more) or has a default: bound from the Swift value `src`
+function paramPattern(p, src) {
+    if (p.type === 'RestElement') return bindPattern(p.argument, { code: src, t: T.js });
+    return bindPattern(p, { code: src, t: T.js });
+}
 function destructure(p, src) {
     const out = [];
     if (p.type === 'ArrayPattern') p.elements.forEach((e, i) => {
         if (!e) return;
+        if (e.type === 'RestElement') {            // [a, ...rest] = list: the items from here on, as a new array
+            out.push(...bindPattern(e.argument, { code: `JS.array(Array(jsIter(${conv(src, T.js)}).dropFirst(${i})))`, t: T.js }));
+            return;
+        }
         const item = src.t.k === 'nums' ? { code: `${src.code}[${i}.0]`, t: T.num } : { code: `${paren(conv(src, T.js))}[${i}.0]`, t: T.js };
         out.push(...bindPattern(e, item));
     });
@@ -819,11 +830,14 @@ function destructure(p, src) {
 }
 function bindPattern(e, item) {
     if (e.type === 'Identifier') { const b = e._b; return [`${bindingName(b)} = ${conv(item, fin(b.tv.t))}`]; }
-    if (e.type === 'AssignmentPattern') {
+    if (e.type === 'AssignmentPattern') {           // a default: for undefined only (null stays null)
         const t = tmp();
+        if (e.left.type !== 'Identifier') {
+            return [`let ${t}: JS = { if case .undefined = $0 { return ${conv(ex(e.right), T.js)} }; return $0 }(${conv(item, T.js)})`, ...destructure(e.left, { code: t, t: T.js })];
+        }
         const b = e.left._b;
         const dv = conv(ex(e.right), fin(b.tv.t));
-        return [`let ${t} = ${conv(item, T.js)}`, `${bindingName(b)} = ${t}.isNullish ? ${dv} : ${conv({ code: t, t: T.js }, fin(b.tv.t))}`];
+        return [`let ${t} = ${conv(item, T.js)}`, `if case .undefined = ${t} { ${bindingName(b)} = ${dv} } else { ${bindingName(b)} = ${conv({ code: t, t: T.js }, fin(b.tv.t))} }`];
     }
     const t = tmp();
     return [`let ${t} = ${conv(item, T.js)}`, ...destructure(e, { code: t, t: T.js })];
@@ -866,15 +880,15 @@ function call(n) {
     if (n.arguments.some(a => a.type === 'SpreadElement')) return spreadCall(n);
     const F = calleeFn(c);
     if (F) {
+        const restAt = F.node.params.findIndex(q => q.type === 'RestElement');
         const args = F.params.map((p, i) => {
+            if (i === restAt) return `JS.array([${n.arguments.slice(i).map(a => conv(ex(a), T.js)).join(', ')}])`;   // ...rest: the others as an array
             const t = p ? fin(p.tv.t) : T.js;
             if (i < n.arguments.length) return conv(ex(n.arguments[i]), t);
-            const d = F.node.params[i];
-            if (d && d.type === 'AssignmentPattern') return null;            // the Swift default
             return t.k === 'num' ? 'Double.nan' : t.k === 'bool' ? 'false' : t.k === 'nums' ? 'JSNums()' : 'JS.undefined';
-        }).filter(a => a !== null);
+        });
         // arguments past the parameters are still evaluated
-        const extra = n.arguments.slice(F.params.length).map(a => ex(a));
+        const extra = restAt >= 0 ? [] : n.arguments.slice(F.params.length).map(a => ex(a));
         let fname;
         if (c.type === 'Identifier') fname = bindingName(c._b);
         else fname = `${ex(c.object).code}.${bindingName(unitByName(fin(ex(c.object).t).name).scope.vars.get(c.property.name))}`;
@@ -947,9 +961,7 @@ function signature(F, name, taken) {
         if (!p) return `_ p${i}: JS`;
         const t = fin(p.tv.t);
         const d = F.node.params[i];
-        let s = `_ ${bindingName(p)}: ${swiftType(t)}`;
-        if (d && d.type === 'AssignmentPattern') s += ' = ' + conv(ex(d.right), t);
-        return s;
+        return `_ ${bindingName(p)}: ${swiftType(t)}`;
     });
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
     return `func ${name}(${ps.join(', ')})${rt.k === 'void' ? '' : ' -> ' + swiftType(rt)}`;
@@ -973,15 +985,20 @@ function body(F, ind, isUnitTop) {
     const own = declaredBindings(F).filter(b => !F.params.includes(b));
     const taken = new Set(F.params.filter(Boolean).map(bindingName));
     nameBindings(own, taken);
-    // parameters are constants in Swift: shadow the ones that are assigned
-    for (const p of F.params) if (p && p.assigns > 0) lines.push(`${ind}var ${bindingName(p)} = ${bindingName(p)}`);
+    // parameters are constants in Swift: shadow the ones that are assigned or have a default
+    F.params.forEach((p, i) => {
+        if (!p) return;
+        const d = F.node.params[i], dflt = d && d.type === 'AssignmentPattern';
+        if (p.assigns > 0 || dflt) lines.push(`${ind}var ${bindingName(p)} = ${bindingName(p)}`);
+        if (dflt) lines.push(`${ind}if case .undefined = ${bindingName(p)} { ${bindingName(p)} = ${conv(ex(d.right), T.js)} }`);
+    });
     // destructured parameters
     for (const b of own) {
         const Fb = bindingFn(b);
         if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; }
         lines.push(ind + varDecl(b));
     }
-    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `p${i}`, t: T.js }).map(s => ind + s)); });
+    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...paramPattern(p, `p${i}`).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
     lines.push(...hoistedFnInits(own, ind));
     if (F.isArrowExpr) {
@@ -1041,9 +1058,14 @@ function closureValue(F) {                      // an anonymous function as a JS
     F.params.forEach((p, i) => { if (p) { let nm = swiftName(p.name); let k = 2; while (taken.has(nm)) nm = swiftName(p.name).replace(/`/g, '') + '_' + k++; taken.add(nm); p.swift = nm; } });
     nameBindings(own, taken);
     const ind = IND;
-    F.params.forEach((p, i) => { if (p) lines.push(`${ind}var ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`); });
+    F.params.forEach((p, i) => {
+        if (!p) return;
+        lines.push(`${ind}var ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`);
+        const d = F.node.params[i];
+        if (d && d.type === 'AssignmentPattern') lines.push(`${ind}if case .undefined = ${bindingName(p)} { ${bindingName(p)} = ${conv(ex(d.right), T.js)} }`);
+    });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } lines.push(ind + varDecl(b)); }
-    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }).map(s => ind + s)); });
+    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...paramPattern(p, p.type === 'RestElement' ? `JS.array(Array(jsA.dropFirst(${i})))` : `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
     lines.push(...hoistedFnInits(own, ind));
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;

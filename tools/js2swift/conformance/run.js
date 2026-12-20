@@ -4,6 +4,7 @@
 //
 //   node run.js expect                 write expected/<case>.txt from node
 //   node run.js translate <dir>        translate every case (one program unit each) and write <dir>/main.swift
+//   node run.js build [dir]            compile the cases into ./conf-bin, leaving out any whose Swift does not compile
 //   node run.js compare <binary>       run <binary> <case> for each case, diff against expected/, write report.txt
 //
 // The runner (.github/workflows/js2swift.yml, job conformance) does translate, compiles with Phosphor/JSPort, then compare.
@@ -53,10 +54,37 @@ if (cmd === 'expect') {
     fs.writeFileSync(path.join(out, 'main.swift'), main.join('\n') + '\n');
     fs.writeFileSync(path.join(out, 'cases.txt'), ok.join('\n') + '\n');
     console.log(`translated ${ok.length} of ${cases.length}` + (bad.length ? `; translator failed on: ${bad.join(', ')}` : ''));
+} else if (cmd === 'build') {
+    // compile every translated case into one binary; a case whose Swift does not compile is left out (and fails
+    // in compare as "does not compile") so one bad translation never hides the others
+    const dir = path.resolve(arg || 'conf'), dropped = {};
+    let names = fs.readFileSync(path.join(dir, 'cases.txt'), 'utf8').split('\n').filter(Boolean);
+    const writeMain = () => {
+        const m = fs.readFileSync(path.join(dir, 'main.swift'), 'utf8').split('\n')
+            .filter(l => !/^case "C_/.test(l) || names.some(n => l.startsWith(`case "${n}"`)));
+        fs.writeFileSync(path.join(dir, 'main.swift'), m.join('\n'));
+    };
+    const runtime = ['Phosphor/JSPort/*.swift', 'Phosphor/Water.swift'];
+    for (let round = 0; round < 8; round++) {
+        writeMain();
+        const files = [...names.map(n => path.join(dir, n + '.swift')), path.join(dir, 'main.swift')];
+        const r = cp.spawnSync('sh', ['-c', `swiftc -Onone -j3 -o conf-bin ${runtime.join(' ')} ${files.map(f => JSON.stringify(f)).join(' ')}`], { encoding: 'utf8', maxBuffer: 1 << 28 });
+        const log = (r.stdout || '') + (r.stderr || '');
+        fs.appendFileSync('conf-build.txt', `---- round ${round + 1}: ${names.length} cases\n` + log);
+        if (r.status === 0) break;
+        const bad = new Set();
+        for (const m of log.matchAll(/conf\/(C_[A-Za-z0-9_]+)\.swift:\d+:\d+: error: (.*)/g)) { bad.add(m[1]); (dropped[m[1]] = dropped[m[1]] || []).push(m[0].replace(/^.*?conf\//, '')); }
+        if (!bad.size) { console.log('the build failed outside the cases: see conf-build.txt'); break; }
+        names = names.filter(n => !bad.has(n));
+    }
+    fs.writeFileSync(path.join(dir, 'dropped.json'), JSON.stringify(dropped, null, 1));
+    console.log(`built ${names.length} cases; left out (Swift does not compile): ${Object.keys(dropped).join(', ') || 'none'}`);
 } else if (cmd === 'compare') {
     const bin = path.resolve(arg), lines = [];
-    let pass = 0;
+    let pass = 0, dropped = {};
+    try { dropped = JSON.parse(fs.readFileSync(path.resolve(process.argv[4] || 'conf', 'dropped.json'), 'utf8')); } catch (_) {}
     for (const c of cases) {
+        if (dropped[cls(c.name)]) { lines.push(`FAIL ${c.name} (its Swift does not compile)`, ...dropped[cls(c.name)].slice(0, 4).map(e => '   ' + e)); continue; }
         const want = fs.readFileSync(path.join(EXP, c.name + '.txt'), 'utf8');
         let got, why = '';
         const r = cp.spawnSync(bin, [cls(c.name)], { encoding: 'utf8', timeout: 20000 });
