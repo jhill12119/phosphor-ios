@@ -1137,6 +1137,36 @@ function asyncIifes(code) {
 }
 // A closure called at once ({ () -> JS in ... }(), { ... }(x)) that holds a try throws: it is marked so and called with
 // try. (One that holds an await was made async by asyncIifes.) JS.fn, jsFnT and jsAsync closures are values, not called here.
+// The runtime's one-line helpers (jsImul, jsBitXor, jsR, ...) are @inline(__always), but Swift only inlines a
+// function from another file when the module is compiled whole. So each generated file gets its own copies of the
+// ones it uses, under file-local names (name_l), and calls those: file-by-file builds inline them too. The copies
+// are read from JSRuntime.swift, so they never differ from it.
+let HELPERS = null;
+function localHelpers(code) {
+    if (!HELPERS) {
+        const src = fs.readFileSync(path.join(__dirname, '../../Phosphor/JSPort/JSRuntime.swift'), 'utf8').split('\n');
+        HELPERS = new Map();
+        for (let i = 0; i < src.length; i++) {
+            const m = /^@inline\(__always\) func (\w+)/.exec(src[i]);
+            if (!m || /^(jsTakeThis|jsReadBytes|arg|jsIndexKey|jsSameValueZero)$/.test(m[1])) continue;
+            let text = src[i], depth = (text.match(/{/g) || []).length - (text.match(/}/g) || []).length;
+            while (depth > 0 && i + 1 < src.length) { text += '\n' + src[++i]; depth += (src[i].match(/{/g) || []).length - (src[i].match(/}/g) || []).length; }
+            if (!HELPERS.has(m[1])) HELPERS.set(m[1], []);
+            HELPERS.get(m[1]).push(text);
+        }
+    }
+    const call = n => new RegExp(`(?<![.\\w])${n}(?=[(<])`, 'g');
+    const used = new Set(), todo = [...HELPERS.keys()].filter(n => call(n).test(code));
+    while (todo.length) {                     // and the helpers those use (jsBitOr uses jsToInt32)
+        const n = todo.pop(); if (used.has(n)) continue; used.add(n);
+        for (const t of HELPERS.get(n)) for (const k of HELPERS.keys()) if (!used.has(k) && call(k).test(t.replace(/^@inline\(__always\) func \w+/, ''))) todo.push(k);
+    }
+    if (!used.size) return code;
+    const rename = t => { for (const n of used) t = t.replace(call(n), `${n}_l`); return t; };
+    const copies = [...used].flatMap(n => HELPERS.get(n)).map(t => rename(t).replace(/^@inline\(__always\) func (\w+_l)\b/, '@inline(__always) fileprivate func $1'));
+    return rename(code) + '\n// this file\'s copies of the runtime helpers it calls (see localHelpers in js2swift.js)\n' + copies.join('\n') + '\n';
+}
+
 function tryIifes(code) {
     const open = [], edits = [];
     const closeParen = (i) => {               // code[i] is '(': the index of its ')'
@@ -1642,7 +1672,7 @@ function main() {
     for (const U of UNITS) {
         curFile = U.path;
         const files = U.split ? emitSplit(U) : { [U.name + '.swift']: emitUnit(U) };
-        for (const f of Object.keys(files)) files[f] = tryIifes(files[f]);
+        for (const f of Object.keys(files)) files[f] = localHelpers(tryIifes(files[f]));
         for (const f of fs.readdirSync(outDir)) if (f.startsWith(U.name + '+') && f.endsWith('.swift') && !files[f]) fs.unlinkSync(path.join(outDir, f));
         for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(outDir, f), t);
         const code = Object.values(files).join('');
