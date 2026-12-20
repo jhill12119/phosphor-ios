@@ -97,7 +97,7 @@ if let n = parityFrames {
     print("scene: reflections=\(sc["reflections"].s) sky=\(sc["sky"]["mode"].s) envMap=\(sc["envMap"].isNullish ? "none" : "set") fog=\(sc["fog"]["on"].s),\(sc["fog"]["density"].s)")
     if case .arr(let ls) = sc["lights"] { print("lights: ambient=[\(sc["ambient"].s)] " + ls.a.map { "\($0["type"].s) color=[\($0["color"].s)] dir=[\($0["dir"].s)] intensity=\($0["intensity"].s)" }.joined(separator: "; ")) }
     if case .arr(let ms) = JSHost.lastScene["meshes"] {
-        for m in ms.a where m["material"]["refract2"].n > 0 {
+        for m in ms.a where m["material"]["waveAmp"].n > 0 && !m["_inst"].truthy {   // (refract2 is 0 by now: parity-wet)
             let nor = m["geo"]["nor"]; print("water mesh: matrix=[\(m["matrix"].s)] nor0=[\(nor[0.0].s),\(nor[1.0].s),\(nor[2.0].s)] tiling=\(m["tiling"].s)")
         }
         for m in ms.a where m["material"]["waveAmp"].n > 0 {
