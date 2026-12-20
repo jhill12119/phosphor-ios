@@ -50,6 +50,11 @@ final class PHMetal {
     }
     private var geos: [ObjectIdentifier: GeoGPU] = [:]
     private var skyRefl = false
+    // the sun's shadow maps (phosphor.js _renderShadowMap): the wide one and the near one, drawn before each frame
+    private var shPipe: MTLRenderPipelineState?, shInstPipe: MTLRenderPipelineState?
+    private var shTex: [MTLTexture] = []
+    private var shadowU = ShadowU()
+    private var geoRad: [ObjectIdentifier: (owner: JSObject, r: Double)] = [:]
     static var debugWater: Float = 0                // the parity harness's water diagnostic (waterFS, misc.w)
     // the water's depth map (waterdepth.js uploads it with texImage2D; JSHost keeps the numbers): one texture per
     // WebGL texture object, filled again when the game uploads again
@@ -103,6 +108,14 @@ final class PHMetal {
               let t = pipe("terrainVS", "terrainFS", terVD), let f = pipe("floraVS", "floraFS", floVD),
               let w = pipe("waterVS", "waterFS", meshVD, blend: true) else { return nil }
         skyPipe = s; meshPipe = m; meshBlendPipe = mb; terrainPipe = t; floraPipe = f; waterPipe = w
+        func depthPipe(_ vs: String) -> MTLRenderPipelineState? {   // the shadow maps: depth only
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = lib.makeFunction(name: vs)
+            d.vertexDescriptor = vd([(0, .float3, 12)])
+            d.depthAttachmentPixelFormat = .depth32Float
+            do { return try dev.makeRenderPipelineState(descriptor: d) } catch { print("PHMetal pipeline \(vs): \(error)"); return nil }
+        }
+        shPipe = depthPipe("shadowVS"); shInstPipe = depthPipe("shadowInstVS")
         passes = WaterPasses(dev)
         let bd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: 1, height: 1, mipmapped: false)
         bd.usage = .shaderRead
@@ -191,8 +204,10 @@ final class PHMetal {
         // sky reflections, as phosphor.js turns them on (uReflOn: scene.reflections with a sky or an environment map)
         skyRefl = scene["reflections"].truthy && (!scene["sky"].isNullish || !scene["envMap"].isNullish)
         let waters: [JS] = { if case .arr(let ms) = scene["meshes"] { return ms.a.filter { $0["visible"].truthy && PHMetal.isWater($0, $0["material"]) && $0["parts"].isNullish } }; return [] }()
+        shadowU = renderShadows(scene, camera, cmd)
         var enc = passes.begin(pass, cmd, grabs: waters.isEmpty ? 0 : 1)
         defer { enc.endEncoding() }
+        bindShadows(enc)
         let aspect = Float(size.width / max(size.height, 1))
         let proj = phPerspective(fovY: Float(camera["fov"].n), aspect: aspect, near: Float(camera["near"].n), far: Float(camera["far"].n))
         let view = PHMetal.m4(camera.method("view"))
@@ -243,7 +258,7 @@ final class PHMetal {
 
         guard case .arr(let meshes) = scene["meshes"] else { return }
         let waterIDs = Set(waters.compactMap { $0.asObj.map(ObjectIdentifier.init) })
-        let lodBias = Float(1)
+        let lodBias = Float(JSHost.lastEngine["lodBias"].isNullish ? 1 : JSHost.lastEngine["lodBias"].n)   // phosphor.js this.lodBias
         for m in meshes.a {
             guard m["visible"].truthy else { skip("hidden"); continue }
             if let o = m.asObj, waterIDs.contains(ObjectIdentifier(o)) { continue }      // drawn last
@@ -319,6 +334,7 @@ final class PHMetal {
     private func drawWater(_ waters: [JS], _ encIn: MTLRenderCommandEncoder, _ cmd: MTLCommandBuffer, _ pass: MTLRenderPassDescriptor,
                            _ F: inout PHFrameU, eye: SIMD3<Float>, size: CGSize) -> MTLRenderCommandEncoder {
         let enc = passes.split(encIn, cmd, last: true)
+        bindShadows(enc)
         enc.setVertexBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
         enc.setFragmentBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
         enc.setFrontFacing(.counterClockwise); enc.setCullMode(.back)   // as phosphor.js: a water box shows its top, not its floor
@@ -352,6 +368,139 @@ final class PHMetal {
         }
         return enc
     }
+    private func bindShadows(_ enc: MTLRenderCommandEncoder) {
+        guard shadowU.info.x > 0.5, shTex.count == 2 else { return }      // else the passes' own: off
+        enc.setFragmentBytes(&shadowU, length: MemoryLayout<ShadowU>.stride, index: 7)
+        enc.setFragmentTexture(shTex[0], index: 8); enc.setFragmentTexture(shTex[1], index: 9)
+    }
+
+    // ---- the sun's shadow maps, as phosphor.js _renderShadowMap / _renderShadowCascade, its math step for step
+    // (column-major Float32 matrices, GL's clip space); Metal's depth range is 0..1, so the passes draw through
+    // a z remap, and the maps hold what GL's would.
+    private typealias M16 = [Float]
+    private static func mul(_ a: M16, _ b: M16) -> M16 {
+        var o = M16(repeating: 0, count: 16)
+        for c in 0..<4 { for r in 0..<4 {
+            let s = Double(a[r]) * Double(b[c * 4]) + Double(a[4 + r]) * Double(b[c * 4 + 1]) + Double(a[8 + r]) * Double(b[c * 4 + 2]) + Double(a[12 + r]) * Double(b[c * 4 + 3])
+            o[c * 4 + r] = Float(s)
+        } }
+        return o
+    }
+    private static func lookAt(_ eye: SIMD3<Double>, _ at: SIMD3<Double>, _ up: SIMD3<Double>) -> M16 {
+        func norm(_ a: SIMD3<Double>) -> SIMD3<Double> { let l = (a * a).sum().squareRoot(); return l == 0 ? a : a / l }
+        let z = norm(eye - at), x = norm(simd_cross(up, z)), y = simd_cross(z, x)
+        return [x.x, y.x, z.x, 0, x.y, y.y, z.y, 0, x.z, y.z, z.z, 0, -simd_dot(x, eye), -simd_dot(y, eye), -simd_dot(z, eye), 1].map { Float($0) }
+    }
+    private static func ortho(_ l: Double, _ r: Double, _ b: Double, _ t: Double, _ n: Double, _ f: Double) -> M16 {
+        var o = M16(repeating: 0, count: 16)
+        o[0] = Float(2 / (r - l)); o[5] = Float(2 / (t - b)); o[10] = Float(-2 / (f - n)); o[15] = 1
+        o[12] = Float(-(r + l) / (r - l)); o[13] = Float(-(t + b) / (t - b)); o[14] = Float(-(f + n) / (f - n))
+        return o
+    }
+    private static func simdM(_ m: M16) -> simd_float4x4 {
+        simd_float4x4(columns: (SIMD4(m[0], m[1], m[2], m[3]), SIMD4(m[4], m[5], m[6], m[7]), SIMD4(m[8], m[9], m[10], m[11]), SIMD4(m[12], m[13], m[14], m[15])))
+    }
+    private static func d3(_ v: JS) -> SIMD3<Double>? { let f = floats(v); return f.count >= 3 ? SIMD3(Double(f[0]), Double(f[1]), Double(f[2])) : nil }
+    private func radius(_ geoV: JS) -> Double {                    // phosphor.js geoRadius
+        guard let o = geoV.asObj else { return 0 }
+        if let c = geoRad[ObjectIdentifier(o)], c.owner === o { return c.r }
+        let p = PHMetal.floats(o["pos"]); var r2 = 0.0
+        var i = 0; while i + 2 < p.count { r2 = max(r2, Double(p[i] * p[i] + p[i + 1] * p[i + 1] + p[i + 2] * p[i + 2])); i += 3 }
+        geoRad[ObjectIdentifier(o)] = (o, r2.squareRoot())
+        return r2.squareRoot()
+    }
+
+    private func renderShadows(_ scene: JS, _ camera: JS, _ cmd: MTLCommandBuffer) -> ShadowU {
+        var U = ShadowU()
+        let engine = JSHost.lastEngine
+        guard !jsStrictEq(engine["shadows"], false), let shPipe, let shInstPipe else { return U }
+        // the sun: the first directional light (Engine.DEFAULT_LIGHTS when the scene has none)
+        var dir = simd_normalize(SIMD3<Double>(-0.45, -0.7, -0.5))
+        if case .arr(let ls) = scene["lights"], !ls.a.isEmpty {
+            guard let d = ls.a.first(where: { $0["type"].s == "dir" }), let v = PHMetal.d3(d["dir"]) else { return U }
+            dir = v
+        }
+        let S = min(engine["shadowMapSize"].isNullish ? 4096 : jsInt(engine["shadowMapSize"].n), 16384)
+        if shTex.count != 2 || shTex[0].width != S {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: S, height: S, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+            shTex = [dev.makeTexture(descriptor: d)!, dev.makeTexture(descriptor: d)!]
+        }
+        let lodBias = engine["lodBias"].isNullish ? 1 : engine["lodBias"].n
+        let R = (engine["shadowRange"].isNullish ? 60 : engine["shadowRange"].n) * lodBias
+        guard let pos = PHMetal.d3(camera["position"]) else { return U }
+        let target = PHMetal.d3(camera["target"]) ?? pos
+        guard case .arr(let meshes) = scene["meshes"] else { return U }
+        func cascade(_ R: Double, _ focus: SIMD3<Double>, _ tex: MTLTexture) -> M16 {
+            let up: SIMD3<Double> = abs(dir.y) > 0.95 ? [1, 0, 0] : [0, 1, 0]
+            let view = PHMetal.lookAt(focus - dir * (R * 1.6), focus, up)
+            var vp = PHMetal.mul(PHMetal.ortho(-R, R, -R, R, 0.05, R * 3.6), view)
+            let Sd = Double(S)                                            // texel-snap the window, so edges don't shimmer
+            let ox = fmod(Double(vp[12]) * Sd / 2, 1), oy = fmod(Double(vp[13]) * Sd / 2, 1)
+            vp = PHMetal.mul([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, Float(-ox * 2 / Sd), Float(-oy * 2 / Sd), 0, 1], vp)
+            let p = MTLRenderPassDescriptor()
+            p.depthAttachment.texture = tex; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 1; p.depthAttachment.storeAction = .store
+            guard let enc = cmd.makeRenderCommandEncoder(descriptor: p) else { return vp }
+            enc.setDepthStencilState(depthOn)
+            enc.setFrontFacing(.counterClockwise); enc.setCullMode(.back)
+            enc.setDepthBias(6, slopeScale: 2, clamp: 0)                  // gl.polygonOffset(2, 6)
+            var SD = (vp: PHMetal.simdM(PHMetal.mul([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 1], vp)), model: matrix_identity_float4x4)
+            func put(_ g: GeoGPU, _ inst: MTLBuffer, _ n: Int) {
+                guard g.count > 0, n > 0 else { return }
+                enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(inst, offset: 0, index: 3)
+                enc.setVertexBytes(&SD, length: MemoryLayout<simd_float4x4>.stride * 2, index: 2)
+                if g.indexed, let ib = g.idx { enc.drawIndexedPrimitives(type: .triangle, indexCount: g.count, indexType: .uint32, indexBuffer: ib, indexBufferOffset: 0, instanceCount: n) }
+                else { enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: g.count, instanceCount: n) }
+            }
+            var instCast: [JS] = []
+            enc.setRenderPipelineState(shPipe)
+            for m in meshes.a {
+                guard m["visible"].truthy, !jsStrictEq(m["castShadow"], false) else { continue }
+                if m["_inst"].truthy { instCast.append(m); continue }
+                let parts: [JS] = { if case .arr(let p) = m["parts"] { return p.a.map { $0["geo"] } }; return [m["geo"]] }()
+                guard let g0 = parts.first, g0["mode"].s != "LINES" else { continue }
+                var offs: [SIMD4<Float>] = [.zero]
+                let t = m["tiling"], mp = PHMetal.d3(m["position"]) ?? .zero
+                if !t.isNullish, t["stepX"].n > 0.001, t["stepZ"].n > 0.001 {
+                    let sx = t["stepX"].n, sz = t["stepZ"].n, ext = min(t["extent"].truthy ? t["extent"].n : 140, R)
+                    let cols = min(2 * Int((ext / sx).rounded(.up)) + 1, 63), rows = min(2 * Int((ext / sz).rounded(.up)) + 1, 63)
+                    let ci = ((focus.x - mp.x) / sx + 0.5).rounded(.down) - Double(cols - 1) / 2   // Math.round
+                    let ri = ((focus.z - mp.z) / sz + 0.5).rounded(.down) - Double(rows - 1) / 2
+                    let ox = Float(ci * sx), oz = Float(ri * sz)
+                    var skips: [SIMD2<Float>] = []
+                    if case .arr(let sk) = t["skips"] { skips = sk.a.prefix(8).map { SIMD2(Float($0[0.0].n), Float($0[1.0].n)) } }
+                    offs = []
+                    for k in 0..<(cols * rows) {
+                        let o = SIMD2(ox + Float(k % cols) * Float(sx), oz + Float(k / cols) * Float(sz))
+                        if skips.contains(where: { abs(o.x - $0.x) < max(Float(sx), 0.01) * 0.45 && abs(o.y - $0.y) < max(Float(sz), 0.01) * 0.45 }) { continue }
+                        offs.append(SIMD4(o.x, 0, o.y, 0))
+                    }
+                } else {                                                  // only what is in range casts
+                    let s = PHMetal.d3(m["scale"]) ?? [1, 1, 1]
+                    if simd_length(focus - mp) - radius(g0) * max(s.x, s.y, s.z) > R { continue }
+                }
+                guard let ib = offs.count == 1 && offs[0] == .zero ? zero : instBuffer(offs) else { continue }
+                SD.model = PHMetal.m4(m["matrix"])
+                for gv in parts { if let g = gpu(gv) { put(g, ib, offs.count) } }
+            }
+            if !instCast.isEmpty {
+                enc.setRenderPipelineState(shInstPipe)
+                for m in instCast {
+                    guard let g = gpu(m["geo"]), g.instN > 0, let inst = g.inst else { continue }
+                    SD.model = PHMetal.m4(m["matrix"])
+                    put(g, inst, g.instN)
+                }
+            }
+            enc.endEncoding()
+            return PHMetal.mul([0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0.5, 0.5, 0.5, 1], vp)   // NDC -> [0, 1], as GL samples
+        }
+        U.mat = PHMetal.simdM(cascade(R, target, shTex[0])); U.info.z = Float(2 * R / Double(S))
+        let near = max(6, min(R * 0.15, 24))
+        U.mat2 = PHMetal.simdM(cascade(near, pos, shTex[1])); U.info.w = Float(2 * near / Double(S))
+        U.info.x = 1; U.info.y = engine["dbg"]["nonear"].truthy ? 0 : 1
+        return U
+    }
+
     private func draw(_ enc: MTLRenderCommandEncoder, _ g: GeoGPU, instances: Int) {
         guard g.count > 0 else { return }
         draws += 1

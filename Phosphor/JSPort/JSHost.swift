@@ -20,6 +20,7 @@ enum JSHost {
     static var renderHook: ((JS, JS) -> Void)?
     static var metal: PHMetal?                    // the Metal engine, when there is one: it is told what geometry is dropped
     static var lastScene: JS = .undefined, lastCamera: JS = .undefined
+    static var lastEngine: JS = .undefined            // the engine that rendered last (its lodBias, shadows, shadowRange)
     static var fetchHandler: ((String) -> Data?)?
     static var renders = 0, meshesDrawn = 0
     static var viewport = (w: 1180.0, h: 820.0, scale: 2.0)
@@ -352,7 +353,7 @@ enum JSHost {
     static let engineProto: JSObject = {
         let p = JSObject()
         p["render"] = jsUsesThis(fn { a in
-            _ = jsTakeThis()
+            let me = jsTakeThis(); if !me.isNullish { lastEngine = me }
             renders += 1
             lastScene = arg(a, 0); lastCamera = arg(a, 1)
             if case .arr(let ms) = arg(a, 0)["meshes"] { meshesDrawn += ms.a.count }
@@ -364,7 +365,7 @@ enum JSHost {
     static func engineConstructor() -> JS {
         let ctor = fn { a in
             let canvas = arg(a, 0)
-            let e = obj("Engine", [("canvas", canvas), ("lodBias", 1), ("fixedFps", 0), ("renderScale", 1), ("shadows", true),
+            let e = obj("Engine", [("canvas", canvas), ("lodBias", 1), ("fixedFps", 0), ("renderScale", 1), ("shadows", true), ("shadowRange", 60), ("shadowMapSize", 4096),
                                    ("lineNoiseScale", 1), ("lineNoiseEvery", 0), ("shaderErrors", .array([])), ("dbg", .object([]))])
             e["gl"] = canvas.isNullish ? glStub(element("canvas")) : canvas.method("getContext", "webgl2")
             e["_vaoCache"] = jsNewMap(.undefined, set: false)

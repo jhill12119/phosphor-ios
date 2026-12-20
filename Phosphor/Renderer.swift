@@ -303,6 +303,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
             p.depthAttachment.texture = depth; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 1; p.depthAttachment.storeAction = .dontCare
             guard let enc = cmd.makeRenderCommandEncoder(descriptor: p) else { continue }
+            ShadowSlots.off(enc, enc.device)
             drawWorld(game, enc, F, meye, tileBuf, &tileUsed, mirrored: true)
             enc.endEncoding()
         }

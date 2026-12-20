@@ -59,6 +59,74 @@ static float3 fogIt(float3 c, float3 world, constant Frame& F) {
     return mix(c, F.fogColor.xyz, clamp(f, 0.0, 1.0));
 }
 
+// ---- the sun's shadow (phosphor.js shadowFactorR): two depth maps from the sun, a near cascade around the player
+// and a wide one out to the shadow range, sampled 3x3 over the hardware's 2x2 compare, the lookup pushed out along
+// the normal by a few texels, the wide map fading out at its edge. Fragment slots: buffer 7, textures 8 and 9;
+// a renderer without shadows binds them off (Water.swift ShadowSlots).
+struct Shadow {
+    float4x4 mat;         // world -> the wide map, [0, 1] (GL's: y up)
+    float4x4 mat2;        // world -> the near map
+    float4 info;          // x on, y near on, z the wide map's texel in meters, w the near map's
+};
+constexpr sampler shSmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
+static float shPcf(depth2d<float> t, float3 p, float bias, int r) {
+    float2 ts = 1.0 / float2(t.get_width(), t.get_height());
+    float sum = 0.0, n = 0.0;
+    for (int x = -2; x <= 2; x++)
+        for (int y = -2; y <= 2; y++) {
+            if (abs(x) > r || abs(y) > r) continue;
+            float2 q = p.xy + float2(float(x), float(y)) * ts;
+            sum += t.sample_compare(shSmp, float2(q.x, 1.0 - q.y), p.z - bias); n += 1.0;   // Metal's rows run down
+        }
+    return sum / n;
+}
+static float shadowAt(float3 wpos, float3 N, float3 L, int r, constant Shadow& SH, depth2d<float> t1, depth2d<float> t2) {
+    if (SH.info.x < 0.5) return 1.0;
+    float nl = clamp(dot(N, L), 0.0, 1.0);
+    float grazing = 1.0 + 2.5 * (1.0 - nl);
+    float slope = 1.0 + 3.0 * sqrt(1.0 - nl * nl);
+    if (SH.info.y > 0.5) {
+        float4 sp2 = SH.mat2 * float4(wpos + N * SH.info.w * slope, 1.0);
+        float3 q = sp2.xyz / sp2.w;
+        float2 cq = abs(q.xy - 0.5) * 2.0;
+        if (q.z > 0.0 && q.z < 1.0 && max(cq.x, cq.y) < 0.96) {
+            float ts2 = 1.0 / float(t2.get_width());
+            return shPcf(t2, q, ts2 * 2.0 / 3.6 * grazing, r);
+        }
+    }
+    float4 sp = SH.mat * float4(wpos + N * SH.info.z * slope, 1.0);
+    float3 p = sp.xyz / sp.w;
+    if (p.z <= 0.0 || p.z >= 1.0) return 1.0;
+    float2 c = abs(p.xy - 0.5) * 2.0;
+    float inside = 1.0 - smoothstep(0.82, 1.0, max(c.x, c.y));
+    if (inside <= 0.0) return 1.0;
+    float ts = 1.0 / float(t1.get_width());
+    return mix(1.0, shPcf(t1, p, ts * 2.0 / 3.6 * grazing, r), inside);
+}
+// the sun term's shadow, as phosphor.js: only where the sun reaches, and none on a surface already turning away
+static float sunShadow(float nl, float3 wpos, float3 N, float3 L, int r, constant Shadow& SH, depth2d<float> t1, depth2d<float> t2) {
+    float sh = nl > 0.001 ? shadowAt(wpos, N, L, r, SH, t1, t2) : 1.0;
+    return mix(1.0, sh, smoothstep(0.1, 0.35, nl));
+}
+
+// the depth passes that make the maps (phosphor.js SHADOW_VS): meshes, with one world offset per tile, and
+// instanced plants ([x y z yaw] [scale ...], no sway)
+struct ShVIn { float3 pos [[attribute(0)]]; };
+struct ShOut { float4 clip [[position]]; };
+struct ShDraw { float4x4 vp; float4x4 model; };
+vertex ShOut shadowVS(ShVIn v [[stage_in]], constant ShDraw& S [[buffer(2)]], const device float4* inst [[buffer(3)]], uint iid [[instance_id]]) {
+    float4 w = S.model * float4(v.pos, 1.0);
+    w.xz += inst[iid].xz;
+    ShOut o; o.clip = S.vp * w; return o;
+}
+vertex ShOut shadowInstVS(ShVIn v [[stage_in]], constant ShDraw& S [[buffer(2)]], const device float4* inst [[buffer(3)]], uint iid [[instance_id]]) {
+    float4 i0 = inst[iid * 2], i1 = inst[iid * 2 + 1];
+    float ic = cos(i0.w), is = sin(i0.w);
+    float3 lp = v.pos * i1.x;
+    float4 w = S.model * float4(float3(ic * lp.x + is * lp.z, lp.y, -is * lp.x + ic * lp.z) + i0.xyz, 1.0);
+    ShOut o; o.clip = S.vp * w; return o;
+}
+
 // cotangent-frame normal mapping (Schüler), no per-vertex tangents, as phosphor.js perturbNormal
 static float3 perturbNormal(float3 N, float3 wp, float2 uv, float3 mapN) {
     float3 dp1 = dfdx(wp), dp2 = dfdy(wp);
@@ -72,7 +140,8 @@ static float3 perturbNormal(float3 N, float3 wp, float2 uv, float3 mapN) {
 
 fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                        texture2d<float> tMap [[texture(0)]], texture2d<float> tNormal [[texture(1)]],
-                       texture2d<float> tRough [[texture(2)]], texture2d<float> tAo [[texture(3)]], sampler smp [[sampler(0)]]) {
+                       texture2d<float> tRough [[texture(2)]], texture2d<float> tAo [[texture(3)]], sampler smp [[sampler(0)]],
+                       constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]]) {
     if (dot(F.clip.xyz, F.clip.xyz) > 0.5 && dot(i.world, F.clip.xyz) + F.clip.w < 0.0) discard_fragment();   // submerged geometry stays out of reflections
     float3 base = D.color.xyz;
     float2 uv = i.uv;
@@ -105,8 +174,9 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
             float nl = max(dot(N, L), 0.0);
             float3 H = normalize(L + V);
             float sp = pow(max(dot(N, H), 0.0), shin) * specStr;
+            float sh = sunShadow(nl, i.world, N, L, toon ? 2 : 1, SH, tSh, tSh2);
             if (toon) { nl = floor(nl * 3.0 + 0.5) / 3.0; sp = step(0.5, sp / max(specStr, 1e-4)) * specStr * 0.5; }
-            lit += F.sunColor.xyz * (dif * nl + specCol * sp * step(0.001, nl));
+            lit += F.sunColor.xyz * sh * (dif * nl + specCol * sp * step(0.001, nl));
         }
         if (F.fillColor.w > 0.0) {
             float3 d = F.fillPos.xyz - i.world;
@@ -195,7 +265,8 @@ static float terNoise(float2 p, float per) {
 
 fragment float4 terrainFS(TOut i [[stage_in]], constant Frame& F [[buffer(1)]], constant Ter& T [[buffer(2)]],
                           texture2d_array<float> tCol [[texture(0)]], texture2d_array<float> tNor [[texture(1)]],
-                          texture2d_array<float> tRough [[texture(2)]], sampler smp [[sampler(0)]]) {
+                          texture2d_array<float> tRough [[texture(2)]], sampler smp [[sampler(0)]],
+                          constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]]) {
     float3 Ng = normalize(i.nor);
     float3 wpos = i.world;
     float h = wpos.y, slope = 1.0 - Ng.y;
@@ -252,7 +323,7 @@ fragment float4 terrainFS(TOut i [[stage_in]], constant Frame& F [[buffer(1)]], 
     float3 Ls = normalize(-F.sunDir.xyz);
     float nl = max(dot(N, Ls), 0.0);
     float sp = pow(max(dot(N, normalize(Ls + V)), 0.0), shin) * specStr;
-    lit += F.sunColor.xyz * (col * nl + sp * step(0.001, nl));
+    lit += F.sunColor.xyz * sunShadow(nl, wpos, N, Ls, 1, SH, tSh, tSh2) * (col * nl + sp * step(0.001, nl));
     float3 color = fogIt(lit, wpos, F);
     return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
 }
@@ -282,7 +353,8 @@ vertex FOut floraVS(FVIn v [[stage_in]], constant Frame& F [[buffer(1)]], consta
     return o;
 }
 
-fragment float4 floraFS(FOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Flo& M [[buffer(2)]]) {
+fragment float4 floraFS(FOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Flo& M [[buffer(2)]],
+                        constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]]) {
     float3 N = normalize(i.nor);
     float3 V = normalize(F.camPos.xyz - i.world);
     float3 base = i.col;
@@ -290,7 +362,7 @@ fragment float4 floraFS(FOut i [[stage_in]], bool front [[front_facing]], consta
     float3 L = normalize(-F.sunDir.xyz);
     float nl = max(dot(N, L), 0.0);
     float sp = pow(max(dot(N, normalize(L + V)), 0.0), M.mat.y) * M.mat.x;
-    lit += F.sunColor.xyz * (base * nl + sp * step(0.001, nl));
+    lit += F.sunColor.xyz * sunShadow(nl, i.world, N, L, 1, SH, tSh, tSh2) * (base * nl + sp * step(0.001, nl));
     float3 color = fogIt(lit, i.world, F);
     return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
 }
@@ -341,7 +413,8 @@ static float3 envGradient(float3 d, constant Frame& F) {
 }
 
 fragment float4 waterFS(WOut i [[stage_in]], constant Frame& F [[buffer(1)]], constant WaterU& U [[buffer(4)]],
-                        texture2d<float> tRefract [[texture(4)]], texture2d<float> tWDepth [[texture(5)]], texture2d<float> tMirror [[texture(6)]]) {
+                        texture2d<float> tRefract [[texture(4)]], texture2d<float> tWDepth [[texture(5)]], texture2d<float> tMirror [[texture(6)]],
+                        constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]]) {
     constexpr sampler cs(filter::linear, address::clamp_to_edge);
     if (dot(F.clip.xyz, F.clip.xyz) > 0.5 && dot(i.world, F.clip.xyz) + F.clip.w < 0.0) discard_fragment();
     float uTime = F.skyInfo.z, uWaveAmp = U.wave.x, uRefract = U.wave.z, uCloud = U.wave.w, uOpacity = U.col.w;
@@ -375,7 +448,7 @@ fragment float4 waterFS(WOut i [[stage_in]], constant Frame& F [[buffer(1)]], co
         float nl = max(dot(N, L), 0.0);
         float3 H = normalize(L + V);
         float sp = pow(max(dot(N, H), 0.0), shin) * specStr;
-        lit += F.sunColor.xyz * (dif * nl + specCol * sp * step(0.001, nl));
+        lit += F.sunColor.xyz * sunShadow(nl, vWorldPos, N, L, 1, SH, tSh, tSh2) * (dif * nl + specCol * sp * step(0.001, nl));
     }
     if (F.fillColor.w > 0.0) {   // the fill point light
         float3 d = F.fillPos.xyz - vWorldPos;

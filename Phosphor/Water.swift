@@ -30,6 +30,26 @@ struct WaterU {
     var grabs: Bool { wave.z > 0 || wave.w > 0 }          // refraction or murk: it needs the frame under it
 }
 
+// The sun's shadow maps, in the shaders' fragment slots (Shaders.metal Shadow: buffer 7, textures 8 and 9). Every
+// encoder a WaterPasses makes starts with them off; a renderer that draws shadows (PHMetal) binds its own after.
+struct ShadowU {
+    var mat = matrix_identity_float4x4, mat2 = matrix_identity_float4x4
+    var info = SIMD4<Float>()                              // x on, y near map on, z the wide map's texel (m), w the near map's
+}
+enum ShadowSlots {
+    private static var none: MTLTexture?
+    static func off(_ enc: MTLRenderCommandEncoder, _ dev: MTLDevice) {
+        if none == nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: 1, height: 1, mipmapped: false)
+            d.usage = .shaderRead; d.storageMode = .private
+            none = dev.makeTexture(descriptor: d)
+        }
+        var u = ShadowU()
+        enc.setFragmentBytes(&u, length: MemoryLayout<ShadowU>.stride, index: 7)
+        enc.setFragmentTexture(none, index: 8); enc.setFragmentTexture(none, index: 9)
+    }
+}
+
 // The frame so far, for refraction. A pass drawn in pieces: the first piece clears, each later one loads what
 // the one before stored, and the frame is resolved (or copied) into `grab` between them; the last stores as the
 // caller's pass asked (onto the screen).
@@ -69,7 +89,9 @@ final class WaterPasses {
     // the first encoder of a frame; `grabs` = how many times the frame will be grabbed later
     func begin(_ pass: MTLRenderPassDescriptor, _ cmd: MTLCommandBuffer, grabs: Int) -> MTLRenderCommandEncoder {
         base = pass; first = true
-        return cmd.makeRenderCommandEncoder(descriptor: piece(last: grabs == 0))!
+        let enc = cmd.makeRenderCommandEncoder(descriptor: piece(last: grabs == 0))!
+        ShadowSlots.off(enc, dev)
+        return enc
     }
 
     // ends `enc` with the frame so far in `grab`, and continues the pass in a new encoder
@@ -78,7 +100,9 @@ final class WaterPasses {
         if let tex = base.colorAttachments[0].texture, tex.sampleCount == 1, let g = grab, let b = cmd.makeBlitCommandEncoder() {
             b.copy(from: tex, to: g); b.endEncoding()
         }
-        return cmd.makeRenderCommandEncoder(descriptor: piece(last: last))!
+        let enc = cmd.makeRenderCommandEncoder(descriptor: piece(last: last))!
+        ShadowSlots.off(enc, dev)
+        return enc
     }
 }
 
