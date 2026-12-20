@@ -139,6 +139,21 @@ function shim(seed) {
             console.log(`shot parity-${f}.png ${Math.round(box.width)}x${Math.round(box.height)}`);
         }
     }
+    // one frame more with the water hidden: what is under it (the refraction's background), as main.swift does
+    {
+        await page.evaluate(() => { for (const m of scene.meshes) if (m.material && m.material.refract2 > 0) m.visible = false; });
+        await page.evaluate(t => window.__parity.step(t), (+frames + 1) * 1000 / 60);
+        await settle();
+        const box = await page.evaluate(() => {
+            const c = document.getElementById('view') || [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+            window.__hid = [];
+            document.querySelectorAll('body *').forEach(e => { if (e !== c && !e.contains(c)) { window.__hid.push([e, e.style.visibility]); e.style.visibility = 'hidden'; } });
+            const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height };
+        });
+        await page.screenshot({ path: path.join(out, 'parity-dry.png'), clip: box });
+        await page.evaluate(() => { for (const [e, v] of window.__hid) e.style.visibility = v; });
+        console.log('shot parity-dry.png');
+    }
     // what the page is: a whole-page shot and a few facts, for when the canvas shot is empty
     await page.screenshot({ path: path.join(out, 'page.png') });
     const facts = await page.evaluate(() => {

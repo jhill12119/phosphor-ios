@@ -81,6 +81,12 @@ if let n = parityFrames {
         JSHost.advance(to: t); JSHost.frame(now: t); settle()
         if shots.contains(f) { shot?("parity-\(f)") }
     }
+    // one frame more with the water hidden: what is under it (the refraction's background), compared on its own
+    if case .arr(let ms) = JSHost.lastScene["meshes"] {
+        for m in ms.a where m["material"]["refract2"].n > 0 { m["visible"] = .bool(false) }
+        let t = Double(n + 1) * 1000 / 60
+        JSHost.advance(to: t); JSHost.frame(now: t); settle(); shot?("parity-dry")
+    }
     print("parity: \(n) frames, \(JSHost.renders) renders, \(JSHost.fetches) fetches")
     // the water meshes' materials, as the web side prints them (shoot.js), to compare what the engine is given
     let sc = JSHost.lastScene
