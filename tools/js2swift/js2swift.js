@@ -528,7 +528,8 @@ function wrapsWhole(c) { let d = 0; for (let i = 0; i < c.length; i++) { if (c[i
 function cond(n) {                          // an expression as a Swift Bool
     if (n.type === 'LogicalExpression' && n.operator !== '??') return `(${cond(n.left)} ${n.operator} ${cond(n.right)})`;
     if (n.type === 'UnaryExpression' && n.operator === '!') return `!${paren(cond(n.argument))}`;
-    return conv(ex(n), T.bool);
+    const c = conv(ex(n), T.bool);
+    return c.startsWith('{') ? `(${c})` : c;            // if { ... }() { would read the closure as the if's body
 }
 
 function bindingName(b) {
