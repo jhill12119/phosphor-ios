@@ -954,6 +954,12 @@ function signature(F, name, taken) {
     return `func ${name}(${ps.join(', ')})${rt.k === 'void' ? '' : ' -> ' + swiftType(rt)}`;
 }
 
+// a function declaration the code assigns to elsewhere is a JS variable; like any function declaration it holds its
+// function from the top of its scope (hoisting), so the scope starts by storing it
+function hoistedFnInits(bs, ind) {
+    return bs.filter(b => b.fnNode && b.fnNode.type === 'FunctionDeclaration' && b.assigns > 0 && b.fnNode._fn)
+        .map(b => `${ind}${bindingName(b)} = ${closureValue(b.fnNode._fn)}`);
+}
 // a function body: hoisted variables, nested functions, then the statements
 function body(F, ind, isUnitTop) {
     const lines = [];
@@ -970,6 +976,7 @@ function body(F, ind, isUnitTop) {
     }
     F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `p${i}`, t: T.js }).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
+    lines.push(...hoistedFnInits(own, ind));
     if (F.isArrowExpr) {
         const rt = fin(F.ret.t);
         lines.push(`${ind}return ${conv(ex(F.node.body), rt)}`);
@@ -1031,6 +1038,7 @@ function closureValue(F) {                      // an anonymous function as a JS
     for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } lines.push(ind + varDecl(b)); }
     F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `(jsA.count > ${i} ? jsA[${i}] : JS.undefined)`, t: T.js }).map(s => ind + s)); });
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
+    lines.push(...hoistedFnInits(own, ind));
     const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
     F._closureRet = true;
     if (F.isArrowExpr) lines.push(`${ind}return ${conv(ex(F.node.body), T.js)}`);
@@ -1290,6 +1298,7 @@ function emitUnit(U) {
     lines.push('');
     lines.push(`${IND}init(${ctor.join(', ')}) {`);
     F.params.forEach(b => { if (b && b.unit) lines.push(`${IND}${IND}self.${bindingName(b)} = ${bindingName(b)}`); });
+    lines.push(...hoistedFnInits([...own, ...inner], IND + IND));
     for (const s of F.node.body.body) { if (s.type === 'ReturnStatement') continue; lines.push(...stmt(s, IND + IND, F)); }
     lines.push(`${IND}}`, '');
     for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), IND), ''); }
@@ -1319,7 +1328,7 @@ function emitSplit(U) {
     nameBindings(inner, new Set(own.map(bindingName)));
     for (const b of inner) head.push(IND + varDecl(b));
     // the init's statements, in chunks of about the same size
-    const chunks = []; let cur = [];
+    const chunks = []; let cur = hoistedFnInits([...own, ...inner], IND + IND);
     for (const s of F.node.body.body) {
         if (s.type === 'ReturnStatement' || s.type === 'FunctionDeclaration') continue;
         const L = stmt(s, IND + IND, F);
