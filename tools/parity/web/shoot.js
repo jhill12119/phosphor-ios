@@ -81,7 +81,29 @@ function shim(seed) {
     const log = [];
     page.on('console', m => log.push(m.type() + ': ' + m.text()));
     page.on('pageerror', e => log.push('pageerror: ' + e.message));
+    page.on('requestfailed', r => log.push('requestfailed: ' + r.url().slice(0, 120) + ' ' + (r.failure() || {}).errorText));
     await page.evaluateOnNewDocument(shim, +seed);
+    // the page runs the scripts the translated program has (tools/js2swift/program.json) and no others: beta.js (the
+    // studio's sign-in gate) and iconify.js are not part of it, so they get an empty script. Nothing but GET goes out.
+    const prog = require(path.resolve(__dirname, '../../js2swift/program.json'));
+    const have = new Set(prog.units.flatMap(u => u.program || [u.file]).map(f => path.basename(f)));
+    await page.setRequestInterception(true);
+    // creator.html with only its big inline script (creator-inline.js, as fetch.js takes it): the small ones (the
+    // project gate that sends a visitor with no project to the account page) are not in the program either
+    const html = await (await fetch(URL0.replace(/\?.*$/, ''))).text();
+    const inl = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)], big = inl.reduce((a, b) => b[1].length > a[1].length ? b : a);
+    const page0 = html.replace(/<script>([\s\S]*?)<\/script>/g, (m) => m === big[0] ? m : '<script></script>');
+    log.push(`inline scripts: kept 1 of ${inl.length}`);
+    page.on('request', r => {
+        const u = new URL(r.url());
+        if (r.method() !== 'GET') return r.respond({ status: 204, body: '' });
+        if (r.resourceType() === 'document' && u.pathname === '/editor/3-world/creator.html') return r.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: page0 });
+        if (r.resourceType() === 'script' && u.pathname.startsWith('/editor/3-world/') && !have.has(path.basename(u.pathname))) {
+            log.push('left out: ' + u.pathname);
+            return r.respond({ status: 200, contentType: 'text/javascript', body: '' });
+        }
+        r.continue();
+    });
     const t0 = Date.now();
     await page.goto(URL0, { waitUntil: 'load', timeout: 120000 });
     console.log('loaded:', Date.now() - t0, 'ms');
@@ -95,9 +117,9 @@ function shim(seed) {
         await page.evaluate(t => window.__parity.step(t), f * 1000 / 60);
         await settle();
         if (shots.has(f)) {
-            // the 3D canvas alone (the Swift shots have no HTML on them): the biggest canvas, everything else hidden
+            // the 3D canvas alone (#view; the Swift shots have no HTML on them), everything else hidden
             const box = await page.evaluate(() => {
-                const cs = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height), c = cs[0];
+                const c = document.getElementById('view') || [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
                 window.__hid = [];
                 document.querySelectorAll('body *').forEach(e => { if (e !== c && !e.contains(c)) { window.__hid.push([e, e.style.visibility]); e.style.visibility = 'hidden'; } });
                 const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height };
@@ -107,6 +129,14 @@ function shim(seed) {
             console.log(`shot parity-${f}.png ${Math.round(box.width)}x${Math.round(box.height)}`);
         }
     }
+    // what the page is: a whole-page shot and a few facts, for when the canvas shot is empty
+    await page.screenshot({ path: path.join(out, 'page.png') });
+    const facts = await page.evaluate(() => {
+        const c = document.createElement('canvas'), gl = c.getContext('webgl2'), dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+        return { href: location.href, title: document.title, webgl2: !!gl, renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+                 canvases: [...document.querySelectorAll('canvas')].map(x => `${x.id || '-'} ${x.width}x${x.height}`), PH: typeof window.PH, scripts: document.scripts.length };
+    });
+    console.log('page:', JSON.stringify(facts));
     fs.writeFileSync(path.join(out, 'console.txt'), log.join('\n') + '\n');
     console.log('console lines:', log.length);
     await browser.close();
