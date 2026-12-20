@@ -82,6 +82,18 @@ if let n = parityFrames {
         if shots.contains(f) { shot?("parity-\(f)") }
     }
     print("parity: \(n) frames, \(JSHost.renders) renders, \(JSHost.fetches) fetches")
+    // the water meshes' materials, as the web side prints them (shoot.js), to compare what the engine is given
+    if case .arr(let ms) = JSHost.lastScene["meshes"] {
+        for m in ms.a where m["material"]["waveAmp"].n > 0 {
+            let mat = m["material"]
+            let line = jsKeys(mat).sorted().compactMap { k -> String? in
+                let v = mat[k]
+                switch v.norm { case .num, .bool, .str: return "\(k)=\(v.s)"; case .arr, .nums: return "\(k)=[\(v.s)]"; default: return nil }
+            }.joined(separator: " ")
+            let dm = mat["depthMap"]
+            print("water: \(line)" + (dm.isNullish ? "" : " depthMap=\(dm["x0"].s),\(dm["z0"].s),\(dm["span"].s)"))
+        }
+    }
     print("missing from the host (count):")
     for (k, c) in jsHostMissingSeen.sorted(by: { $0.value > $1.value }).prefix(40) { print("  \(k) \(c)") }
     withExtendedLifetime(game) {}

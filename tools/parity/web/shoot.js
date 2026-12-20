@@ -147,6 +147,19 @@ function shim(seed) {
                  canvases: [...document.querySelectorAll('canvas')].map(x => `${x.id || '-'} ${x.width}x${x.height}`), PH: typeof window.PH, scripts: document.scripts.length };
     });
     console.log('page:', JSON.stringify(facts));
+    // the water meshes' materials (run/main.swift prints the same)
+    const waters = await page.evaluate(() => {
+        try {
+            return scene.meshes.filter(m => m.material && m.material.waveAmp > 0).map(m => {
+                const mat = m.material, line = Object.keys(mat).sort().map(k => { const v = mat[k];
+                    if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') return `${k}=${v}`;
+                    if (Array.isArray(v) || ArrayBuffer.isView(v)) return `${k}=[${Array.from(v).join(',')}]`;
+                    return null; }).filter(x => x).join(' ');
+                const dm = mat.depthMap; return 'water: ' + line + (dm ? ` depthMap=${dm.x0},${dm.z0},${dm.span}` : '');
+            });
+        } catch (e) { return ['water: ' + e.message]; }
+    });
+    for (const w of waters) console.log(w);
     fs.writeFileSync(path.join(out, 'console.txt'), log.join('\n') + '\n');
     console.log('console lines:', log.length);
     await browser.close();
