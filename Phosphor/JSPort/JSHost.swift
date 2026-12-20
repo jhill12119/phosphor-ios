@@ -99,9 +99,11 @@ enum JSHost {
     private static var cssCache: (key: String, rules: [(sel: String, decl: String)])?
     static func cssRules() -> [(sel: String, decl: String)] {
         styleEls.removeAll { $0.o == nil }
-        let text = styleEls.compactMap { $0.o?["textContent"].s }.joined(separator: "\n")
-        let key = "\(text.count):\(text.hashValue):\(viewport.w)"
+        let texts = styleEls.compactMap { $0.o?["textContent"].s }
+        // cheap to tell whether anything changed: the sheets' count and byte lengths (utf8.count is O(1))
+        let key = "\(texts.count):\(texts.reduce(0) { $0 &* 31 &+ $1.utf8.count }):\(viewport.w)"
         if let c = cssCache, c.key == key { return c.rules }
+        let text = texts.joined(separator: "\n")
         var rules: [(String, String)] = []
         func parse(_ s: Substring) {
             var i = s.startIndex
@@ -549,7 +551,9 @@ enum JSHost {
         g["Worker"] = fn { a in
             let url = arg(a, 0).s, p = "blob:\u{1}worker:"
             guard url.hasPrefix(p), let i = Int(url.dropFirst(p.count)), i < workerSources.count else {
-                jsTypeError("Worker: only a translated worker's source can run (\(url.prefix(40)))"); return .undefined
+                // thrown for real (jsTypeError stays quiet inside the host): the game's try/catch takes its no-worker way
+                if jsPending == nil { jsPending = .object([("name", "SecurityError"), ("message", .str("Worker: only a translated worker's source can run (\(url.prefix(40)))"))]) }
+                return .undefined
             }
             // the values put into the text, as the text read them: numbers and booleans as they are, a function's
             // source as the function, JSON as what it says
