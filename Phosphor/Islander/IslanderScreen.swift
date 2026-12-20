@@ -114,6 +114,7 @@ struct IslanderMetalView: UIViewRepresentable {
         guard let dev = v.device, let lib = dev.makeDefaultLibrary(), let q = dev.makeCommandQueue() else { return v }
         v.colorPixelFormat = .bgra8Unorm; v.depthStencilPixelFormat = .depth32Float
         v.preferredFramesPerSecond = 60; v.sampleCount = 4
+        v.depthStencilStorageMode = .private          // the water continues the pass after its frame grab: depth must be kept
         if let r = IslanderRenderer(device: dev, library: lib, color: v.colorPixelFormat, depth: v.depthStencilPixelFormat, samples: 4,
                                     textures: Bundle.main.resourceURL) {
             let d = IslanderDelegate(r, q, host); context.coordinator.d = d; v.delegate = d

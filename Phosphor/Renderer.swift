@@ -11,6 +11,7 @@ struct FrameU {
     var camPos = SIMD4<Float>(), sunDir = SIMD4<Float>(), sunColor = SIMD4<Float>(), ambient = SIMD4<Float>()
     var fillPos = SIMD4<Float>(), fillColor = SIMD4<Float>(), fogColor = SIMD4<Float>()
     var horizon = SIMD4<Float>(), zenith = SIMD4<Float>(), ground = SIMD4<Float>(), skyInfo = SIMD4<Float>()
+    var clip = SIMD4<Float>()                    // the mirror passes' clip plane (zero: off)
 }
 struct DrawU {
     var model = matrix_identity_float4x4, normalM = matrix_identity_float4x4
@@ -81,6 +82,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     let materials: MaterialStore
     private let queue: MTLCommandQueue
     private let meshPipe: MTLRenderPipelineState, blendPipe: MTLRenderPipelineState, skyPipe: MTLRenderPipelineState
+    private let waterPipe: MTLRenderPipelineState
+    private let samples: Int
+    private var passes: WaterPasses!
+    private var mirrors: [Int: MTLTexture] = [:]     // each mirrored water's live feed, by object id
+    private var mirrorMS: MTLTexture?, mirrorDepth: MTLTexture?
+    private var liveIdx = 0
     private let depthOn: MTLDepthStencilState, depthRead: MTLDepthStencilState, depthOff: MTLDepthStencilState
     private let sampler: MTLSamplerState
     private var geos: [String: Geo] = [:]
@@ -100,6 +107,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.depthStencilPixelFormat = .depth32Float
         view.preferredFramesPerSecond = 120
         view.sampleCount = 4
+        view.depthStencilStorageMode = .private      // the water continues the pass after its frame grab: depth must be kept
         self.init(device: dev, library: lib, color: view.colorPixelFormat, depth: view.depthStencilPixelFormat, samples: view.sampleCount, token: token)
     }
 
@@ -130,8 +138,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             do { return try dev.makeRenderPipelineState(descriptor: d) } catch { print("pipeline \(vs)/\(fs): \(error)"); return nil }
         }
         guard let m = pipe("meshVS", "meshFS", blend: false, verts: vd), let b = pipe("meshVS", "meshFS", blend: true, verts: vd),
-              let s = pipe("skyVS", "skyFS", blend: false, verts: nil) else { return nil }
-        meshPipe = m; blendPipe = b; skyPipe = s
+              let s = pipe("skyVS", "skyFS", blend: false, verts: nil), let w = pipe("waterVS", "waterFS", blend: true, verts: vd) else { return nil }
+        meshPipe = m; blendPipe = b; skyPipe = s; waterPipe = w; self.samples = samples
 
         func depthState(_ write: Bool, _ cmp: MTLCompareFunction) -> MTLDepthStencilState {
             let d = MTLDepthStencilDescriptor(); d.isDepthWriteEnabled = write; d.depthCompareFunction = cmp
@@ -145,6 +153,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         one = dev.makeBuffer(length: 16)!
         for _ in 0..<3 { tiles.append(dev.makeBuffer(length: 16 * Renderer.tileCap, options: .storageModeShared)!) }
         super.init()
+        passes = WaterPasses(dev)
         geos["sphere"] = Geo.sphere(dev); geos["water"] = Geo.water(dev)
         for (k, d) in SHAPE_DIMS where k != "sphere" && k != "water" { geos[k] = Geo.box(dev, d) }
         geos["unit"] = Geo.box(dev, [1, 1, 1])
@@ -167,11 +176,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         cmd.commit()
     }
 
-    // one frame of the stage into any pass (the screen, or an offscreen texture for checks)
+    // one frame of the stage into any pass (the screen, or an offscreen texture for checks): the live mirror
+    // feeds first, then the sky, the solid objects, see-through ones, and the water last, each refracting water
+    // over a copy of the frame so far
     func encode(_ game: Game, pass: MTLRenderPassDescriptor, size: CGSize, cmd: MTLCommandBuffer, time: Float) {
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
 
         let L = game.stage.lighting
         let aspect = Float(size.width / max(size.height, 1))
@@ -191,6 +201,43 @@ final class Renderer: NSObject, MTKViewDelegate {
         F.horizon = SIMD4(L.sky, 0); F.zenith = SIMD4(L.sky * 0.06, 0); F.ground = SIMD4(L.sky * 0.3, 0)
         F.skyInfo = [L.sunSize, L.toonSky ? L.toonBands : 0, time, 0]
 
+        let tileBuf = tiles[frameNo % 3]; frameNo += 1
+        var tileUsed = 0
+        let waters = game.objects.filter { $0.shape == "water" && !$0.cutout }
+        let vp = pass.colorAttachments[0].texture.map { SIMD2<Float>(Float($0.width), Float($0.height)) } ?? SIMD2(Float(size.width), Float(size.height))
+        liveMirrors(game, waters, F, view4, eye, aspect, vp, cmd, tileBuf, &tileUsed)
+
+        let grabbing = waters.filter { waterU($0, L, vp).grabs }.count
+        var enc = passes.begin(pass, cmd, grabs: grabbing)
+        drawWorld(game, enc, F, eye, tileBuf, &tileUsed, mirrored: false)
+        var left = grabbing
+        for o in waters.sorted(by: { simd_distance($0.pos, eye) > simd_distance($1.pos, eye) }) {
+            let U = waterU(o, L, vp)
+            if U.grabs {
+                left -= 1
+                enc = passes.split(enc, cmd, last: left == 0)
+                enc.setVertexBytes(&F, length: MemoryLayout<FrameU>.stride, index: 1)
+                enc.setFragmentBytes(&F, length: MemoryLayout<FrameU>.stride, index: 1)
+                enc.setFragmentSamplerState(sampler, index: 0)
+                enc.setFrontFacing(.counterClockwise)
+            }
+            drawWater(o, U, enc, tileBuf, &tileUsed, eye)
+        }
+        enc.endEncoding()
+    }
+
+    // creator.html: a water object's material (buildMesh / syncMesh), and whether its feeds are on
+    private func waterU(_ o: Obj, _ L: Lighting, _ vp: SIMD2<Float>) -> WaterU {
+        var U = WaterU(color: o.color, alpha: o.waterAlpha, waveAmp: o.waveAmp, peak: o.wavePeak, refract: o.waterRefract,
+                       cloud: o.waterCloud, cloudColor: o.waterCloudColor, tint: o.waterTint, reflect: o.reflect,
+                       mirror: o.reflMirror && o.reflect > 0 && mirrors[o.id] != nil, skyReflections: L.reflections)
+        U.misc.y = vp.x; U.misc.z = vp.y
+        return U
+    }
+
+    // the sky, the solid objects and the see-through ones (not the water)
+    private func drawWorld(_ game: Game, _ enc: MTLRenderCommandEncoder, _ F0: FrameU, _ eye: SIMD3<Float>, _ tileBuf: MTLBuffer, _ tileUsed: inout Int, mirrored: Bool) {
+        var F = F0
         enc.setRenderPipelineState(skyPipe)
         enc.setDepthStencilState(depthOff)
         enc.setFragmentBytes(&F, length: MemoryLayout<FrameU>.stride, index: 1)
@@ -199,16 +246,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setVertexBytes(&F, length: MemoryLayout<FrameU>.stride, index: 1)
         enc.setFragmentBytes(&F, length: MemoryLayout<FrameU>.stride, index: 1)
         enc.setFragmentSamplerState(sampler, index: 0)
-        enc.setCullMode(.back); enc.setFrontFacing(.counterClockwise)
+        // a reflected view flips the winding (the web culls front faces there)
+        enc.setCullMode(.back); enc.setFrontFacing(mirrored ? .clockwise : .counterClockwise)
 
-        let tileBuf = tiles[frameNo % 3]; frameNo += 1
-        var tileUsed = 0
         var blended: [Obj] = []
         enc.setRenderPipelineState(meshPipe)
         enc.setDepthStencilState(depthOn)
-        for o in game.objects where !o.cutout {
+        for o in game.objects where !o.cutout && o.shape != "water" && !(mirrored && o.noReflect) {
             let alpha = o.shader?.alpha ?? 1
-            if o.shape == "water" || alpha < 0.999 { blended.append(o); continue }
+            if alpha < 0.999 { blended.append(o); continue }
             draw(o, enc, tileBuf, &tileUsed, eye)
         }
         if !blended.isEmpty {
@@ -217,10 +263,66 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setCullMode(.none)
             for o in blended.sorted(by: { simd_distance($0.pos, eye) > simd_distance($1.pos, eye) }) { draw(o, enc, tileBuf, &tileUsed, eye) }
         }
-        enc.endEncoding()
     }
 
-    private func draw(_ o: Obj, _ enc: MTLRenderCommandEncoder, _ tileBuf: MTLBuffer, _ used: inout Int, _ eye: SIMD3<Float>) {
+    // creator.html liveReflections + engine.bakeMirror: each mirrored water gets a render of the stage from the
+    // play camera reflected across its plane, at most 512 wide, two waters a frame in turn, clipped at the plane
+    private func liveMirrors(_ game: Game, _ waters: [Obj], _ F0: FrameU, _ view4: simd_float4x4, _ eye: SIMD3<Float>, _ aspect: Float,
+                             _ vp: SIMD2<Float>, _ cmd: MTLCommandBuffer, _ tileBuf: MTLBuffer, _ tileUsed: inout Int) {
+        let cand = waters.filter { $0.reflMirror && $0.reflect > 0 }
+        if cand.isEmpty { return }
+        let W = min(512, Int(vp.x)), H = min(max(1, Int((Float(W) * vp.y / vp.x).rounded())), Int(vp.y))
+        func tex(_ f: MTLPixelFormat, _ ms: Bool, _ usage: MTLTextureUsage) -> MTLTexture? {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: W, height: H, mipmapped: false)
+            if ms { d.textureType = .type2DMultisample; d.sampleCount = samples }
+            d.usage = usage; d.storageMode = .private
+            return dev.makeTexture(descriptor: d)
+        }
+        if mirrorDepth?.width != W || mirrorDepth?.height != H {
+            mirrorDepth = tex(.depth32Float, samples > 1, .renderTarget)
+            mirrorMS = samples > 1 ? tex(.bgra8Unorm, true, .renderTarget) : nil
+            mirrors = [:]
+        }
+        let proj = perspective(fovY: .pi / 3, aspect: aspect, near: 0.05, far: 800)
+        for i in 0..<min(2, cand.count) {
+            let o = cand[(liveIdx + i) % cand.count]
+            // the water's plane: its thin axis turned by its rotation, through its position
+            let r = o.rot * D2R
+            let n4 = rotZ(r.z) * rotY(r.y) * rotX(r.x) * SIMD4<Float>(0, 1, 0, 0)
+            let (mv, meye, clip) = mirrorCamera(view: view4, eye: eye, n: [n4.x, n4.y, n4.z], c: o.pos)
+            var F = F0
+            F.viewProj = proj * mv; F.invViewProj = F.viewProj.inverse
+            F.camPos = SIMD4(meye, 1); F.clip = clip
+            let out = mirrors[o.id] ?? tex(.bgra8Unorm, false, [.renderTarget, .shaderRead])
+            guard let feed = out, let depth = mirrorDepth else { continue }
+            mirrors[o.id] = feed
+            let p = MTLRenderPassDescriptor()
+            if let ms = mirrorMS {
+                p.colorAttachments[0].texture = ms; p.colorAttachments[0].resolveTexture = feed; p.colorAttachments[0].storeAction = .multisampleResolve
+            } else { p.colorAttachments[0].texture = feed; p.colorAttachments[0].storeAction = .store }
+            p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            p.depthAttachment.texture = depth; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 1; p.depthAttachment.storeAction = .dontCare
+            guard let enc = cmd.makeRenderCommandEncoder(descriptor: p) else { continue }
+            drawWorld(game, enc, F, meye, tileBuf, &tileUsed, mirrored: true)
+            enc.endEncoding()
+        }
+        liveIdx = (liveIdx + 2) % cand.count
+    }
+
+    // the water: endless tiles out to its render distance, as the web's water path draws them
+    private func drawWater(_ o: Obj, _ U0: WaterU, _ enc: MTLRenderCommandEncoder, _ tileBuf: MTLBuffer, _ used: inout Int, _ eye: SIMD3<Float>) {
+        var U = U0
+        enc.setRenderPipelineState(waterPipe)
+        enc.setDepthStencilState(depthRead)
+        enc.setCullMode(.back)
+        enc.setVertexBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4)
+        enc.setFragmentBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4)
+        enc.setFragmentTexture(passes.grab, index: 4)
+        enc.setFragmentTexture(mirrors[o.id], index: 6)
+        draw(o, enc, tileBuf, &used, eye, water: true)
+    }
+
+    private func draw(_ o: Obj, _ enc: MTLRenderCommandEncoder, _ tileBuf: MTLBuffer, _ used: inout Int, _ eye: SIMD3<Float>, water: Bool = false) {
         let g = geo(o)
         var D = DrawU()
         D.model = o.matrix
@@ -236,10 +338,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             D.emissive = SIMD4(s.emissive * s.emissiveStrength, 0)
         }
         var alpha = s?.alpha ?? 1
-        if o.shape == "water" { spec = 1.4; shin = 120; mode = 3; alpha = o.waterAlpha; D.wave = [o.waveAmp, 0, 0, 0] }
+        if water { spec = 1.4; shin = 120; mode = 3; alpha = o.waterAlpha; D.wave = [o.waveAmp, 0, 0, 0] }
         D.color = SIMD4(o.color, alpha)
         D.mat = [spec, shin, metal, mode]
-        if let m = m {
+        if let m = m, !water {
             // applyTile: the object's tile counts scale the material's own UV scale, walls separately
             let ts = o.tileSide ?? o.tile
             D.uvs = [m.uvScale.x * o.tile.x, m.uvScale.y * o.tile.y, m.uvScale.x * ts.x, m.uvScale.y * ts.y]

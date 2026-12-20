@@ -120,6 +120,7 @@ final class IslanderRenderer {
     private var grassBuf: MTLBuffer?, grassN = 0
     private var floraVersion = -1
     private let water: Geo
+    private let passes: WaterPasses, depthMap: WaterDepth
 
     final class NodeGPU { let vb: MTLBuffer, ib: MTLBuffer, count: Int
         init(_ vb: MTLBuffer, _ ib: MTLBuffer, _ c: Int) { self.vb = vb; self.ib = ib; count = c } }
@@ -159,7 +160,7 @@ final class IslanderRenderer {
             do { return try dev.makeRenderPipelineState(descriptor: d) } catch { print("pipeline \(vs)/\(fs): \(error)"); return nil }
         }
         guard let s = pipe("skyVS", "skyFS", nil), let t = pipe("terrainVS", "terrainFS", terVD), let f = pipe("floraVS", "floraFS", floVD),
-              let w = pipe("meshVS", "meshFS", meshVD, blend: true) else { return nil }
+              let w = pipe("waterVS", "waterFS", meshVD, blend: true) else { return nil }
         skyPipe = s; terrainPipe = t; floraPipe = f; waterPipe = w
         func depthState(_ write: Bool, _ cmp: MTLCompareFunction) -> MTLDepthStencilState {
             let d = MTLDepthStencilDescriptor(); d.isDepthWriteEnabled = write; d.depthCompareFunction = cmp
@@ -171,6 +172,7 @@ final class IslanderRenderer {
         sd.sAddressMode = .repeat; sd.tAddressMode = .repeat; sd.maxAnisotropy = 8
         sampler = dev.makeSamplerState(descriptor: sd)!
         water = Geo.water(dev)
+        passes = WaterPasses(dev); depthMap = WaterDepth(dev)
 
         for make in FloraModels.all { models.append([false, true].map { far in IslanderRenderer.upload(dev, make(far)) }) }
         tuft = IslanderRenderer.upload(dev, FloraModels.tuft())
@@ -225,7 +227,8 @@ final class IslanderRenderer {
     func encode(_ W: IslanderWorld, pass: MTLRenderPassDescriptor, size: CGSize, cmd: MTLCommandBuffer, time: Float) {
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
+        // the frame is drawn in two pieces: the world, then the water over a copy of it (refraction)
+        var enc = passes.begin(pass, cmd, grabs: 1)
         let ox = W.terrain.origin.0, oz = W.terrain.origin.1
         let eye = SIMD3<Float>(Float(W.eye.x - ox), Float(W.eye.y), Float(W.eye.z - oz))
         let tgt = SIMD3<Float>(Float(W.target.x - ox), Float(W.target.y), Float(W.target.z - oz))
@@ -319,14 +322,23 @@ final class IslanderRenderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tf.1, instanceCount: grassN)
         }
 
-        // the lakes and the sea: the Open World's water object, 400 x its 4 m footprint per copy, out to the fog
+        // the lakes and the sea: the Open World's water object (creator.html ?openworld=1: color, clarity 0.7, waves
+        // 0.12, peaks 0.25, refraction 0.3, reflect 0.6 with no mirror feed), 400 x its 4 m footprint per copy, out to
+        // the fog, drawn last over a copy of the frame (phosphor.js MESH_FS's water path, HQ off)
         do {
+            depthMap.tick(camX: W.eye.x, camZ: W.eye.z, level: W.water) { W.world.height($0, $1) }
+            enc = passes.split(enc, cmd, last: true)
+            enc.setVertexBytes(&F, length: MemoryLayout<FrameU>.stride, index: 1)
+            enc.setFragmentBytes(&F, length: MemoryLayout<FrameU>.stride, index: 1)
+            enc.setFrontFacing(.counterClockwise)
             var Dw = DrawU()
             let s: Float = 400, step = 4 * s, ext = Float(W.terrain.FAR)
             Dw.model = simd_float4x4(diagonal: [s, 1, s, 1]); Dw.model.columns.3 = [0, Float(W.water) - 0.075, 0, 1]
             Dw.normalM = matrix_identity_float4x4
-            Dw.color = [0.06, 0.24, 0.36, 0.7]
-            Dw.mat = [1.4, 120, 0, 3]; Dw.wave = [0.12, 0, 0, 0]
+            var U = WaterU(color: [0.06, 0.24, 0.36], alpha: 0.7, waveAmp: 0.12, peak: 0.25, refract: 0.3, reflect: 0.6)
+            U.depthO = depthMap.uniform(originX: ox, originZ: oz)
+            let vp = pass.colorAttachments[0].texture.map { SIMD2<Float>(Float($0.width), Float($0.height)) } ?? SIMD2(Float(size.width), Float(size.height))
+            U.misc.y = vp.x; U.misc.z = vp.y
             let cols = min(2 * Int((ext / step).rounded(.up)) + 1, 63)
             let ci = Int((eye.x / step).rounded()) - (cols - 1) / 2, ri = Int((eye.z / step).rounded()) - (cols - 1) / 2
             var p: [SIMD4<Float>] = []
@@ -334,11 +346,14 @@ final class IslanderRenderer {
             let k = p.count
             enc.setRenderPipelineState(waterPipe)
             enc.setDepthStencilState(depthRead)
-            enc.setCullMode(.none)
+            enc.setCullMode(.back)
             enc.setVertexBuffer(water.vb, offset: 0, index: 0)
             enc.setVertexBytes(p, length: p.count * 16, index: 3)
             enc.setVertexBytes(&Dw, length: MemoryLayout<DrawU>.stride, index: 2)
-            enc.setFragmentBytes(&Dw, length: MemoryLayout<DrawU>.stride, index: 2)
+            enc.setVertexBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4)
+            enc.setFragmentBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4)
+            enc.setFragmentTexture(passes.grab, index: 4)
+            enc.setFragmentTexture(depthMap.tex, index: 5)
             enc.drawIndexedPrimitives(type: .triangle, indexCount: water.count, indexType: .uint32, indexBuffer: water.ib, indexBufferOffset: 0, instanceCount: k)
         }
         enc.endEncoding()

@@ -17,6 +17,7 @@ struct Frame {
     float4 fogColor;      // w: density (0 = off)
     float4 horizon, zenith, ground;
     float4 skyInfo;       // x: sun size, y: toon bands (0 = smooth), z: time
+    float4 clip;          // xyz n, w d: keep dot(p, n) + d >= 0 (all zero = off; mirror passes clip at the water plane)
 };
 
 struct Draw {
@@ -72,6 +73,7 @@ static float3 perturbNormal(float3 N, float3 wp, float2 uv, float3 mapN) {
 fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                        texture2d<float> tMap [[texture(0)]], texture2d<float> tNormal [[texture(1)]],
                        texture2d<float> tRough [[texture(2)]], texture2d<float> tAo [[texture(3)]], sampler smp [[sampler(0)]]) {
+    if (dot(F.clip.xyz, F.clip.xyz) > 0.5 && dot(i.world, F.clip.xyz) + F.clip.w < 0.0) discard_fragment();   // submerged geometry stays out of reflections
     float3 base = D.color.xyz;
     float2 uv = i.uv;
     if (D.maps.x > 0.5) base *= tMap.sample(smp, uv).rgb;    // sRGB texture: reads back linear
@@ -291,4 +293,147 @@ fragment float4 floraFS(FOut i [[stage_in]], bool front [[front_facing]], consta
     lit += F.sunColor.xyz * (base * nl + sp * step(0.001, nl));
     float3 color = fogIt(lit, i.world, F);
     return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
+}
+
+// ============================================================ water, as phosphor.js draws it (MESH_VS + MESH_FS with uWaveAmp,
+// uRefract, uCloud, uWaveTint, uMirrorOn, uReflOn and the water depth map; the default graphics path, HQ off)
+struct WaterU {
+    float4 col;           // rgb the water's color, w opacity (waterAlpha)
+    float4 wave;          // x waveAmp, y waveTint (wavePeak), z refraction (refract2), w cloudiness
+    float4 tint;          // rgb what the crests shift toward (waveTintColor)
+    float4 cloud;         // rgb the murk's color
+    float4 depthO;        // the depth map's corner x, z, 1 / span, on (waterdepth.js)
+    float4 refl;          // x scene reflections (sky), y live mirror feed, z reflect, w specular
+    float4 misc;          // x shininess, yz the viewport in pixels
+};
+struct WOut { float4 clip [[position]]; float3 world; float3 nor; float wave; };
+
+// the water's swell: value noise (no pattern to repeat), each layer drifting its own way
+static float vwH(float2 p) { p = fract(p * float2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+static float vwN(float2 p) { float2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(vwH(i), vwH(i + float2(1, 0)), f.x), mix(vwH(i + float2(0, 1)), vwH(i + float2(1, 1)), f.x), f.y); }
+
+vertex WOut waterVS(VIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
+                    const device float4* inst [[buffer(3)]], constant WaterU& U [[buffer(4)]], uint iid [[instance_id]]) {
+    WOut o;
+    float4 world = D.model * float4(v.pos, 1.0);
+    world.xyz += inst[iid].xyz;                               // endless water: one tile per instance
+    float uTime = F.skyInfo.z, uWaveAmp = U.wave.x;
+    o.wave = 0.5;
+    if (uWaveAmp > 0.0) {   // gentle interfering swells (world-space: continuous across tiles)
+        float2 wp = world.xz;
+        float n1 = vwN(wp / 13.0 + float2(uTime * 0.11, uTime * 0.05)),
+              n2 = vwN(float2x2(float2(0.8, -0.6), float2(0.6, 0.8)) * wp / 7.0 - float2(uTime * 0.07, -uTime * 0.16) + 17.0),
+              n3 = vwN(float2x2(float2(0.5, 0.87), float2(-0.87, 0.5)) * wp / 29.0 + float2(-uTime * 0.04, uTime * 0.06) + 41.0);
+        float wsum = clamp((n1 * 0.45 + n2 * 0.3 + n3 * 0.25 - 0.5) * 2.6, -1.0, 1.0);
+        world.y += wsum * uWaveAmp;
+        o.wave = clamp(wsum * 0.5 + 0.5, 0.0, 1.0);
+    }
+    o.world = world.xyz;
+    o.nor = (D.normalM * float4(v.nor, 0.0)).xyz;
+    o.clip = F.viewProj * world;
+    return o;
+}
+
+static float3 envGradient(float3 d, constant Frame& F) {
+    float t = d.y;
+    return t >= 0.0 ? mix(F.horizon.xyz, F.zenith.xyz, pow(t, 0.55)) : mix(F.horizon.xyz, F.ground.xyz, pow(-t, 0.5));
+}
+
+fragment float4 waterFS(WOut i [[stage_in]], constant Frame& F [[buffer(1)]], constant WaterU& U [[buffer(4)]],
+                        texture2d<float> tRefract [[texture(4)]], texture2d<float> tWDepth [[texture(5)]], texture2d<float> tMirror [[texture(6)]]) {
+    constexpr sampler cs(filter::linear, address::clamp_to_edge);
+    if (dot(F.clip.xyz, F.clip.xyz) > 0.5 && dot(i.world, F.clip.xyz) + F.clip.w < 0.0) discard_fragment();
+    float uTime = F.skyInfo.z, uWaveAmp = U.wave.x, uRefract = U.wave.z, uCloud = U.wave.w, uOpacity = U.col.w;
+    float2 uViewport = U.misc.yz;
+    float3 vWorldPos = i.world;
+    // the screen's y runs down in Metal and up in GL: a warp's y is flipped where it moves a screen lookup
+    float2 gWarp = float2(0.0);
+    if (uRefract > 0.0) {   // screen-space warp that follows the wave slopes
+        float wa = clamp(uWaveAmp, 0.15, 2.5);
+        float d3 = 0.6 * cos((vWorldPos.x + vWorldPos.z) * 0.3 + uTime * 0.7);
+        gWarp = float2(cos(vWorldPos.x * 0.6 + uTime * 1.4) + d3,
+                       -sin(vWorldPos.z * 0.45 + uTime * 1.1) + d3) * (0.022 * uRefract * wa);
+        // small chop: layered high-frequency ripples riding the big swells
+        float2 np = vWorldPos.xz;
+        gWarp += float2(
+            sin(np.x * 3.1 + np.y * 2.3 + uTime * 2.9) + 0.7 * sin(np.x * 6.7 - np.y * 4.1 + uTime * 4.3) + 0.5 * sin(np.y * 8.9 + uTime * 3.7),
+            cos(np.y * 3.7 - np.x * 2.9 + uTime * 3.1) + 0.7 * cos(np.x * 5.3 + np.y * 6.1 - uTime * 3.9) + 0.5 * sin(np.x * 9.7 + uTime * 4.9)
+        ) * (0.0045 * uRefract * (0.5 + 0.5 * wa));
+    }
+    float2 scr = i.clip.xy / uViewport;
+    float2 gWarpS = float2(gWarp.x, -gWarp.y);
+    float3 base = U.col.xyz;
+
+    float3 N = normalize(i.nor);
+    float3 V = normalize(F.camPos.xyz - vWorldPos);
+    float shin = U.misc.x, specStr = U.refl.w;
+    float3 dif = base, specCol = float3(1.0);
+    float3 lit = F.ambient.xyz * base;
+    {   // the sun
+        float3 L = normalize(-F.sunDir.xyz);
+        float nl = max(dot(N, L), 0.0);
+        float3 H = normalize(L + V);
+        float sp = pow(max(dot(N, H), 0.0), shin) * specStr;
+        lit += F.sunColor.xyz * (dif * nl + specCol * sp * step(0.001, nl));
+    }
+    if (F.fillColor.w > 0.0) {   // the fill point light
+        float3 d = F.fillPos.xyz - vWorldPos;
+        float dist = length(d);
+        float3 L = d / max(dist, 1e-4);
+        float att = clamp(1.0 - dist / F.fillPos.w, 0.0, 1.0); att *= att;
+        float nl = max(dot(N, L), 0.0);
+        float3 H = normalize(L + V);
+        float sp = pow(max(dot(N, H), 0.0), shin) * specStr;
+        lit += F.fillColor.xyz * att * (dif * nl + specCol * sp * step(0.001, nl));
+    }
+    if (U.refl.x > 0.5 || U.refl.y > 0.5) {   // sky mirroring, or a live mirrored-camera feed
+        float uReflect = U.refl.z;
+        float mirror = clamp((shin - 8.0) / 92.0, 0.0, 1.0);
+        float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
+        float fresTerm = mix(0.35 + 0.65 * fres, 1.0, clamp((uReflect - 1.0) * 0.5, 0.0, 1.0));
+        float k = uReflect * specStr * mix(0.15, 0.85, mirror) * fresTerm;
+        if (k > 0.003) {
+            float3 env;
+            if (U.refl.y > 0.5) env = pow(tMirror.sample(cs, scr + gWarpS).rgb, float3(2.2));   // waves bend the mirrored feed too
+            else env = envGradient(reflect(-V, N), F);
+            // reflected sun: a broad soft halo and a hot core; the refraction chop makes it glitter
+            float3 Rs = reflect(-V, N);
+            if (uRefract > 0.0) Rs = normalize(Rs + float3(gWarp.x, 0.0, gWarp.y) * 5.0);
+            float sd = max(dot(Rs, -F.sunDir.xyz), 0.0);
+            env += F.sunColor.xyz * (pow(sd, 80.0) * 1.1 + pow(sd, 900.0) * 3.5);
+            lit = mix(lit, env * specCol, min(k, 0.95));
+        }
+    }
+    float3 color = lit;
+    color = fogIt(color, vWorldPos, F);
+    float uWaveTint = U.wave.y;
+    if (uWaveTint > 0.0) {   // crests shift toward the tint color; a whisper of it grades the whole surface
+        float pk = smoothstep(0.6, 1.0, i.wave) * uWaveTint;
+        color = mix(color, U.tint.xyz, uWaveTint * 0.12);
+        color = mix(color, color * 0.35 + U.tint.xyz, pk);
+    }
+    if (uRefract > 0.0 || uCloud > 0.0) {   // refraction: what's under the water bends with the waves
+        float2 ruv = clamp(scr + gWarpS * 1.6, 0.001, 0.999);
+        float3 bg = pow(tRefract.sample(cs, ruv).rgb, float3(2.2));
+        if (uCloud > 0.0) {   // colored murk billowing up from the bottom, denser at grazing views
+            float grz = 1.0 - clamp(dot(V, N), 0.0, 1.0);
+            float2 cp = vWorldPos.xz * 0.11 + float2(uTime * 0.05, -uTime * 0.033);
+            float bil = 0.5 * sin(cp.x) * sin(cp.y)
+                      + 0.3 * sin(cp.x * 2.3 + cp.y * 1.7 + uTime * 0.11)
+                      + 0.2 * sin(cp.x * 4.7 - cp.y * 3.1 - uTime * 0.07);
+            float murk = clamp(uCloud * (0.3 + 0.7 * grz) * (0.6 + 0.5 * bil), 0.0, 1.0);
+            bg = mix(bg, U.cloud.xyz, murk);
+        }
+        // shallow: less of the water's own color (waterdepth.js)
+        float shallow = 1.0;
+        if (U.depthO.w > 0.5 && uWaveAmp > 0.0) {
+            float2 t = (vWorldPos.xz - U.depthO.xy) * U.depthO.z;
+            float dep = (t.x < 0.0 || t.y < 0.0 || t.x > 1.0 || t.y > 1.0) ? 8.0 : max(tWDepth.sample(cs, t).r, 0.0);
+            shallow = pow(clamp(dep / 4.0, 0.0, 1.0), 0.7);
+        }
+        color = mix(bg, color, clamp(uOpacity * shallow, 0.0, 1.0));
+        return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
+    }
+    return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), uOpacity);
 }

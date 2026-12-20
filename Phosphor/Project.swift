@@ -18,6 +18,7 @@ struct Lighting {
     var sky: SIMD3<Float> = [0.010, 0.12, 0.05]
     var fog: Float = 0.012, fill: Float = 1.4, sunSize: Float = 0.03
     var toonSky = false, toonBands: Float = 5
+    var reflections = false                      // scene reflections: shiny water mirrors the sky
 
     // the direction the sunlight travels (applyLighting)
     var sunDir: SIMD3<Float> {
@@ -51,6 +52,10 @@ final class Obj {
     var infinite: Bool, cutout: Bool
     var holes: [(c: SIMD2<Float>, h: SIMD2<Float>)] = []
     var waterAlpha: Float = 0.55, waveAmp: Float = 0.5
+    // creator.html's water fields, with buildMesh's defaults
+    var wavePeak: Float = 0.35, waterRefract: Float = 0.4, waterCloud: Float = 0
+    var waterCloudColor: SIMD3<Float>? = nil, waterTint: SIMD3<Float>? = nil
+    var reflMirror = false, reflect: Float = 1, noReflect = false
     var mat = ""                                // a material asset id
     var tile: SIMD2<Float> = [1, 1], tileSide: SIMD2<Float>? = nil
     var renderDist: Float = 150                 // how far infinite tiles reach
@@ -96,6 +101,13 @@ final class Obj {
         }
         if let a = num(j["waterAlpha"]) { waterAlpha = a }
         if let a = num(j["waveAmp"]) { waveAmp = a }
+        if let a = num(j["wavePeak"]) { wavePeak = a }
+        if let a = num(j["waterRefract"]) { waterRefract = a }
+        if let a = num(j["waterCloud"]) { waterCloud = a }
+        waterCloudColor = vec3(j["waterCloudColor"]); waterTint = vec3(j["waterTint"])
+        reflMirror = j["reflMirror"] as? Bool ?? false
+        if let a = num(j["reflect"]) { reflect = a }
+        noReflect = j["noReflect"] as? Bool ?? false
         lines = (j["lines"] as? [Any])?.compactMap { $0 as? String } ?? []
     }
 
@@ -143,6 +155,7 @@ struct Project {
                 L.fog = num(l["fog"]) ?? L.fog; L.fill = num(l["fill"]) ?? L.fill
                 L.sunSize = num(l["sunSize"]) ?? L.sunSize
                 L.toonSky = l["toonSky"] as? Bool ?? false; L.toonBands = num(l["toonBands"]) ?? 5
+                L.reflections = l["reflections"] as? Bool ?? false
             }
             let objs = ((s["objects"] as? [Any]) ?? []).enumerated().compactMap { k, o in (o as? [String: Any]).flatMap { Obj($0, index: 100_000 + k) } }
             sts.append(Stage(name: s["name"] as? String ?? "stage \(i + 1)", spawn: vec3(s["spawn"]) ?? [0, 1, 4],
