@@ -250,10 +250,26 @@ func jsRangeError(_ m: String) { if jsPending == nil { jsPending = .object([("na
 // ---------------------------------------------------------------- dynamic values
 // Objects keep their properties in insertion order in two arrays; small objects (the usual case) are searched
 // directly, which beats hashing the key, and big ones get an index.
+// Property names as small numbers. Every key an object holds has an id here; the translator writes each literal
+// name in the program (o.pos) as a JSName made once per file, so a lookup compares integers, not strings.
+struct JSName {
+    let id: Int32, s: String
+    init(_ s: String) { self.s = s; id = JSNames.id(s) }
+}
+enum JSNames {
+    private static var ids: [String: Int32] = [:]
+    static func id(_ s: String) -> Int32 {
+        if let i = ids[s] { return i }
+        let i = Int32(ids.count); ids[s] = i; return i
+    }
+    static func known(_ s: String) -> Int32? { ids[s] }
+}
+
 final class JSObject {
     private(set) var keys: [String] = []
+    private var ids: [Int32] = []                 // each key's JSNames id
     private var vals: [JS] = []
-    private var index: [String: Int]?
+    private var index: [Int32: Int]?              // id -> slot, once an object has more than 16 keys
     private var nInt = 0                          // how many of keys (at the front) are array indexes
     var call: (([JS]) -> JS)?                     // set for functions (a JS function is an object too)
     var re: NSRegularExpression?                  // set for regular expressions (see JSRegExp.swift)
@@ -263,9 +279,27 @@ final class JSObject {
     var usesThis = false                          // a function that reads this (jsTakeThis): o.f() and f.call(o) hand it o
     init(_ p: [(String, JS)] = []) { keys.reserveCapacity(p.count); vals.reserveCapacity(p.count); for (k, v) in p { self[k] = v } }
     @inline(__always) private func find(_ k: String) -> Int? {
-        if let ix = index { return ix[k] }
+        if let ix = index { guard let id = JSNames.known(k) else { return nil }; return ix[id] }
         for i in keys.indices where keys[i] == k { return i }
         return nil
+    }
+    @inline(__always) private func find(_ n: JSName) -> Int? {
+        if let ix = index { return ix[n.id] }
+        let id = n.id
+        return ids.withUnsafeBufferPointer { b in
+            var i = 0; while i < b.count { if b[i] == id { return i }; i += 1 }
+            return nil
+        }
+    }
+    private func reindex() { index = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) }) }
+    subscript(_ n: JSName) -> JS {
+        @inline(__always) get { if let i = find(n) { return vals[i] }; if let g = getters?[n.s] { return g.callArgs([]) }; return .undefined }
+        set {
+            if let i = find(n) { vals[i] = newValue; return }
+            if setters?[n.s] != nil || jsIndexKey(n.s) != nil { self[n.s] = newValue; return }
+            keys.append(n.s); ids.append(n.id); vals.append(newValue)
+            if index != nil { index![n.id] = keys.count - 1 } else if keys.count > 16 { reindex() }
+        }
     }
     // class getters and setters: consulted only for keys the object does not hold
     private var getters: [String: JS]?, setters: [String: JS]?
@@ -282,20 +316,21 @@ final class JSObject {
                 var p = 0; while p < nInt, jsIndexKey(keys[p])! < n { p += 1 }
                 nInt += 1
                 if p < keys.count {
-                    keys.insert(k, at: p); vals.insert(newValue, at: p)
-                    if index != nil { for j in p..<keys.count { index![keys[j]] = j } } else if keys.count > 16 { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
+                    keys.insert(k, at: p); ids.insert(JSNames.id(k), at: p); vals.insert(newValue, at: p)
+                    if index != nil { for j in p..<keys.count { index![ids[j]] = j } } else if keys.count > 16 { reindex() }
                     return
                 }
             }
-            keys.append(k); vals.append(newValue)
-            if index != nil { index![k] = keys.count - 1 } else if keys.count > 16 { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
+            let id = JSNames.id(k)
+            keys.append(k); ids.append(id); vals.append(newValue)
+            if index != nil { index![id] = keys.count - 1 } else if keys.count > 16 { reindex() }
         }
     }
     func delete(_ k: String) {
         guard let i = find(k) else { return }
         if i < nInt { nInt -= 1 }
-        keys.remove(at: i); vals.remove(at: i)
-        if index != nil { index = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, $0) }) }
+        keys.remove(at: i); ids.remove(at: i); vals.remove(at: i)
+        if index != nil { reindex() }
     }
 }
 final class JSArray { var a: [JS]; init(_ a: [JS] = []) { self.a = a } }
@@ -457,6 +492,10 @@ enum JS {
         nonmutating set { if case .obj(let o) = self { o[k] = newValue } else { self[.str(k)] = newValue } }
     }
     subscript(_ k: Double) -> JS { get { self[.num(k)] } nonmutating set { self[.num(k)] = newValue } }
+    subscript(_ n: JSName) -> JS {
+        @inline(__always) get { if case .obj(let o) = self { return o[n] }; return self[.str(n.s)] }
+        nonmutating set { if case .obj(let o) = self { o[n] = newValue } else { self[.str(n.s)] = newValue } }
+    }
 
     // calling a function value
     @discardableResult func call(_ args: JS...) -> JS { callArgs(args) }
@@ -471,6 +510,14 @@ enum JS {
     }
     // obj.m(args): the object's own function, or a built-in method of arrays, strings and maps
     @discardableResult func method(_ m: String, _ args: JS...) -> JS { methodArgs(m, args) }
+    // o.m(args) with a literal name: a plain object's own function found by id, anything else as above
+    @discardableResult func method(_ m: JSName, _ args: JS...) -> JS {
+        if case .obj(let o) = self, o.re == nil, o.promise == nil, o.call == nil, !o.lenient, !jsLenientCalls {
+            let f = o[m]
+            if let fo = f.asObj, fo.call != nil { if fo.usesThis { jsCurThis = self }; return f.callArgs(args) }
+        }
+        return methodArgs(m.s, args)
+    }
     @discardableResult func methodArgs(_ m: String, _ args: [JS]) -> JS {
         switch self {
         case .obj(let o):

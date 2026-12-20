@@ -517,6 +517,15 @@ function num(v) {
     return s.startsWith('-') ? `(${s})` : s;
 }
 function str(s) { return 'JS.str(' + JSON.stringify(s).replace(/\\u([0-9a-fA-F]{4})/g, '\\u{$1}') + ')'; }
+// a literal property name as a JSName (JSRuntime.swift): jn_ plus the name, other than letters and digits written
+// _<hex>_ (so _ too, and the spelling reads back); nameDecls declares each one a file uses, once
+function jsName(s) { return 'jn_' + [...s].map(c => /[A-Za-z0-9]/.test(c) ? c : '_' + c.codePointAt(0).toString(16) + '_').join(''); }
+function nameDecls(code) {
+    const seen = new Set(code.match(/\bjn_[A-Za-z0-9_]+/g) || []);
+    if (!seen.size) return code;
+    const decl = [...seen].sort().map(m => `fileprivate let ${m} = JSName(${swiftStrLit(m.slice(3).replace(/_([0-9a-f]+)_/g, (_, h) => String.fromCodePoint(parseInt(h, 16))))})`);
+    return code + '\n// the property names this file reads by id (JSRuntime.swift JSName)\n' + decl.join('\n') + '\n';
+}
 function swiftStrLit(s) { return JSON.stringify(s).replace(/\\u([0-9a-fA-F]{4})/g, '\\u{$1}'); }
 
 // convert code of type `from` to type `to`
@@ -746,7 +755,7 @@ function member(n) {
         return { code: `${paren(conv(o, T.js))}[${swiftStrLit(prop)}]`, t: T.js };      // .buffer, .byteLength: the runtime's
     }
     if (ot.k === 'num' || ot.k === 'bool') return { code: `${conv(o, T.js)}[${memberKey(n)}]`, t: T.js };
-    return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : swiftStrLit(prop)}]`, t: T.js };
+    return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : jsName(prop)}]`, t: T.js };
 }
 // a computed key: numbers index natively (subscript Double), anything else is a JS key
 function numberKey(p) { const e = ex(p); return fin(e.t).k === 'num' ? e.code : conv(e, T.js); }
@@ -761,7 +770,7 @@ function lvalue(n) {
         const o = ex(n.object), ot = fin(o.t);
         if (ot.k === 'unit') { const u = unitByName(ot.name), b = u && u.scope.vars.get(n.property.name); return b ? { code: `${o.code}.${bindingName(b)}`, t: fin(b.tv.t), inout: true } : null; }
         if (ot.k === 'nums') { if (!n.computed) return null; return { code: `${paren(o.code)}[${conv(ex(n.property), T.num)}]`, t: T.num, inout: true }; }
-        if (ot.k === 'js') return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : swiftStrLit(n.property.name)}]`, t: T.js, inout: false };
+        if (ot.k === 'js') return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : jsName(n.property.name)}]`, t: T.js, inout: false };
         if (n.object.type === 'Identifier' && n.object._b && bindingFn(n.object._b)) return { code: `${bindingName(n.object._b)}_v[${memberKey(n)}]`, t: T.js, inout: false };
         return null;
     }
@@ -929,7 +938,7 @@ function call1(n) {
         if (m && m.code) return m;
         if (ot.k === 'js') {
             if (c.computed) return { code: `${paren(o.code)}[${conv(ex(c.property), T.js)}].callArgs([${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js };
-            return { code: `${paren(o.code)}.method(${swiftStrLit(c.property.name)}${args.map(a => ', ' + conv(a, T.js)).join('')})`, t: T.js };
+            return { code: `${paren(o.code)}.method(${jsName(c.property.name)}${args.map(a => ', ' + conv(a, T.js)).join('')})`, t: T.js };
         }
         if ((ot.k === 'num' || ot.k === 'bool') && !c.computed) return { code: `${paren(conv(o, T.js))}.method(${swiftStrLit(c.property.name)}${args.map(a => ', ' + conv(a, T.js)).join('')})`, t: T.js };
         return unsupported(n, `method .${c.computed ? '[]' : c.property.name} on a ${ot.k} value`);
@@ -1672,7 +1681,7 @@ function main() {
     for (const U of UNITS) {
         curFile = U.path;
         const files = U.split ? emitSplit(U) : { [U.name + '.swift']: emitUnit(U) };
-        for (const f of Object.keys(files)) files[f] = localHelpers(tryIifes(files[f]));
+        for (const f of Object.keys(files)) files[f] = nameDecls(localHelpers(tryIifes(files[f])));
         for (const f of fs.readdirSync(outDir)) if (f.startsWith(U.name + '+') && f.endsWith('.swift') && !files[f]) fs.unlinkSync(path.join(outDir, f));
         for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(outDir, f), t);
         const code = Object.values(files).join('');
