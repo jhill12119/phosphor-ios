@@ -45,7 +45,13 @@ jobs:
           swiftc -O -j3 -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
           echo "optimized compile took $(( $(date +%s) - start )) s" | tee -a compile-o.txt
           grep -E '^[^ ].*: error:' compile-o.txt | head -10
-          test -x islander-o && (perl -e 'alarm shift; exec @ARGV' 300 ./islander-o 30 > run-o.txt 2>&1; echo "exit $?" >> run-o.txt); tail -30 run-o.txt
+          test -x islander-o || exit 0
+          # where a frame's time goes: macOS's sampling profiler on the running game for 10 s, after it has loaded
+          (perl -e 'alarm shift; exec @ARGV' 300 ./islander-o 30 > run-o.txt 2>&1; echo "exit $?" >> run-o.txt) &
+          sleep 12; pid=$(pgrep -n -x islander-o) && sample "$pid" 10 -mayDie -file profile-raw.txt > /dev/null 2>&1
+          wait; tail -30 run-o.txt
+          test -f profile-raw.txt && xcrun swift-demangle --simplified < profile-raw.txt > profile.txt && rm profile-raw.txt
+          test -f profile.txt && grep -A60 "Sort by top of stack" profile.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: js2swift-program, path: "*.txt\nprog/*.swift\nshots/*.png\nweb-shots/*\nparity-out/*" }
