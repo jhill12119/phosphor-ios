@@ -2,16 +2,17 @@ name: rendercheck
 on:
   workflow_dispatch:
     inputs:
-      projects: { description: "posted project ids", default: "294 293" }
+      projects: { description: "posted project ids, or islander", default: "294 293" }
 jobs:
   render:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Build the render check
-        run: swiftc -O -o rc tools/rendercheck/main.swift Phosphor/Project.swift Phosphor/Game.swift Phosphor/Renderer.swift Phosphor/Materials.swift
+        run: swiftc -O -o rc tools/rendercheck/main.swift Phosphor/Project.swift Phosphor/Game.swift Phosphor/Renderer.swift Phosphor/Materials.swift Phosphor/Islander/*.swift
       - name: Render
         run: |
+          if [ "${{ inputs.projects }}" = islander ]; then cat Phosphor/Shaders.metal > all.metal; ./rc all.metal shots islander Phosphor/Resources/terrain; exit 0; fi
           mkdir -p in
           for id in ${{ inputs.projects }}; do curl -sf -o in/p$id.json https://phosphor.vhproduct.com/api/phosphor/posted/$id; done
           ./rc Phosphor/Shaders.metal shots in/*.json

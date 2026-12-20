@@ -35,6 +35,9 @@ func frame(_ g: Game, _ name: String) {
     r.encode(g, pass: pass, size: CGSize(width: W, height: H), cmd: cmd, time: 1)
     cmd.commit(); cmd.waitUntilCompleted()
     if let e = cmd.error { print("GPU error \(name): \(e)") }
+    save(name)
+}
+func save(_ name: String) {
     var px = [UInt8](repeating: 0, count: W * H * 4)
     color.getBytes(&px, bytesPerRow: W * 4, from: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0)
     let ctx = CGContext(data: &px, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: CGColorSpaceCreateDeviceRGB(),
@@ -42,6 +45,35 @@ func frame(_ g: Game, _ name: String) {
     let dst = CGImageDestinationCreateWithURL(out.appendingPathComponent(name + ".png") as CFURL, UTType.png.identifier as CFString, 1, nil)!
     CGImageDestinationAddImage(dst, ctx.makeImage()!, nil); CGImageDestinationFinalize(dst)
     print("wrote \(name).png")
+}
+
+// Islander: rendercheck <Shaders.metal> <out> islander <terrain texture dir>
+if a.count > 4 && a[3] == "islander" {
+    let ir = IslanderRenderer(device: dev, library: lib, color: .bgra8Unorm, depth: .depth32Float, samples: 1, textures: URL(fileURLWithPath: a[4]))!
+    let w = IslanderWorld()
+    func shot(_ name: String) {
+        w.settle()
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = color; pass.colorAttachments[0].storeAction = .store
+        pass.depthAttachment.texture = depth; pass.depthAttachment.loadAction = .clear; pass.depthAttachment.clearDepth = 1
+        let cmd = queue.makeCommandBuffer()!
+        ir.encode(w, pass: pass, size: CGSize(width: W, height: H), cmd: cmd, time: 1)
+        cmd.commit(); cmd.waitUntilCompleted()
+        if let e = cmd.error { print("GPU error \(name): \(e)") }
+        save(name)
+        print(name, "nodes", w.drawNodes.count, "trees", w.flora.lists.flatMap { $0 }.map { $0.count / 8 }.reduce(0, +), "grass", w.flora.grassList.count / 8)
+    }
+    let sp = IslanderWorld.SPAWN
+    let g0 = w.terrain.surfaceAt(sp.x, sp.z)
+    print("spawn ground", g0)
+    w.orbit(target: [sp.x, g0 + 5, sp.z], dist: 60, pitch: 0.25, yaw: IslanderWorld.SPAWN_YAW + .pi); shot("isl-spawn")
+    // in the oak wood north of the spawn, at eye height
+    let fx = -3650.0, fz = 1210.0, fg = w.terrain.surfaceAt(fx, fz)
+    w.eye = [fx, fg + 1.7, fz]; w.target = [fx + 30, w.terrain.surfaceAt(fx + 30, fz + 10) + 3, fz + 10]; shot("isl-forest")
+    w.orbit(target: [sp.x, g0, sp.z], dist: 900, pitch: 0.45, yaw: 0.6); shot("isl-high")
+    w.hour = 18.2; w.orbit(target: [sp.x, g0 + 5, sp.z], dist: 120, pitch: 0.15, yaw: -1.2); shot("isl-sunset")
+    w.hour = 22; shot("isl-night")
+    exit(0)
 }
 
 for path in a.dropFirst(3) {

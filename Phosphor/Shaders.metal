@@ -162,3 +162,133 @@ fragment float4 skyFS(SkyOut i [[stage_in]], constant Frame& F [[buffer(1)]]) {
     }
     return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
 }
+
+// ============================================================ Islander: the open world
+// The terrain (phosphor.js PH3_TERRAIN): four layers, 0 grass, 1 rock, 2 snow, 3 dirt, in texture arrays,
+// blended by height, slope and the biome colors each vertex carries (dry, sand, paved).
+struct Ter {
+    float4 place;         // xyz: the node's corner relative to the origin
+    float4 off;           // xy: the world origin mod 8192 m
+    float4 levels;        // water level, snow line, treeline, rock slope
+    float4 tile;          // meters per texture repeat, per layer
+};
+struct TVIn { float3 pos [[attribute(0)]]; float3 nor [[attribute(1)]]; float2 uv [[attribute(2)]]; float4 col [[attribute(3)]]; };
+struct TOut { float4 clip [[position]]; float3 world; float3 nor; float4 col; };
+
+vertex TOut terrainVS(TVIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant Ter& T [[buffer(2)]]) {
+    TOut o;
+    float3 w = v.pos + T.place.xyz;
+    o.world = w; o.nor = v.nor; o.col = v.col;
+    o.clip = F.viewProj * float4(w, 1.0);
+    return o;
+}
+
+static float terHash(float2 p) { p = fract(p * float2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+static float terNoise(float2 p, float per) {
+    float2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    float2 j = fmod(i + 1.0, per); i = fmod(i, per);
+    j = select(j, j + per, j < 0.0); i = select(i, i + per, i < 0.0);   // GLSL mod: never negative
+    return mix(mix(terHash(i), terHash(float2(j.x, i.y)), f.x), mix(terHash(float2(i.x, j.y)), terHash(j), f.x), f.y);
+}
+
+fragment float4 terrainFS(TOut i [[stage_in]], constant Frame& F [[buffer(1)]], constant Ter& T [[buffer(2)]],
+                          texture2d_array<float> tCol [[texture(0)]], texture2d_array<float> tNor [[texture(1)]],
+                          texture2d_array<float> tRough [[texture(2)]], sampler smp [[sampler(0)]]) {
+    float3 Ng = normalize(i.nor);
+    float3 wpos = i.world;
+    float h = wpos.y, slope = 1.0 - Ng.y;
+    float dist = length(F.camPos.xyz - wpos);
+    float nfade = 1.0 - smoothstep(250.0, 600.0, dist);
+    float2 wp = wpos.xz + T.off.xy;
+    float n = terNoise(wp / 32.0, 256.0) * 0.6 + terNoise(wp / 8.0, 1024.0) * 0.4;
+    float4 L = T.levels;
+    float rock = smoothstep(L.w - 0.06, L.w + 0.06, slope + (n - 0.5) * 0.12);
+    float snow = smoothstep(L.y - 40.0, L.y + 40.0, h + (n - 0.5) * 90.0) * (1.0 - smoothstep(0.5, 0.68, slope));
+    float paved = clamp(i.col.b * 1.6 - 0.25 + (n - 0.5) * 0.3, 0.0, 1.0);
+    float shore = (1.0 - smoothstep(1.0, 5.0, h - L.x + (n - 0.5) * 3.0)) * (1.0 - paved);
+    float alpine = smoothstep(L.z - 60.0, L.z + 60.0, h + (n - 0.5) * 80.0) * 0.85;
+    float dirt = max(shore, alpine);
+    float3 col = tCol.sample(smp, wp / T.tile.x, 0).rgb;
+    float3 nm = float3(0, 0, 1);
+    if (nfade > 0.0) nm = tNor.sample(smp, wp / T.tile.x, 0).xyz * 2.0 - 1.0;
+    float r = tRough.sample(smp, wp / T.tile.x, 0).r;
+    float dry = clamp(i.col.r + (n - 0.5) * 0.25 * i.col.r, 0.0, 1.0), sand = clamp(i.col.g + (n - 0.5) * 0.3 * i.col.g, 0.0, 1.0);
+    float3 dc = tCol.sample(smp, wp / T.tile.w, 3).rgb;
+    float3 sandCol = dot(dc, float3(0.3, 0.59, 0.11)) * float3(2.55, 1.9, 0.95);
+    if (dry > 0.01) col = mix(col, dot(col, float3(0.3, 0.59, 0.11)) * float3(2.5, 1.95, 0.8), dry * 0.9);
+    if (sand > 0.01) { col = mix(col, sandCol, sand); r = mix(r, 0.9, sand); dirt *= 1.0 - sand; }
+    if (paved > 0.01) { col = mix(col, dot(dc, float3(0.3, 0.59, 0.11)) * float3(1.32, 1.3, 1.26), paved); r = mix(r, 0.85, paved); }
+    float beach = shore / max(dirt, 0.001);
+    if (dirt > 0.01) {
+        col = mix(col, mix(dc, sandCol, 0.7 * clamp(beach, 0.0, 1.0)), dirt);
+        r = mix(r, tRough.sample(smp, wp / T.tile.w, 3).r, dirt);
+        if (nfade > 0.0) nm = mix(nm, tNor.sample(smp, wp / T.tile.w, 3).xyz * 2.0 - 1.0, dirt);
+    }
+    if (rock > 0.01) {                                    // triplanar rock on the steep faces
+        float3 b = pow(abs(Ng), float3(4.0)); b /= (b.x + b.y + b.z);
+        float3 P = float3(wpos.x + T.off.x, wpos.y, wpos.z + T.off.y) / T.tile[1];
+        float3 rc = tCol.sample(smp, P.zy, 1).rgb * b.x + tCol.sample(smp, P.xz, 1).rgb * b.y + tCol.sample(smp, P.xy, 1).rgb * b.z;
+        float rr = b.x * tRough.sample(smp, P.zy, 1).r + b.y * tRough.sample(smp, P.xz, 1).r + b.z * tRough.sample(smp, P.xy, 1).r;
+        float3 rn = float3(0, 0, 1);
+        if (nfade > 0.0) rn = normalize(b.x * (tNor.sample(smp, P.zy, 1).xyz * 2.0 - 1.0) + b.y * (tNor.sample(smp, P.xz, 1).xyz * 2.0 - 1.0)
+                                        + b.z * (tNor.sample(smp, P.xy, 1).xyz * 2.0 - 1.0));
+        col = mix(col, rc, rock); r = mix(r, rr, rock); nm = mix(nm, rn, rock);
+    }
+    if (snow > 0.01) {
+        col = mix(col, tCol.sample(smp, wp / T.tile.z, 2).rgb, snow);
+        r = mix(r, tRough.sample(smp, wp / T.tile.z, 2).r, snow);
+        if (nfade > 0.0) nm = mix(nm, tNor.sample(smp, wp / T.tile.z, 2).xyz * 2.0 - 1.0, snow);
+    }
+    col *= 0.82 + 0.36 * terNoise(wp / 256.0, 32.0);
+    float3 tn = normalize(mix(float3(0, 0, 1), nm, nfade));
+    // the blended normal map on the geometric normal: tangent +x, bitangent +z (OpenGL maps, green up)
+    float3 Tn = normalize(float3(1, 0, 0) - Ng * Ng.x), Bn = normalize(cross(Tn, Ng));
+    float3 N = normalize(Tn * tn.x - Bn * tn.y + Ng * tn.z);
+    float3 V = normalize(F.camPos.xyz - wpos);
+    float shin = mix(4.0, 48.0, pow(1.0 - r, 1.5)), specStr = 0.25 * (1.0 - r);
+    float3 lit = F.ambient.xyz * col;
+    float3 Ls = normalize(-F.sunDir.xyz);
+    float nl = max(dot(N, Ls), 0.0);
+    float sp = pow(max(dot(N, normalize(Ls + V)), 0.0), shin) * specStr;
+    lit += F.sunColor.xyz * (col * nl + sp * step(0.001, nl));
+    float3 color = fogIt(lit, wpos, F);
+    return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
+}
+
+// Trees and grass (flora.js): flat-shaded low-poly models, one instance per plant: [x y z yaw] [scale r g b].
+struct Flo {
+    float4 mat;           // x specular, y shininess, z wave amount (grass sway)
+    float4 fade;          // xy center, z start, w end: the grass shrinks away toward the edge of its reach
+};
+struct FVIn { float3 pos [[attribute(0)]]; float3 nor [[attribute(1)]]; float4 col [[attribute(3)]]; };
+struct FOut { float4 clip [[position]]; float3 world; float3 nor; float3 col; };
+
+vertex FOut floraVS(FVIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant Flo& M [[buffer(2)]],
+                    const device float4* inst [[buffer(3)]], uint iid [[instance_id]]) {
+    float4 i0 = inst[iid * 2], i1 = inst[iid * 2 + 1];
+    float ic = cos(i0.w), is = sin(i0.w);
+    float3 lp = v.pos * i1.x;
+    if (M.fade.w > 0.0) lp *= 1.0 - smoothstep(M.fade.z, M.fade.w, length(i0.xz - M.fade.xy));
+    float t = F.skyInfo.z;
+    if (M.mat.z > 0.0) lp.xz += float2(sin(t * 1.9 + i0.x * 0.37 + i0.z * 0.21), cos(t * 1.5 + i0.z * 0.33 - i0.x * 0.17)) * (M.mat.z * v.pos.y * v.pos.y);
+    float3 w = float3(ic * lp.x + is * lp.z, lp.y, -is * lp.x + ic * lp.z) + i0.xyz;
+    FOut o;
+    o.world = w;
+    o.nor = float3(ic * v.nor.x + is * v.nor.z, v.nor.y, -is * v.nor.x + ic * v.nor.z);
+    o.col = v.col.rgb * i1.yzw;
+    o.clip = F.viewProj * float4(w, 1.0);
+    return o;
+}
+
+fragment float4 floraFS(FOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Flo& M [[buffer(2)]]) {
+    float3 N = normalize(i.nor);
+    float3 V = normalize(F.camPos.xyz - i.world);
+    float3 base = i.col;
+    float3 lit = F.ambient.xyz * base;
+    float3 L = normalize(-F.sunDir.xyz);
+    float nl = max(dot(N, L), 0.0);
+    float sp = pow(max(dot(N, normalize(L + V)), 0.0), M.mat.y) * M.mat.x;
+    lit += F.sunColor.xyz * (base * nl + sp * step(0.001, nl));
+    float3 color = fogIt(lit, i.world, F);
+    return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
+}
