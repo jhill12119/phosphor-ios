@@ -1,0 +1,407 @@
+import Foundation
+
+// The runtime that code translated by tools/js2swift runs on. Numbers the translator can prove are numbers are
+// plain Doubles; everything else is a JS value with JavaScript's own rules (ToNumber, ToInt32, truthiness, +
+// joining strings, objects and arrays shared by reference). Typed arrays and arrays of numbers are JSNums,
+// a reference type, so a function that fills an array it was handed fills the caller's array, as in JS.
+
+// ---------------------------------------------------------------- number helpers (JS semantics on Doubles)
+@inline(__always) func jsToInt32(_ v: Double) -> Int32 {
+    if v.isNaN || v.isInfinite { return 0 }
+    if abs(v) < 2147483648 { return Int32(v.rounded(.towardZero)) }
+    let m = v.rounded(.towardZero).truncatingRemainder(dividingBy: 4294967296)
+    return Int32(truncatingIfNeeded: Int64(m < 0 ? m + 4294967296 : m))
+}
+@inline(__always) func jsToUint32(_ v: Double) -> UInt32 { UInt32(bitPattern: jsToInt32(v)) }
+@inline(__always) func jsBitOr(_ a: Double, _ b: Double) -> Double { Double(jsToInt32(a) | jsToInt32(b)) }
+@inline(__always) func jsBitAnd(_ a: Double, _ b: Double) -> Double { Double(jsToInt32(a) & jsToInt32(b)) }
+@inline(__always) func jsBitXor(_ a: Double, _ b: Double) -> Double { Double(jsToInt32(a) ^ jsToInt32(b)) }
+@inline(__always) func jsBitNot(_ a: Double) -> Double { Double(~jsToInt32(a)) }
+@inline(__always) func jsShl(_ a: Double, _ b: Double) -> Double { Double(jsToInt32(a) << (jsToUint32(b) & 31)) }
+@inline(__always) func jsShr(_ a: Double, _ b: Double) -> Double { Double(jsToInt32(a) >> (jsToUint32(b) & 31)) }
+@inline(__always) func jsUshr(_ a: Double, _ b: Double) -> Double { Double(jsToUint32(a) >> (jsToUint32(b) & 31)) }
+@inline(__always) func jsImul(_ a: Double, _ b: Double) -> Double { Double(jsToInt32(a) &* jsToInt32(b)) }
+@inline(__always) func jsMod(_ a: Double, _ b: Double) -> Double { fmod(a, b) }
+@inline(__always) func jsRound(_ v: Double) -> Double { (v + 0.5).rounded(.down) == 0 && v < 0 ? -0.0 : (v + 0.5).rounded(.down) }
+@inline(__always) func jsSign(_ v: Double) -> Double { v.isNaN ? .nan : v > 0 ? 1 : v < 0 ? -1 : v }
+@inline(__always) func jsTruthy(_ v: Double) -> Bool { v != 0 && !v.isNaN }
+@inline(__always) func jsMax(_ a: Double...) -> Double { var m = -Double.infinity; for v in a { if v.isNaN { return .nan }; if v > m { m = v } }; return m }
+@inline(__always) func jsMin(_ a: Double...) -> Double { var m = Double.infinity; for v in a { if v.isNaN { return .nan }; if v < m { m = v } }; return m }
+@inline(__always) func jsHypot(_ a: Double...) -> Double { var s = 0.0; for v in a { s += v * v }; return s.squareRoot() }
+@inline(__always) func jsFround(_ v: Double) -> Double { Double(Float(v)) }
+func jsNumberToString(_ v: Double) -> String {
+    if v.isNaN { return "NaN" }
+    if v.isInfinite { return v > 0 ? "Infinity" : "-Infinity" }
+    if v == v.rounded() && abs(v) < 1e21 { return String(Int64(v)) }
+    var s = "\(v)"
+    if s.hasSuffix(".0") { s.removeLast(2) }
+    return s
+}
+func jsParseNumber(_ s: String) -> Double {
+    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    if t.isEmpty { return 0 }
+    if t.hasPrefix("0x") || t.hasPrefix("0X") { return Double(UInt64(t.dropFirst(2), radix: 16) ?? 0) }
+    if t == "Infinity" || t == "+Infinity" { return .infinity }
+    if t == "-Infinity" { return -.infinity }
+    return Double(t) ?? .nan
+}
+
+// ---------------------------------------------------------------- arrays of numbers and typed arrays
+final class JSNums {
+    enum Kind { case f64, f32, i32, i16, u8, u16, u32 }
+    var a: [Double]
+    let kind: Kind
+    init(_ a: [Double] = [], kind: Kind = .f64) { self.kind = kind; self.a = kind == .f64 ? a : a.map { JSNums.store($0, kind) } }
+    init(count: Int, kind: Kind) { self.kind = kind; a = [Double](repeating: 0, count: max(0, count)) }
+    static func store(_ v: Double, _ k: Kind) -> Double {
+        switch k {
+        case .f64: return v
+        case .f32: return Double(Float(v))
+        case .i32: return Double(jsToInt32(v))
+        case .u32: return Double(jsToUint32(v))
+        case .i16: return Double(Int16(truncatingIfNeeded: jsToInt32(v)))
+        case .u16: return Double(UInt16(truncatingIfNeeded: jsToInt32(v)))
+        case .u8: return Double(UInt8(truncatingIfNeeded: jsToInt32(v)))
+        }
+    }
+    var length: Double { Double(a.count) }
+    subscript(_ i: Double) -> Double {
+        get { let k = Int(i); return k >= 0 && k < a.count && Double(k) == i ? a[k] : .nan }
+        set {
+            let k = Int(i); guard k >= 0, Double(k) == i else { return }
+            if k < a.count { a[k] = JSNums.store(newValue, kind) }
+            else if kind == .f64 { while a.count < k { a.append(.nan) }; a.append(newValue) }   // plain arrays grow, typed ones do not
+        }
+    }
+    @discardableResult func push(_ v: Double...) -> Double { for x in v { a.append(JSNums.store(x, kind)) }; return length }
+    func pop() -> Double { a.popLast() ?? .nan }
+    func fill(_ v: Double) -> JSNums { for i in a.indices { a[i] = JSNums.store(v, kind) }; return self }
+    func slice(_ s: Double = 0, _ e: Double? = nil) -> JSNums {
+        let n = a.count, lo = s < 0 ? max(0, n + Int(s)) : min(n, Int(s)), hi0 = e.map { $0 < 0 ? n + Int($0) : Int($0) } ?? n
+        return JSNums(lo < min(n, hi0) ? Array(a[lo..<min(n, hi0)]) : [], kind: kind)
+    }
+    func set(_ src: JSNums, _ off: Double = 0) { for (i, v) in src.a.enumerated() { self[off + Double(i)] = v } }
+}
+
+// ---------------------------------------------------------------- dynamic values
+final class JSObject {
+    var props: [String: JS] = [:]
+    var keys: [String] = []                       // insertion order, for for-in and Object.keys
+    var call: (([JS]) -> JS)?                     // set for functions (a JS function is an object too)
+    init(_ p: [(String, JS)] = []) { for (k, v) in p { self[k] = v } }
+    subscript(_ k: String) -> JS {
+        get { props[k] ?? .undefined }
+        set { if props[k] == nil { keys.append(k) }; props[k] = newValue }
+    }
+    func delete(_ k: String) { if props.removeValue(forKey: k) != nil { keys.removeAll { $0 == k } } }
+}
+final class JSArray { var a: [JS]; init(_ a: [JS] = []) { self.a = a } }
+final class JSMap {
+    var d: [JSKey: JS] = [:], order: [JSKey] = []
+    var isSet = false
+    func get(_ k: JS) -> JS { d[JSKey(k)] ?? .undefined }
+    func has(_ k: JS) -> Bool { d[JSKey(k)] != nil }
+    func set(_ k: JS, _ v: JS) { let key = JSKey(k); if d[key] == nil { order.append(key) }; d[key] = v }
+    func delete(_ k: JS) -> Bool { let key = JSKey(k); guard d.removeValue(forKey: key) != nil else { return false }; order.removeAll { $0 == key }; return true }
+    var size: Double { Double(d.count) }
+}
+// Map and Set keys: numbers and strings by value, objects by identity
+struct JSKey: Hashable {
+    let v: JS
+    init(_ v: JS) { self.v = v }
+    static func == (a: JSKey, b: JSKey) -> Bool { jsStrictEq(a.v, b.v) }
+    func hash(into h: inout Hasher) {
+        switch v {
+        case .num(let n): h.combine(0); h.combine(n == 0 ? 0 : n)
+        case .str(let s): h.combine(1); h.combine(s)
+        case .bool(let b): h.combine(2); h.combine(b)
+        case .undefined: h.combine(3)
+        case .null: h.combine(4)
+        case .obj(let o): h.combine(ObjectIdentifier(o))
+        case .arr(let o): h.combine(ObjectIdentifier(o))
+        case .nums(let o): h.combine(ObjectIdentifier(o))
+        case .map(let o): h.combine(ObjectIdentifier(o))
+        }
+    }
+}
+
+enum JS {
+    case undefined, null
+    case num(Double), str(String), bool(Bool)
+    case obj(JSObject), arr(JSArray), nums(JSNums), map(JSMap)
+
+    // ToNumber
+    var n: Double {
+        switch self {
+        case .num(let v): return v
+        case .bool(let b): return b ? 1 : 0
+        case .null: return 0
+        case .undefined: return .nan
+        case .str(let s): return jsParseNumber(s)
+        case .arr(let a): return a.a.isEmpty ? 0 : a.a.count == 1 ? a.a[0].n : .nan
+        case .nums(let a): return a.a.isEmpty ? 0 : a.a.count == 1 ? a.a[0] : .nan
+        default: return .nan
+        }
+    }
+    var truthy: Bool {
+        switch self {
+        case .undefined, .null: return false
+        case .num(let v): return jsTruthy(v)
+        case .str(let s): return !s.isEmpty
+        case .bool(let b): return b
+        default: return true
+        }
+    }
+    var isNullish: Bool { if case .undefined = self { return true }; if case .null = self { return true }; return false }
+    // ToString
+    var s: String {
+        switch self {
+        case .undefined: return "undefined"
+        case .null: return "null"
+        case .num(let v): return jsNumberToString(v)
+        case .str(let s): return s
+        case .bool(let b): return b ? "true" : "false"
+        case .arr(let a): return a.a.map { $0.isNullish ? "" : $0.s }.joined(separator: ",")
+        case .nums(let a): return a.a.map(jsNumberToString).joined(separator: ",")
+        case .obj(let o): return o.call != nil ? "function" : "[object Object]"
+        case .map: return "[object Map]"
+        }
+    }
+    var typeOf: String {
+        switch self {
+        case .undefined: return "undefined"
+        case .num: return "number"
+        case .str: return "string"
+        case .bool: return "boolean"
+        case .obj(let o): return o.call != nil ? "function" : "object"
+        default: return "object"
+        }
+    }
+    // the typed views the translator asks for at a boundary
+    var asNums: JSNums {
+        switch self {
+        case .nums(let a): return a
+        case .arr(let a): return JSNums(a.a.map { $0.n })
+        default: return JSNums()
+        }
+    }
+    var asObj: JSObject? { if case .obj(let o) = self { return o }; return nil }
+
+    // property read: obj.k, a[i], s.length
+    subscript(_ k: JS) -> JS {
+        get {
+            switch self {
+            case .obj(let o): return o[k.s]
+            case .arr(let a):
+                if case .num(let i) = k { let j = Int(i); return j >= 0 && j < a.a.count && Double(j) == i ? a.a[j] : .undefined }
+                if k.s == "length" { return .num(Double(a.a.count)) }
+                if let i = Int(k.s), i >= 0, i < a.a.count { return a.a[i] }
+                return .undefined
+            case .nums(let a):
+                if case .num(let i) = k { let v = a[i]; return v.isNaN && (Int(i) < 0 || Int(i) >= a.a.count) ? .undefined : .num(v) }
+                if k.s == "length" { return .num(a.length) }
+                return .undefined
+            case .str(let s):
+                if k.s == "length" { return .num(Double(s.utf16.count)) }
+                if case .num(let i) = k { let u = Array(s.utf16); let j = Int(i); return j >= 0 && j < u.count ? .str(String(utf16CodeUnits: [u[j]], count: 1)) : .undefined }
+                return .undefined
+            case .map(let m): return k.s == "size" ? .num(m.size) : .undefined
+            default: return .undefined
+            }
+        }
+        nonmutating set {
+            switch self {
+            case .obj(let o): o[k.s] = newValue
+            case .arr(let a):
+                let i = Int(k.n); guard i >= 0, Double(i) == k.n else { return }
+                while a.a.count <= i { a.a.append(.undefined) }
+                a.a[i] = newValue
+            case .nums(let a): a[k.n] = newValue.n
+            default: break
+            }
+        }
+    }
+    subscript(_ k: String) -> JS { get { self[.str(k)] } nonmutating set { self[.str(k)] = newValue } }
+    subscript(_ k: Double) -> JS { get { self[.num(k)] } nonmutating set { self[.num(k)] = newValue } }
+
+    // calling a function value
+    @discardableResult func call(_ args: JS...) -> JS { callArgs(args) }
+    @discardableResult func callArgs(_ args: [JS]) -> JS {
+        if case .obj(let o) = self, let f = o.call { return f(args) }
+        fatalError("js2swift: not a function: \(self.s)")
+    }
+    // obj.m(args): the object's own function, or a built-in method of arrays, strings and maps
+    @discardableResult func method(_ m: String, _ args: JS...) -> JS {
+        switch self {
+        case .obj(let o): return o[m].callArgs(args)
+        case .arr(let a): return jsArrayMethod(a, m, args)
+        case .nums(let a): return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)
+        case .map(let mp):
+            switch m {
+            case "get": return mp.get(args.first ?? .undefined)
+            case "has": return .bool(mp.has(args.first ?? .undefined))
+            case "set": mp.set(args.first ?? .undefined, args.count > 1 ? args[1] : .undefined); return self
+            case "delete": return .bool(mp.delete(args.first ?? .undefined))
+            case "add": mp.set(args.first ?? .undefined, args.first ?? .undefined); return self
+            case "clear": mp.d = [:]; mp.order = []; return .undefined
+            default: break
+            }
+        case .str(let s): return jsStringMethod(s, m, args)
+        case .num(let v):
+            if m == "toFixed" { return .str(String(format: "%.\(Int(args.first?.n ?? 0))f", v)) }
+            if m == "toString" { return .str(jsNumberToString(v)) }
+        default: break
+        }
+        fatalError("js2swift: no method \(m) on \(typeOf)")
+    }
+
+    static func fn(_ f: @escaping ([JS]) -> JS) -> JS { let o = JSObject(); o.call = f; return .obj(o) }
+    static func object(_ p: [(String, JS)]) -> JS { .obj(JSObject(p)) }
+    static func array(_ a: [JS]) -> JS { .arr(JSArray(a)) }
+}
+extension JS: ExpressibleByFloatLiteral, ExpressibleByIntegerLiteral, ExpressibleByStringLiteral, ExpressibleByBooleanLiteral {
+    init(floatLiteral v: Double) { self = .num(v) }
+    init(integerLiteral v: Int) { self = .num(Double(v)) }
+    init(stringLiteral v: String) { self = .str(v) }
+    init(booleanLiteral v: Bool) { self = .bool(v) }
+}
+
+func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil) -> JS {
+    let f = args.first ?? .undefined
+    switch m {
+    case "push": if let t = typed { for x in args { t.push(x.n) }; return .num(t.length) }; a.a += args; return .num(Double(a.a.count))
+    case "pop": if let t = typed { return .num(t.pop()) }; return a.a.popLast() ?? .undefined
+    case "map": return .array(a.a.enumerated().map { f.call($1, .num(Double($0))) })
+    case "forEach": for (i, v) in a.a.enumerated() { f.call(v, .num(Double(i))) }; return .undefined
+    case "filter": return .array(a.a.enumerated().filter { f.call($1, .num(Double($0))).truthy }.map { $1 })
+    case "some": return .bool(a.a.enumerated().contains { f.call($1, .num(Double($0))).truthy })
+    case "every": return .bool(a.a.enumerated().allSatisfy { f.call($1, .num(Double($0))).truthy })
+    case "find": return a.a.enumerated().first { f.call($1, .num(Double($0))).truthy }?.element ?? .undefined
+    case "findIndex": return .num(Double(a.a.enumerated().first { f.call($1, .num(Double($0))).truthy }?.offset ?? -1))
+    case "indexOf": return .num(Double(a.a.firstIndex { jsStrictEq($0, f) } ?? -1))
+    case "includes": return .bool(a.a.contains { jsStrictEq($0, f) })
+    case "reduce":
+        var acc = args.count > 1 ? args[1] : (a.a.first ?? .undefined)
+        for (i, v) in a.a.enumerated().dropFirst(args.count > 1 ? 0 : 1) { acc = f.call(acc, v, .num(Double(i))) }
+        return acc
+    case "join": return .str(a.a.map { $0.isNullish ? "" : $0.s }.joined(separator: args.isEmpty ? "," : f.s))
+    case "slice":
+        let n = a.a.count, s = args.isEmpty ? 0 : Int(f.n), e = args.count > 1 ? Int(args[1].n) : n
+        let lo = s < 0 ? max(0, n + s) : min(n, s), hi = e < 0 ? max(0, n + e) : min(n, e)
+        if let t = typed { return .nums(JSNums(lo < hi ? Array(t.a[lo..<hi]) : [], kind: t.kind)) }
+        return .array(lo < hi ? Array(a.a[lo..<hi]) : [])
+    case "concat": return .array(a.a + args.flatMap { if case .arr(let b) = $0 { return b.a }; return [$0] })
+    case "sort":
+        let cmp: (JS, JS) -> Bool = f.isNullish ? { $0.s < $1.s } : { f.call($0, $1).n < 0 }
+        a.a.sort(by: cmp)
+        if let t = typed { t.a = a.a.map { $0.n }; return .nums(t) }
+        return .arr(a)
+    case "reverse": a.a.reverse(); return .arr(a)
+    case "fill": if let t = typed { return .nums(t.fill(f.n)) }; for i in a.a.indices { a.a[i] = f }; return .arr(a)
+    case "subarray": return jsArrayMethod(a, "slice", args, typed: typed)
+    default: fatalError("js2swift: no array method \(m)")
+    }
+}
+func jsStringMethod(_ s: String, _ m: String, _ args: [JS]) -> JS {
+    let u = Array(s.utf16)
+    switch m {
+    case "charCodeAt": let i = Int(args.first?.n ?? 0); return i >= 0 && i < u.count ? .num(Double(u[i])) : .num(.nan)
+    case "indexOf": return .num(Double(s.range(of: args.first?.s ?? "").map { s.utf16.distance(from: s.startIndex, to: $0.lowerBound) } ?? -1))
+    case "includes": return .bool(s.contains(args.first?.s ?? ""))
+    case "startsWith": return .bool(s.hasPrefix(args.first?.s ?? ""))
+    case "endsWith": return .bool(s.hasSuffix(args.first?.s ?? ""))
+    case "toUpperCase": return .str(s.uppercased())
+    case "toLowerCase": return .str(s.lowercased())
+    case "trim": return .str(s.trimmingCharacters(in: .whitespacesAndNewlines))
+    case "split": return .array(s.components(separatedBy: args.first?.s ?? "").map { .str($0) })
+    case "slice", "substring":
+        let n = u.count, a0 = Int(args.first?.n ?? 0), b0 = args.count > 1 ? Int(args[1].n) : n
+        let lo = a0 < 0 ? max(0, n + a0) : min(n, a0), hi = b0 < 0 ? max(0, n + b0) : min(n, b0)
+        return .str(lo < hi ? String(utf16CodeUnits: Array(u[lo..<hi]), count: hi - lo) : "")
+    case "padStart":
+        let w = Int(args.first?.n ?? 0), p = args.count > 1 ? args[1].s : " "
+        var out = s; while out.utf16.count < w { out = p + out }; return .str(String(out.suffix(max(w, s.count))))
+    case "repeat": return .str(String(repeating: s, count: max(0, Int(args.first?.n ?? 0))))
+    default: fatalError("js2swift: no string method \(m)")
+    }
+}
+
+// ---------------------------------------------------------------- operators on dynamic values
+func jsStrictEq(_ a: JS, _ b: JS) -> Bool {
+    switch (a, b) {
+    case (.undefined, .undefined), (.null, .null): return true
+    case (.num(let x), .num(let y)): return x == y
+    case (.str(let x), .str(let y)): return x == y
+    case (.bool(let x), .bool(let y)): return x == y
+    case (.obj(let x), .obj(let y)): return x === y
+    case (.arr(let x), .arr(let y)): return x === y
+    case (.nums(let x), .nums(let y)): return x === y
+    case (.map(let x), .map(let y)): return x === y
+    default: return false
+    }
+}
+func jsLooseEq(_ a: JS, _ b: JS) -> Bool {
+    if a.isNullish || b.isNullish { return a.isNullish && b.isNullish }
+    switch (a, b) {
+    case (.num, .str), (.str, .num), (.bool, _), (_, .bool): return a.n == b.n
+    default: return jsStrictEq(a, b)
+    }
+}
+func + (a: JS, b: JS) -> JS {
+    if case .num(let x) = a, case .num(let y) = b { return .num(x + y) }
+    func prim(_ v: JS) -> Bool { switch v { case .str, .obj, .arr, .nums, .map: return true; default: return false } }
+    if prim(a) || prim(b) { return .str(a.s + b.s) }
+    return .num(a.n + b.n)
+}
+func jsLess(_ a: JS, _ b: JS) -> Bool { if case .str(let x) = a, case .str(let y) = b { return x < y }; return a.n < b.n }
+// a || b, a && b, a ?? b keep the value, as in JS
+@inline(__always) func jsOr(_ a: JS, _ b: @autoclosure () -> JS) -> JS { a.truthy ? a : b() }
+@inline(__always) func jsAnd(_ a: JS, _ b: @autoclosure () -> JS) -> JS { a.truthy ? b() : a }
+@inline(__always) func jsNullish(_ a: JS, _ b: @autoclosure () -> JS) -> JS { a.isNullish ? b() : a }
+@inline(__always) func jsOrN(_ a: Double, _ b: @autoclosure () -> Double) -> Double { jsTruthy(a) ? a : b() }
+@inline(__always) func jsAndN(_ a: Double, _ b: @autoclosure () -> Double) -> Double { jsTruthy(a) ? b() : a }
+@discardableResult @inline(__always) func jsPostInc(_ v: inout Double) -> Double { let o = v; v += 1; return o }
+@discardableResult @inline(__always) func jsPostDec(_ v: inout Double) -> Double { let o = v; v -= 1; return o }
+@discardableResult @inline(__always) func jsPreInc(_ v: inout Double) -> Double { v += 1; return v }
+@discardableResult @inline(__always) func jsPreDec(_ v: inout Double) -> Double { v -= 1; return v }
+// a JS for-of over any iterable value
+func jsIter(_ v: JS) -> [JS] {
+    switch v {
+    case .arr(let a): return a.a
+    case .nums(let a): return a.a.map { .num($0) }
+    case .str(let s): return s.map { .str(String($0)) }
+    case .map(let m): return m.isSet ? m.order.map { $0.v } : m.order.map { .array([$0.v, m.d[$0] ?? .undefined]) }
+    default: return []
+    }
+}
+func jsKeys(_ v: JS) -> [String] {
+    switch v {
+    case .obj(let o): return o.keys
+    case .arr(let a): return a.a.indices.map { String($0) }
+    case .nums(let a): return a.a.indices.map { String($0) }
+    default: return []
+    }
+}
+func jsAtob(_ s: String) -> String {
+    guard let d = Data(base64Encoded: s, options: .ignoreUnknownCharacters) else { return "" }
+    return String(d.map { Character(Unicode.Scalar($0)) })
+}
+
+// named arithmetic: the translator writes these instead of + - * / so long expressions type-check at once
+@inline(__always) func jsAdd(_ a: Double, _ b: Double) -> Double { a + b }
+@inline(__always) func jsSub(_ a: Double, _ b: Double) -> Double { a - b }
+@inline(__always) func jsMul(_ a: Double, _ b: Double) -> Double { a * b }
+@inline(__always) func jsDiv(_ a: Double, _ b: Double) -> Double { a / b }
+@inline(__always) func jsNeg(_ a: Double) -> Double { -a }
+@inline(__always) func jsPow(_ a: Double, _ b: Double) -> Double { Foundation.pow(a, b) }
+@inline(__always) func jsAddJ(_ a: JS, _ b: JS) -> JS { a + b }
+func jsMaxA(_ a: [Double]) -> Double { var m = -Double.infinity; for v in a { if v.isNaN { return .nan }; if v > m { m = v } }; return m }
+func jsMinA(_ a: [Double]) -> Double { var m = Double.infinity; for v in a { if v.isNaN { return .nan }; if v < m { m = v } }; return m }
+func jsHypotA(_ a: [Double]) -> Double { var s = 0.0; for v in a { s += v * v }; return s.squareRoot() }
+func jsNumsRange(_ n: Double) -> JSNums { JSNums((0..<max(0, Int(n))).map(Double.init)) }
+
+// the browser's global object (self, window): a host can put data on it before running translated code
+let jsGlobal = JS.object([])
+extension JSMap {
+    convenience init(set: Bool) { self.init(); isSet = set }
+}

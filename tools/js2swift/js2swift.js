@@ -1,0 +1,1140 @@
+#!/usr/bin/env node
+// js2swift: turns the game's JavaScript (Islander and the Phosphor engine) into Swift for the iOS app.
+//
+//   node tools/js2swift/js2swift.js <units.json> <out dir> [--report report.txt]
+//
+// units.json lists what to translate: a JS file and the factory function in it ("core" in terrain.js), and the
+// Swift class name to give it. Every top-level declaration inside the factory becomes a member of that class.
+//
+// How it works:
+//   1. acorn parses the JS; every identifier is resolved to its declaration (block scope, hoisting, closures).
+//   2. Type inference runs to a fixed point over all units together: a variable, parameter or return value that
+//      only ever holds numbers becomes a Swift Double; arrays that only hold numbers (and typed arrays) become
+//      JSNums; functions called only with numbers get typed parameters. Anything else is a JS value
+//      (Phosphor/JSPort/JSRuntime.swift) that follows JavaScript's own rules, so nothing is guessed.
+//   3. Swift is written out. Calls into the browser and the language (Math, typed arrays, Map, strings) come from
+//      the mapping table in mappings.js, which is where new library functions and classes get their Swift form.
+// Anything the translator cannot express is written as a fatalError naming the JS line, and listed in the report,
+// so an update to the game never fails silently.
+
+'use strict';
+const fs = require('fs'), path = require('path');
+const acorn = require('./vendor/acorn.js');
+const MAP = require('./mappings.js');
+
+// ------------------------------------------------------------------ types
+// k: num | bool | js | nums | void | any | earr (an empty array literal, decided by what is pushed into it) | unit
+const T = {
+    num: { k: 'num' }, bool: { k: 'bool' }, js: { k: 'js' }, nums: { k: 'nums' }, void: { k: 'void' }, any: { k: 'any' }, earr: { k: 'earr' },
+};
+const unitT = name => ({ k: 'unit', name });
+function join(a, b) {
+    if (!a || a.k === 'any') return b;
+    if (!b || b.k === 'any') return a;
+    if (a.k === b.k && (a.k !== 'unit' || a.name === b.name)) return a;
+    if (a.k === 'earr' && b.k === 'nums' || a.k === 'nums' && b.k === 'earr') return T.nums;
+    if (a.k === 'void' || b.k === 'void') return T.js;     // returns a value on some paths only: undefined elsewhere
+    return T.js;
+}
+class TV {                                  // a type variable
+    constructor(why) { this.t = T.any; this.why = why; }
+    add(t) { const n = join(this.t, t); if (n !== this.t && n.k !== this.t.k) { this.t = n; changed = true; } else if (n !== this.t) this.t = n; }
+    get k() { return this.t.k; }
+}
+let changed = false;
+const fin = t => t.k === 'any' ? T.js : t.k === 'earr' ? T.nums : t;   // what an undecided type becomes
+const swiftType = t => ({ num: 'Double', bool: 'Bool', js: 'JS', nums: 'JSNums', void: 'Void', any: 'JS', earr: 'JSNums', unit: t.name })[t.k];
+
+// ------------------------------------------------------------------ names
+const SWIFT_KEYWORDS = new Set(('associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private ' +
+    'precedencegroup protocol public rethrows static struct subscript typealias var break case catch continue default defer do else fallthrough ' +
+    'for guard if in repeat return throw switch where while Any as await false is nil self Self super throws true try Type Protocol').split(' '));
+// names the emitted code calls: a JS variable with one of these names is renamed so it cannot shadow them
+const RESERVED = new Set(('floor ceil round abs sqrt exp log log2 log10 sin cos tan asin acos atan atan2 pow fmod min max hypot sinh cosh tanh ' +
+    'JS JSNums JSObject JSArray JSMap Double Bool Int String print fatalError Float stride').split(' ').concat(Object.keys(globalThis)));
+function swiftName(n) {
+    if (RESERVED.has(n)) return n + '_';
+    if (SWIFT_KEYWORDS.has(n)) return '`' + n + '`';
+    return n.replace(/\$/g, '_S');
+}
+
+// ------------------------------------------------------------------ diagnostics
+const report = { unsupported: [], units: [] };
+let curFile = '';
+function unsupported(node, what) {
+    const line = node && node.loc ? node.loc.start.line : 0;
+    report.unsupported.push(`${curFile}:${line}: ${what}`);
+    return { code: `{ () -> JS in fatalError("js2swift: ${what.replace(/"/g, "'")} (${path.basename(curFile)}:${line})") }()`, t: T.js };
+}
+
+// ------------------------------------------------------------------ scopes and bindings
+let bindingId = 0;
+class Binding {
+    constructor(name, kind, node, scope) {
+        this.id = ++bindingId; this.name = name; this.kind = kind; this.node = node; this.scope = scope;
+        this.tv = new TV(name); this.fn = null; this.assigns = 0; this.escapes = false; this.propSet = false; this.swift = null;
+        this.unit = null;       // a binding that holds another unit's instance (a factory parameter)
+        this.member = false;    // a top-level binding of a unit: a member of the Swift class
+    }
+}
+class Scope {
+    constructor(parent, fnScope, node) { this.parent = parent; this.vars = new Map(); this.fnScope = fnScope || this; this.node = node; this.all = parent ? null : []; }
+    declare(name, kind, node) {
+        const target = kind === 'var' || kind === 'function' && this.fnScope === this ? this.fnScope : this;
+        let b = target.vars.get(name);
+        if (!b) { b = new Binding(name, kind, node, target); target.vars.set(name, b); }
+        return b;
+    }
+    lookup(name) { for (let s = this; s; s = s.parent) { const b = s.vars.get(name); if (b) return b; } return null; }
+}
+
+// walk a node's children
+function children(n) {
+    const out = [];
+    for (const k in n) {
+        if (k === 'loc' || k === 'start' || k === 'end' || k === '_scope' || k === '_fn' || k === '_b' || k === 'range') continue;
+        const v = n[k];
+        if (Array.isArray(v)) { for (const x of v) if (x && typeof x.type === 'string') out.push(x); }
+        else if (v && typeof v.type === 'string') out.push(v);
+    }
+    return out;
+}
+
+// function info: params, return type, the bindings it owns
+class Fn {
+    constructor(node, scope, name) {
+        this.node = node; this.scope = scope; this.name = name; this.params = []; this.ret = new TV('ret ' + name);
+        this.hasReturnValue = false; this.hasBareReturn = false; this.bindings = [];
+        this.dynamic = false;   // called through a JS value somewhere: parameters arrive as JS
+        this.isArrowExpr = node.type === 'ArrowFunctionExpression' && node.expression;
+    }
+}
+
+function patternNames(p, out) {
+    if (!p) return out;
+    if (p.type === 'Identifier') out.push(p);
+    else if (p.type === 'ArrayPattern') p.elements.forEach(e => patternNames(e, out));
+    else if (p.type === 'ObjectPattern') p.properties.forEach(q => patternNames(q.type === 'RestElement' ? q.argument : q.value, out));
+    else if (p.type === 'AssignmentPattern') patternNames(p.left, out);
+    else if (p.type === 'RestElement') patternNames(p.argument, out);
+    return out;
+}
+
+// pass 1: declare everything, attach scopes and function infos, resolve identifiers
+function analyse(root, rootScope) {
+    const fns = [];
+    function declareBlock(stmts, scope) {         // hoisting: function declarations and vars first
+        for (const s of stmts) {
+            if (s.type === 'FunctionDeclaration') { const b = scope.declare(s.id.name, 'function', s); b.fnNode = s; }
+            if (s.type === 'ClassDeclaration') scope.declare(s.id.name, 'class', s);
+            if (s.type === 'VariableDeclaration') for (const d of s.declarations) for (const id of patternNames(d.id, [])) {
+                const b = scope.declare(id.name, s.kind, d);
+                if (s.kind === 'const' && d.id.type === 'Identifier' && d.init && /FunctionExpression|ArrowFunctionExpression/.test(d.init.type)) b.fnNode = d.init;
+            }
+        }
+        // var declarations nested in blocks are function-scoped
+        if (scope.fnScope === scope) (function deep(ns) {
+            for (const n of ns) {
+                if (!n || /Function/.test(n.type)) continue;
+                if (n.type === 'VariableDeclaration' && n.kind === 'var') for (const d of n.declarations) for (const id of patternNames(d.id, [])) scope.declare(id.name, 'var', d);
+                deep(children(n));
+            }
+        })(stmts.flatMap(children));
+    }
+    function fnOf(node, scope, name) {
+        const fs_ = new Scope(scope, null, node); fs_.fnScope = fs_;
+        const F = new Fn(node, fs_, name); node._fn = F; fns.push(F);
+        for (const p of node.params) {
+            const ids = patternNames(p, []);
+            if (p.type === 'Identifier' || p.type === 'AssignmentPattern' && p.left.type === 'Identifier') {
+                const id = p.type === 'Identifier' ? p : p.left;
+                const b = fs_.declare(id.name, 'param', p); F.params.push(b);
+            } else { for (const id of ids) fs_.declare(id.name, 'let', p); F.params.push(null); F.destructured = true; }
+        }
+        for (const p of node.params) { for (const id of patternNames(p, [])) id._b = fs_.lookup(id.name); visitPatternDefaults(p, fs_); }
+        if (node.body.type === 'BlockStatement') { declareBlock(node.body.body, fs_); node.body._scope = fs_; visitAll(node.body.body, fs_); }
+        else visit(node.body, fs_);
+        return F;
+    }
+    function visitAll(ns, scope) { for (const n of ns) visit(n, scope); }
+    function visit(n, scope) {
+        if (!n) return;
+        switch (n.type) {
+            case 'FunctionDeclaration': fnOf(n, scope, n.id.name); return;
+            case 'FunctionExpression': case 'ArrowFunctionExpression': fnOf(n, scope, n.id ? n.id.name : '(anon)'); return;
+            case 'BlockStatement': {
+                if (n._scope) { visitAll(n.body, n._scope); return; }
+                const s = new Scope(scope, scope.fnScope, n); n._scope = s; declareBlock(n.body, s); visitAll(n.body, s); return;
+            }
+            case 'ForStatement': case 'ForOfStatement': case 'ForInStatement': {
+                const s = new Scope(scope, scope.fnScope, n); n._scope = s;
+                const init = n.init || n.left;
+                if (init && init.type === 'VariableDeclaration') declareBlock([init], s);
+                children(n).forEach(c => visit(c, s)); return;
+            }
+            case 'CatchClause': { const s = new Scope(scope, scope.fnScope, n); n._scope = s; if (n.param) for (const id of patternNames(n.param, [])) s.declare(id.name, 'let', n); visit(n.body, s); return; }
+            case 'Identifier': n._b = scope.lookup(n.name); return;
+            case 'MemberExpression': visit(n.object, scope); if (n.computed) visit(n.property, scope); return;
+            case 'Property': if (n.computed) visit(n.key, scope); visit(n.value, scope); return;
+            case 'MethodDefinition': visit(n.value, scope); return;
+            case 'LabeledStatement': visit(n.body, scope); return;
+            case 'BreakStatement': case 'ContinueStatement': return;
+            case 'VariableDeclarator': {
+                for (const id of patternNames(n.id, [])) id._b = scope.lookup(id.name);
+                visitPatternDefaults(n.id, scope); visit(n.init, scope); return;
+            }
+            default: children(n).forEach(c => visit(c, scope));
+        }
+    }
+    function visitPatternDefaults(p, scope) {
+        if (!p) return;
+        if (p.type === 'AssignmentPattern') { visit(p.right, scope); visitPatternDefaults(p.left, scope); }
+        else if (p.type === 'ArrayPattern') p.elements.forEach(e => visitPatternDefaults(e, scope));
+        else if (p.type === 'ObjectPattern') p.properties.forEach(q => visitPatternDefaults(q.value || q.argument, scope));
+        else if (p.type === 'Identifier') p._b = scope.lookup(p.name);
+    }
+    if (root.type === 'BlockStatement') { declareBlock(root.body, rootScope); root._scope = rootScope; visitAll(root.body, rootScope); }
+    return fns;
+}
+
+// ------------------------------------------------------------------ inference
+// Expression types are computed from the current type variables; constraints are added as we go. The whole
+// program is walked again until nothing changes.
+let UNITS = [];                     // { name, F (the factory Fn), scope, members: Map name -> Binding }
+const unitByName = n => UNITS.find(u => u.name === n);
+
+function bindingFn(b) { return b && b.fnNode && b.assigns === 0 ? b.fnNode._fn : null; }
+// the function a callee expression names: a local function, or a member of another unit (C.hash)
+function calleeFn(c) {
+    if (c.type === 'Identifier') return bindingFn(c._b);
+    if (c.type === 'MemberExpression' && !c.computed && c.object.type === 'Identifier' && c.object._b && c.object._b.unit) {
+        const u = unitByName(c.object._b.unit), b = u && u.scope.vars.get(c.property.name);
+        return bindingFn(b);
+    }
+    return null;
+}
+
+function markEscape(F) {                       // the function is used as a value: it can be called with anything
+    if (!F || F.dynamic) return;
+    F.dynamic = true; changed = true;
+    for (const p of F.params) if (p) addArg(p, T.js);
+}
+
+function infer(n) {                          // returns a type
+    if (!n) return T.js;
+    switch (n.type) {
+        case 'Literal':
+            if (typeof n.value === 'number') return T.num;
+            if (typeof n.value === 'boolean') return T.bool;
+            return T.js;
+        case 'TemplateLiteral': n.expressions.forEach(infer); return T.js;
+        case 'Identifier': {
+            const b = n._b;
+            if (!b) { if (n.name === 'undefined') return T.js; if (n.name === 'NaN' || n.name === 'Infinity') return T.num; return T.js; }
+            if (b.unit) return unitT(b.unit);
+            const F = bindingFn(b);
+            if (F) { markEscape(F); b.escapes = true; return T.js; }   // a function used as a value
+            return b.tv.t;
+        }
+        case 'ThisExpression': return T.js;
+        case 'ArrayExpression': {
+            if (n.elements.length === 0) return T.earr;
+            let allNum = true;
+            for (const e of n.elements) {
+                if (!e) { allNum = false; continue; }
+                if (e.type === 'SpreadElement') { const t = infer(e.argument); const m = spreadRange(e.argument); if (!(t.k === 'nums' || m)) allNum = false; continue; }
+                const t = infer(e); if (t.k !== 'num') allNum = false;
+            }
+            return allNum ? T.nums : T.js;
+        }
+        case 'ObjectExpression': n.properties.forEach(p => p.type === 'SpreadElement' ? infer(p.argument) : (p.computed && infer(p.key), infer(p.value))); return T.js;
+        case 'FunctionExpression': case 'ArrowFunctionExpression': inferFn(n._fn); markEscape(n._fn); return T.js;
+        case 'UnaryExpression': {
+            const t = infer(n.argument);
+            if (n.operator === '!') return T.bool;
+            if (n.operator === 'typeof') return T.js;
+            if (n.operator === 'void') return T.js;
+            if (n.operator === 'delete') return T.bool;
+            return T.num;                           // - + ~
+        }
+        case 'UpdateExpression': assignTo(n.argument, T.num); return T.num;
+        case 'BinaryExpression': {
+            const a = infer(n.left), b = infer(n.right);
+            if (/^(==|!=|===|!==|<|>|<=|>=|instanceof|in)$/.test(n.operator)) return T.bool;
+            if (n.operator === '+' && (a.k === 'any' || b.k === 'any')) return T.any;   // not known yet
+            if (n.operator === '+') return a.k === 'num' && b.k === 'num' || a.k === 'num' && b.k === 'bool' || a.k === 'bool' && b.k === 'num' ? T.num
+                : (a.k === 'bool' && b.k === 'bool' ? T.num : T.js);
+            return T.num;
+        }
+        case 'LogicalExpression': {
+            const a = infer(n.left), b = infer(n.right);
+            if (n.operator === '??') return a.k === 'num' ? T.num : join(a.k === 'any' ? T.js : a, b) && (a.k === b.k ? a : T.js);
+            if (a.k === b.k && (a.k === 'num' || a.k === 'bool')) return a;
+            return T.js;
+        }
+        case 'ConditionalExpression': { infer(n.test); const a = infer(n.consequent), b = infer(n.alternate); return a.k === b.k && a.k !== 'any' ? a : (a.k === 'any' ? b : b.k === 'any' ? a : (a.k === 'earr' && b.k === 'nums' || b.k === 'earr' && a.k === 'nums' ? T.nums : T.js)); }
+        case 'AssignmentExpression': {
+            const r = infer(n.right);
+            if (n.operator === '=') { assignTo(n.left, r); return r; }
+            if (n.operator === '+=' ) { const l = infer(n.left); const t = l.k === 'num' && r.k === 'num' ? T.num : T.js; assignTo(n.left, t); return t; }
+            if (n.operator === '||=' || n.operator === '&&=' || n.operator === '??=') { const l = infer(n.left); assignTo(n.left, l.k === r.k ? r : T.js); return T.js; }
+            assignTo(n.left, T.num); return T.num;
+        }
+        case 'SequenceExpression': { let t = T.js; for (const e of n.expressions) t = infer(e); return t; }
+        case 'MemberExpression': {
+            const o = infer(n.object);
+            if (n.computed) infer(n.property);
+            const prop = !n.computed ? n.property.name : null;
+            if (o.k === 'unit') { const u = unitByName(o.name), b = u && u.scope.vars.get(prop); if (!b) return T.js; const F = bindingFn(b); if (F) { markEscape(F); return T.js; } return b.tv.t; }
+            const m = MAP.member(n.object, prop, o, n);
+            if (m) return m.t;
+            if (o.k === 'nums') return prop === 'length' ? T.num : (n.computed ? T.num : T.js);
+            return T.js;
+        }
+        case 'CallExpression': return inferCall(n);
+        case 'NewExpression': { n.arguments.forEach(infer); const m = MAP.construct(n, n.arguments.map(a => a.type === 'SpreadElement' ? T.js : typeOfCached(a))); return m ? m.t : T.js; }
+        case 'SpreadElement': infer(n.argument); return T.js;
+        case 'ChainExpression': return infer(n.expression) && T.js;
+        default: children(n).forEach(infer); return T.js;
+    }
+}
+const typeOfCached = n => infer(n);
+function spreadRange(a) {     // [...Array(n).keys()]
+    return a.type === 'CallExpression' && a.callee.type === 'MemberExpression' && a.callee.property.name === 'keys' && a.arguments.length === 0
+        && a.callee.object.type === 'CallExpression' && a.callee.object.callee.type === 'Identifier' && a.callee.object.callee.name === 'Array';
+}
+
+function assignTo(target, t) {
+    if (target.type === 'Identifier') {
+        const b = target._b; if (!b) return;
+        b.tv.add(t);
+        return;
+    }
+    if (target.type === 'MemberExpression') {
+        const o = infer(target.object);
+        if (target.computed) infer(target.property);
+        if (target.object.type === 'Identifier' && target.object._b) {
+            const b = target.object._b;
+            if (bindingFn(b)) { b.propSet = true; markEscape(bindingFn(b)); }
+            else if ((o.k === 'earr' || o.k === 'nums') && !b.typedArr) { if (target.computed && (t.k === 'num' || t.k === 'bool')) b.tv.add(T.nums); else b.tv.add(T.js); }
+        }
+        return;
+    }
+    if (target.type === 'ArrayPattern' || target.type === 'ObjectPattern') for (const id of patternNames(target, [])) if (id._b) id._b.tv.add(T.js);
+}
+
+function inferCall(n) {
+    const c = n.callee;
+    const argT = n.arguments.map(a => a.type === 'SpreadElement' ? (infer(a.argument), T.js) : infer(a));
+    // a known function: typed call
+    const F = calleeFn(c);
+    if (F) {
+        if (c.type === 'Identifier' && c._b) c._b.called = true;
+        F.params.forEach((p, i) => { if (!p) return; addArg(p, i < argT.length ? argT[i] : paramDefaultT(F, i)); });
+        if (n.arguments.some(a => a.type === 'SpreadElement')) markEscape(F);
+        inferFn(F);
+        return F.hasReturnValue ? F.ret.t : T.void;
+    }
+    // the mapping table: Math.floor, arr.push, ...
+    if (c.type === 'MemberExpression') {
+        const o = infer(c.object);
+        if (c.computed) infer(c.property);
+        const m = MAP.call(c.object, c.computed ? null : c.property.name, o, argT, n);
+        if (m) {
+            if (m.pushInto && c.object.type === 'Identifier' && c.object._b) c.object._b.tv.add(m.pushInto);
+            return m.t;
+        }
+        n.arguments.forEach(a => { const f = a._fn || (a.type === 'Identifier' && bindingFn(a._b)); if (f) markEscape(f); });
+        return T.js;
+    }
+    const g = c.type === 'Identifier' && !c._b ? MAP.global(c.name, argT, n) : null;
+    if (g) return g.t;
+    infer(c);
+    return T.js;
+}
+// A parameter handed JS values (by Swift callers of the API, by JS callers of an escaping function, or by a call
+// that passes a JS value) is still a Double when every use of it in its function would turn it into a number
+// anyway, and at least one use is plainly arithmetic. The JS value is converted once, at the call. These are
+// decided after the other types settle (numericUses), since a use like a + b depends on b's type.
+function addArg(p, t) {
+    if (t.k === 'js') { if (!p.weakJs) { p.weakJs = true; changed = true; } return; }
+    p.tv.add(t);
+}
+function collectRefs(root) {
+    (function walk(n, parent) {
+        if (!n || typeof n !== 'object') return;
+        if (n.type === 'Identifier' && n._b && n._b.kind === 'param' && parent && !(parent.type === 'VariableDeclarator' && parent.id === n) && !(/Function/.test(parent.type) && parent.params.includes(n)) && !(parent.type === 'AssignmentPattern' && parent.left === n)) (n._b.refs || (n._b.refs = [])).push([n, parent]);
+        for (const c of children(n)) walk(c, n);
+    })(root, null);
+}
+const MATH_FN = n => n.type === 'MemberExpression' && n.object.type === 'Identifier' && n.object.name === 'Math' && !n.object._b;
+function numericUses(b) {
+    let strict = 0;
+    const tk = x => fin(infer(x)).k;
+    for (const [n, P] of b.refs || []) {
+        const u = useKind(n, P, tk);
+        if (u === 'block') return false;
+        if (u === 'strict') strict++;
+    }
+    return strict > 0 || b.tv.t.k === 'num';
+}
+// one use of a parameter: 'strict' (it is plainly a number here), 'neutral' (a number works the same here),
+// 'block' (it may be something else here)
+function useKind(n, P, tk) {
+    const other = P.left === n ? P.right : P.left;
+    const strLit = x => x && (x.type === 'Literal' && typeof x.value === 'string' || x.type === 'TemplateLiteral');
+    switch (P.type) {
+        case 'BinaryExpression':
+            if (/^(-|\*|\/|%|\*\*|\||&|\^|<<|>>|>>>)$/.test(P.operator)) return 'strict';
+            if (P.operator === '+') return tk(other) === 'num' || tk(other) === 'bool' ? 'strict' : strLit(other) ? 'neutral' : 'block';
+            if (/^(<|>|<=|>=)$/.test(P.operator)) return tk(other) === 'num' ? 'strict' : 'neutral';
+            if (/^(===|!==)$/.test(P.operator)) return 'neutral';
+            if (/^(==|!=)$/.test(P.operator)) return tk(other) === 'num' ? 'neutral' : 'block';
+            return 'block';
+        case 'UnaryExpression': return P.operator === '!' ? 'neutral' : /^[-+~]$/.test(P.operator) ? 'strict' : 'block';
+        case 'UpdateExpression': return 'strict';
+        case 'AssignmentExpression':
+            if (P.left === n) return P.operator === '=' ? (tk(P.right) === 'num' ? 'neutral' : 'block') : (P.operator !== '+=' || tk(P.right) === 'num' ? 'strict' : 'block');
+            if (P.left.type === 'MemberExpression') return 'neutral';           // stored on an object or into an array
+            return P.left.type === 'Identifier' && P.left._b && /num|any/.test(P.left._b.tv.t.k) ? 'neutral' : 'block';
+        case 'VariableDeclarator': return /num|any/.test(P.id._b ? P.id._b.tv.t.k : 'js') ? 'neutral' : 'block';
+        case 'IfStatement': case 'WhileStatement': case 'DoWhileStatement': return 'neutral';
+        case 'ForStatement': return P.test === n ? 'neutral' : 'block';
+        case 'ConditionalExpression': return P.test === n ? 'neutral' : 'block';
+        case 'LogicalExpression': return P.operator !== '??' && P.left === n ? 'neutral' : 'block';
+        case 'Property': return P.value === n ? 'neutral' : 'block';
+        case 'ArrayExpression': return 'neutral';
+        case 'MemberExpression': return P.computed && P.property === n ? (/nums|earr/.test(infer(P.object).k) ? 'strict' : 'neutral') : 'block';
+        case 'CallExpression': {
+            if (P.callee === n) return 'block';
+            if (MATH_FN(P.callee)) return 'strict';
+            const F = calleeFn(P.callee), k = P.arguments.indexOf(n), q = F && F.params[k];
+            if (q && fin(q.tv.t).k === 'num') return 'neutral';
+            if (q && q.weakJs && q.tv.t.k === 'any') return 'neutral';              // decided with that one
+            return 'block';
+        }
+        default: return 'block';
+    }
+}
+function paramDefaultT(F, i) {
+    const p = F.node.params[i];
+    if (p && p.type === 'AssignmentPattern') return infer(p.right);
+    return T.js;                // missing argument: undefined
+}
+
+const inferring = new Set();
+function inferFn(F) {
+    if (!F || inferring.has(F)) return;
+    inferring.add(F);
+    F.node.params.forEach((p, i) => { if (p.type === 'AssignmentPattern' && F.params[i]) F.params[i].tv.add(infer(p.right)); });
+    if (F.isArrowExpr) { const t = infer(F.node.body); F.hasReturnValue = true; F.ret.add(t); }
+    else inferStmts(F.node.body.body, F);
+    if (F.hasReturnValue && F.hasBareReturn) F.ret.add(T.js);
+    inferring.delete(F);
+}
+function inferStmts(ss, F) { for (const s of ss) inferStmt(s, F); }
+function inferStmt(s, F) {
+    if (!s) return;
+    switch (s.type) {
+        case 'VariableDeclaration':
+            for (const d of s.declarations) {
+                if (d.id.type === 'Identifier') {
+                    const b = d.id._b;
+                    if (b && b.fnNode === d.init) { inferFn(d.init._fn); continue; }
+                    if (d.init && d.init.type === 'NewExpression' && /^(Float|Int|Uint)\w*Array$/.test(d.init.callee.name || '')) b.typedArr = true;   // stores always become numbers
+                    if (d.init) b.tv.add(infer(d.init)); else b.tv.add(s.kind === 'var' ? T.any : T.any);
+                } else { if (d.init) infer(d.init); for (const id of patternNames(d.id, [])) if (id._b) id._b.tv.add(destructT(d.id, id, d.init)); }
+            }
+            return;
+        case 'FunctionDeclaration': inferFn(s._fn); return;
+        case 'ReturnStatement': if (F.isUnit) { return; } if (s.argument) { F.hasReturnValue = true; F.ret.add(infer(s.argument)); } else F.hasBareReturn = true; return;
+        case 'ExpressionStatement': infer(s.expression); return;
+        case 'IfStatement': infer(s.test); inferStmt(s.consequent, F); inferStmt(s.alternate, F); return;
+        case 'BlockStatement': inferStmts(s.body, F); return;
+        case 'ForStatement': inferStmt(s.init && s.init.type === 'VariableDeclaration' ? s.init : null, F); if (s.init && s.init.type !== 'VariableDeclaration') infer(s.init);
+            infer(s.test); infer(s.update); inferStmt(s.body, F); return;
+        case 'ForOfStatement': case 'ForInStatement': {
+            const o = infer(s.right);
+            const elT = s.type === 'ForInStatement' ? T.js : o.k === 'nums' ? T.num : T.js;
+            const left = s.left.type === 'VariableDeclaration' ? s.left.declarations[0].id : s.left;
+            if (left.type === 'Identifier') assignTo(left, elT); else for (const id of patternNames(left, [])) if (id._b) id._b.tv.add(T.js);
+            inferStmt(s.body, F); return;
+        }
+        case 'WhileStatement': case 'DoWhileStatement': infer(s.test); inferStmt(s.body, F); return;
+        case 'LabeledStatement': inferStmt(s.body, F); return;
+        case 'TryStatement': inferStmt(s.block, F); if (s.handler) { for (const id of patternNames(s.handler.param, [])) if (id._b) id._b.tv.add(T.js); inferStmt(s.handler.body, F); } inferStmt(s.finalizer, F); return;
+        case 'SwitchStatement': infer(s.discriminant); for (const c of s.cases) { if (c.test) infer(c.test); inferStmts(c.consequent, F); } return;
+        case 'ThrowStatement': infer(s.argument); return;
+        case 'ClassDeclaration': report.unsupported.push(`${curFile}:${s.loc.start.line}: class ${s.id.name} (classes are mapped by hand for now)`); return;
+        default: return;
+    }
+}
+function destructT(pattern, id, init) {
+    if (!init) return T.js;
+    const t = infer(init);
+    if (pattern.type === 'ArrayPattern' && t.k === 'nums' && pattern.elements.every(e => e && e.type === 'Identifier')) return T.num;
+    return T.js;
+}
+
+// ------------------------------------------------------------------ emission
+const IND = '    ';
+let tmpN = 0;
+const tmp = p => `${p || '_t'}${++tmpN}`;
+function num(v) {
+    if (Number.isNaN(v)) return 'Double.nan';
+    if (!Number.isFinite(v)) return v > 0 ? 'Double.infinity' : '-Double.infinity';
+    let s = String(v);
+    if (!/[.e]/.test(s)) s += '.0';
+    return s.startsWith('-') ? `(${s})` : s;
+}
+function str(s) { return 'JS.str(' + JSON.stringify(s).replace(/\\u([0-9a-fA-F]{4})/g, '\\u{$1}') + ')'; }
+function swiftStrLit(s) { return JSON.stringify(s).replace(/\\u([0-9a-fA-F]{4})/g, '\\u{$1}'); }
+
+// convert code of type `from` to type `to`
+function conv(e, to) {
+    const from = fin(e.t), t = fin(to);
+    if (from.k === t.k && (from.k !== 'unit' || from.name === t.name)) return e.code;
+    const c = e.code;
+    switch (t.k) {
+        case 'num': return from.k === 'js' ? `${paren(c)}.n` : from.k === 'bool' ? `(${c} ? 1.0 : 0.0)` : from.k === 'void' ? `{ ${c}; return Double.nan }()` : `${paren(c)}.length`;
+        case 'bool': return from.k === 'num' ? `jsTruthy(${c})` : from.k === 'js' ? `${paren(c)}.truthy` : from.k === 'nums' ? 'true' : `{ ${c}; return false }()`;
+        case 'js': return from.k === 'num' ? `JS.num(${c})` : from.k === 'bool' ? `JS.bool(${c})` : from.k === 'nums' ? `JS.nums(${c})` : from.k === 'void' ? `{ ${c}; return JS.undefined }()` : `JS.undefined /* ${from.k} */`;
+        case 'nums': return from.k === 'js' ? `${paren(c)}.asNums` : `JSNums()`;
+        case 'void': return c;
+    }
+    return c;
+}
+const paren = c => /^[\w.]+$|^\(.*\)$|^\w+\(.*\)$/.test(c) && balanced(c) ? c : `(${c})`;
+function balanced(c) { let d = 0; for (const ch of c) { if (ch === '(') d++; else if (ch === ')') { d--; if (d < 0) return false; } } return d === 0 && !(c.startsWith('(') && !wrapsWhole(c)); }
+function wrapsWhole(c) { let d = 0; for (let i = 0; i < c.length; i++) { if (c[i] === '(') d++; else if (c[i] === ')') { d--; if (d === 0 && i < c.length - 1) return false; } } return true; }
+
+function cond(n) {                          // an expression as a Swift Bool
+    if (n.type === 'LogicalExpression' && n.operator !== '??') return `(${cond(n.left)} ${n.operator} ${cond(n.right)})`;
+    if (n.type === 'UnaryExpression' && n.operator === '!') return `!${paren(cond(n.argument))}`;
+    return conv(ex(n), T.bool);
+}
+
+function bindingName(b) {
+    if (!b.swift) b.swift = swiftName(b.name);
+    return b.swift;
+}
+function fnValue(F, b) {                     // a typed function as a JS value
+    if (b && b.propSet) return bindingName(b) + '_v';
+    return wrapFn(F, b ? bindingName(b) : null);
+}
+function wrapFn(F, callName) {
+    // JS.fn { a in ... }: arguments arrive as JS, the typed function is called
+    const args = F.params.map((p, i) => p ? conv({ code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t)) : `(a.count > ${i} ? a[${i}] : JS.undefined)`);
+    const call = `${callName}(${args.join(', ')})`;
+    const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
+    return `JS.fn { [self] a in ${rt.k === 'void' ? call + '; return JS.undefined' : 'return ' + conv({ code: call, t: rt }, T.js)} }`;
+}
+
+function ex(n) {                             // -> { code, t }
+    switch (n.type) {
+        case 'Literal':
+            if (typeof n.value === 'number') return { code: num(n.value), t: T.num };
+            if (typeof n.value === 'boolean') return { code: String(n.value), t: T.bool };
+            if (n.value === null) return { code: 'JS.null', t: T.js };
+            if (typeof n.value === 'string') return { code: str(n.value), t: T.js };
+            if (n.regex) return unsupported(n, 'regular expression');
+            return unsupported(n, 'literal');
+        case 'TemplateLiteral': {
+            let parts = [];
+            n.quasis.forEach((q, i) => { if (q.value.cooked) parts.push(str(q.value.cooked)); if (i < n.expressions.length) parts.push(conv(ex(n.expressions[i]), T.js)); });
+            if (!parts.length) return { code: str(''), t: T.js };
+            if (!n.quasis[0].value.cooked) parts.unshift(str(''));
+            return { code: parts.reduce((a, b) => `jsAddJ(${a}, ${b})`), t: T.js };
+        }
+        case 'Identifier': {
+            const b = n._b;
+            if (!b) {
+                if (n.name === 'undefined') return { code: 'JS.undefined', t: T.js };
+                if (n.name === 'NaN') return { code: 'Double.nan', t: T.num };
+                if (n.name === 'Infinity') return { code: 'Double.infinity', t: T.num };
+                const g = MAP.globalValue(n.name);
+                if (g) return g;
+                return unsupported(n, `unknown global ${n.name}`);
+            }
+            if (b.unit) return { code: bindingName(b), t: unitT(b.unit) };
+            const F = bindingFn(b);
+            if (F) return { code: fnValue(F, b), t: T.js };
+            return { code: bindingName(b), t: fin(b.tv.t) };
+        }
+        case 'ArrayExpression': {
+            const t = infer(n);
+            if (t.k === 'earr') return { code: 'JSNums()', t: T.nums };
+            if (t.k === 'nums') {
+                if (n.elements.length === 1 && n.elements[0].type === 'SpreadElement') {
+                    const a = n.elements[0].argument;
+                    if (spreadRange(a)) return { code: `jsNumsRange(${conv(ex(a.callee.object.arguments[0]), T.num)})`, t: T.nums };
+                    return { code: `JSNums(${paren(conv(ex(a), T.nums))}.a)`, t: T.nums };
+                }
+                if (n.elements.some(e => e.type === 'SpreadElement')) {
+                    const parts = n.elements.map(e => e.type === 'SpreadElement' ? (spreadRange(e.argument) ? `jsNumsRange(${conv(ex(e.argument.callee.object.arguments[0]), T.num)}).a` : `${paren(conv(ex(e.argument), T.nums))}.a`) : `[${conv(ex(e), T.num)}]`);
+                    return { code: `JSNums(${parts.join(' + ')})`, t: T.nums };
+                }
+                return { code: `JSNums([${n.elements.map(e => conv(ex(e), T.num)).join(', ')}])`, t: T.nums };
+            }
+            if (n.elements.some(e => e && e.type === 'SpreadElement')) {
+                const parts = n.elements.map(e => e && e.type === 'SpreadElement' ? `jsIter(${conv(ex(e.argument), T.js)})` : `[${e ? conv(ex(e), T.js) : 'JS.undefined'}]`);
+                return { code: `JS.array(${parts.join(' + ')})`, t: T.js };
+            }
+            return { code: `JS.array([${n.elements.map(e => e ? conv(ex(e), T.js) : 'JS.undefined').join(', ')}])`, t: T.js };
+        }
+        case 'ObjectExpression': {
+            const ps = [];
+            for (const p of n.properties) {
+                if (p.type === 'SpreadElement') return unsupported(n, 'object spread');
+                if (p.computed) return unsupported(n, 'computed object key');
+                const k = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
+                ps.push(`(${swiftStrLit(k)}, ${conv(ex(p.value), T.js)})`);
+            }
+            return { code: `JS.object([${ps.join(', ')}])`, t: T.js };
+        }
+        case 'FunctionExpression': case 'ArrowFunctionExpression': {
+            const F = n._fn;
+            return { code: closureValue(F), t: T.js };
+        }
+        case 'UnaryExpression': {
+            const op = n.operator;
+            if (op === '!') return { code: `!${paren(cond(n.argument))}`, t: T.bool };
+            if (op === 'typeof') return { code: `JS.str(${paren(conv(ex(n.argument), T.js))}.typeOf)`, t: T.js };
+            if (op === 'void') return { code: `{ _ = ${conv(ex(n.argument), T.js)}; return JS.undefined }()`, t: T.js };
+            if (op === 'delete') {
+                const m = n.argument; if (m.type !== 'MemberExpression') return unsupported(n, 'delete');
+                const o = ex(m.object); if (fin(o.t).k !== 'js') return unsupported(n, 'delete on a non-object');
+                return { code: `{ ${paren(o.code)}.asObj?.delete(${memberKey(m)}.s); return true }()`, t: T.bool };
+            }
+            const a = conv(ex(n.argument), T.num);
+            if (op === '-') return { code: `jsNeg(${a})`, t: T.num };
+            if (op === '+') return { code: a, t: T.num };
+            if (op === '~') return { code: `jsBitNot(${a})`, t: T.num };
+            return unsupported(n, 'unary ' + op);
+        }
+        case 'UpdateExpression': {
+            const pre = n.prefix, inc = n.operator === '++';
+            const lv = lvalue(n.argument);
+            if (!lv) return unsupported(n, 'update target');
+            if (lv.t.k === 'num' && lv.inout) return { code: `${pre ? (inc ? 'jsPreInc' : 'jsPreDec') : (inc ? 'jsPostInc' : 'jsPostDec')}(&${lv.code})`, t: T.num, stmt: `${lv.code} ${inc ? '+=' : '-='} 1` };
+            // a JS slot: read, write back
+            const t = tmp();
+            const read = conv({ code: lv.code, t: lv.t }, T.num);
+            return { code: `{ let ${t} = ${read}; ${lv.code} = ${conv({ code: `${t} ${inc ? '+' : '-'} 1`, t: T.num }, lv.t)}; return ${pre ? `${t} ${inc ? '+' : '-'} 1` : t} }()`, t: T.num };
+        }
+        case 'BinaryExpression': return binary(n);
+        case 'LogicalExpression': {
+            const a = ex(n.left), b = ex(n.right), t = infer(n);
+            if (n.operator === '??') { if (fin(a.t).k === 'num') return a; return { code: `jsNullish(${conv(a, T.js)}, ${conv(b, T.js)})`, t: T.js }; }
+            if (t.k === 'bool') return { code: `(${a.code} ${n.operator} ${b.code})`, t: T.bool };
+            if (t.k === 'num') return { code: `${n.operator === '||' ? 'jsOrN' : 'jsAndN'}(${a.code}, ${b.code})`, t: T.num };
+            return { code: `${n.operator === '||' ? 'jsOr' : 'jsAnd'}(${conv(a, T.js)}, ${conv(b, T.js)})`, t: T.js };
+        }
+        case 'ConditionalExpression': {
+            const t = fin(infer(n));
+            return { code: `(${cond(n.test)} ? ${conv(ex(n.consequent), t)} : ${conv(ex(n.alternate), t)})`, t };
+        }
+        case 'AssignmentExpression': {
+            const s = assignment(n);
+            return { code: `{ ${s.stmt}; return ${s.value} }()`, t: s.t, stmt: s.stmt };
+        }
+        case 'SequenceExpression': {
+            const parts = n.expressions.map(ex);
+            const last = parts.pop();
+            return { code: `{ ${parts.map(p => p.stmt || `_ = ${p.code}`).join('; ')}; return ${last.code} }()`, t: last.t };
+        }
+        case 'MemberExpression': return member(n);
+        case 'CallExpression': return call(n);
+        case 'NewExpression': {
+            const args = n.arguments.map(a => a.type === 'SpreadElement' ? null : ex(a));
+            if (args.includes(null)) return unsupported(n, 'spread in new');
+            const m = MAP.construct(n, args.map(a => fin(a.t)), args);
+            if (m && m.code) return m;
+            return unsupported(n, 'new ' + (n.callee.name || '?'));
+        }
+        case 'ChainExpression': return unsupported(n, 'optional chaining');
+        case 'ThisExpression': return unsupported(n, 'this outside a class');
+        default: return unsupported(n, n.type);
+    }
+}
+
+// the language's namespaces (Math.floor, Object.keys): not values of their own, the mapping table writes them
+const NAMESPACES = new Set(['Math', 'Object', 'Array', 'Number', 'String', 'JSON', 'Date', 'performance', 'console']);
+function nsObj(n) { return n.type === 'Identifier' && !n._b && NAMESPACES.has(n.name) ? { code: n.name, t: T.js } : null; }
+function memberKey(m) { return m.computed ? conv(ex(m.property), T.js) : str(m.property.name); }
+
+function member(n) {
+    const prop = n.computed ? null : n.property.name;
+    const o = nsObj(n.object) || ex(n.object), ot = fin(o.t);
+    if (ot.k === 'unit') {
+        const u = unitByName(ot.name), b = u && u.scope.vars.get(prop);
+        if (!b) return unsupported(n, `${ot.name} has no ${prop}`);
+        const F = bindingFn(b);
+        if (F) return { code: wrapFn(F, `${o.code}.${bindingName(b)}`), t: T.js };
+        return { code: `${o.code}.${bindingName(b)}`, t: fin(b.tv.t) };
+    }
+    const m = MAP.member(n.object, prop, ot, n, o, n.computed ? ex(n.property) : null);
+    if (m && m.code) return m;
+    if (ot.k === 'nums') {
+        if (prop === 'length') return { code: `${paren(o.code)}.length`, t: T.num };
+        if (n.computed) return { code: `${paren(o.code)}[${conv(ex(n.property), T.num)}]`, t: T.num };
+        return unsupported(n, `.${prop} of a number array`);
+    }
+    if (ot.k === 'num' || ot.k === 'bool') return { code: `${conv(o, T.js)}[${memberKey(n)}]`, t: T.js };
+    return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : str(prop)}]`, t: T.js };
+}
+// a computed key: numbers index natively (subscript Double), anything else is a JS key
+function numberKey(p) { const e = ex(p); return fin(e.t).k === 'num' ? e.code : conv(e, T.js); }
+
+// an assignable place: { code, t, inout }
+function lvalue(n) {
+    if (n.type === 'Identifier') {
+        const b = n._b; if (!b) return null;
+        return { code: bindingName(b), t: fin(b.tv.t), inout: true };
+    }
+    if (n.type === 'MemberExpression') {
+        const o = ex(n.object), ot = fin(o.t);
+        if (ot.k === 'unit') { const u = unitByName(ot.name), b = u && u.scope.vars.get(n.property.name); return b ? { code: `${o.code}.${bindingName(b)}`, t: fin(b.tv.t), inout: true } : null; }
+        if (ot.k === 'nums') { if (!n.computed) return null; return { code: `${paren(o.code)}[${conv(ex(n.property), T.num)}]`, t: T.num, inout: true }; }
+        if (ot.k === 'js') return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : str(n.property.name)}]`, t: T.js, inout: false };
+        if (n.object.type === 'Identifier' && n.object._b && bindingFn(n.object._b)) return { code: `${bindingName(n.object._b)}_v[${memberKey(n)}]`, t: T.js, inout: false };
+        return null;
+    }
+    return null;
+}
+
+const NUM_OPS = { '-': 'jsSub', '*': 'jsMul', '/': 'jsDiv', '%': 'jsMod', '**': 'jsPow', '|': 'jsBitOr', '&': 'jsBitAnd', '^': 'jsBitXor', '<<': 'jsShl', '>>': 'jsShr', '>>>': 'jsUshr' };
+function binary(n) {
+    const op = n.operator;
+    const a = ex(n.left), b = ex(n.right), at = fin(a.t), bt = fin(b.t);
+    const numeric = t => t.k === 'num' || t.k === 'bool';
+    if (op === '+') {
+        if (numeric(at) && numeric(bt)) return { code: `jsAdd(${conv(a, T.num)}, ${conv(b, T.num)})`, t: T.num };
+        return { code: `jsAddJ(${conv(a, T.js)}, ${conv(b, T.js)})`, t: T.js };
+    }
+    if (NUM_OPS[op]) return { code: `${NUM_OPS[op]}(${conv(a, T.num)}, ${conv(b, T.num)})`, t: T.num };
+    if (/^(<|>|<=|>=)$/.test(op)) {
+        if (at.k === 'js' && bt.k === 'js') { const sw = op === '<' ? `jsLess(${a.code}, ${b.code})` : op === '>' ? `jsLess(${b.code}, ${a.code})` : op === '<=' ? `!jsLess(${b.code}, ${a.code})` : `!jsLess(${a.code}, ${b.code})`; return { code: sw, t: T.bool }; }
+        return { code: `(${conv(a, T.num)} ${op} ${conv(b, T.num)})`, t: T.bool };
+    }
+    if (/^(===|!==|==|!=)$/.test(op)) {
+        const neg = op[0] === '!', strict = op.length === 3;
+        const isNullLit = x => x.type === 'Literal' && x.value === null || x.type === 'Identifier' && x.name === 'undefined' && !x._b;
+        if (!strict && (isNullLit(n.right) || isNullLit(n.left))) {
+            const other = isNullLit(n.right) ? a : b;
+            if (fin(other.t).k !== 'js') return { code: neg ? 'true' : 'false', t: T.bool };
+            return { code: `${neg ? '!' : ''}${paren(other.code)}.isNullish`, t: T.bool };
+        }
+        if (at.k === bt.k && (at.k === 'num' || at.k === 'bool')) return { code: `(${a.code} ${neg ? '!=' : '=='} ${b.code})`, t: T.bool };
+        if (at.k === 'nums' && bt.k === 'nums') return { code: `(${a.code} ${neg ? '!==' : '==='} ${b.code})`, t: T.bool };
+        const f = strict ? 'jsStrictEq' : 'jsLooseEq';
+        return { code: `${neg ? '!' : ''}${f}(${conv(a, T.js)}, ${conv(b, T.js)})`, t: T.bool };
+    }
+    if (op === 'in') return { code: `(${paren(conv(b, T.js))}.asObj?.props[${paren(conv(a, T.js))}.s] != nil)`, t: T.bool };
+    return unsupported(n, 'operator ' + op);
+}
+
+function assignment(n) {
+    const op = n.operator;
+    if (n.left.type === 'ArrayPattern' || n.left.type === 'ObjectPattern') {
+        const t = tmp(), r = ex(n.right);
+        return { stmt: [`let ${t} = ${conv(r, fin(r.t))}`].concat(destructure(n.left, { code: t, t: fin(r.t) })).join('; '), value: t, t: fin(r.t) };
+    }
+    const lv = lvalue(n.left);
+    if (!lv) { const u = unsupported(n, 'assignment target'); return { stmt: `_ = ${u.code}`, value: 'JS.undefined', t: T.js }; }
+    if (op === '=') { const v = conv(ex(n.right), lv.t); return { stmt: `${lv.code} = ${v}`, value: lv.code, t: lv.t }; }
+    if (op === '||=' || op === '&&=' || op === '??=') {
+        const kind = op === '||=' ? `!${paren(conv({ code: lv.code, t: lv.t }, T.bool))}` : op === '&&=' ? conv({ code: lv.code, t: lv.t }, T.bool) : (lv.t.k === 'js' ? `${paren(lv.code)}.isNullish` : 'false');
+        return { stmt: `if ${kind} { ${lv.code} = ${conv(ex(n.right), lv.t)} }`, value: lv.code, t: lv.t };
+    }
+    const bop = op.slice(0, -1);
+    const fake = { type: 'BinaryExpression', operator: bop, left: n.left, right: n.right, loc: n.loc };
+    const v = binary(fake);
+    return { stmt: `${lv.code} = ${conv(v, lv.t)}`, value: lv.code, t: lv.t };
+}
+
+function destructure(p, src) {
+    const out = [];
+    if (p.type === 'ArrayPattern') p.elements.forEach((e, i) => {
+        if (!e) return;
+        const item = src.t.k === 'nums' ? { code: `${src.code}[${i}.0]`, t: T.num } : { code: `${paren(conv(src, T.js))}[${i}.0]`, t: T.js };
+        out.push(...bindPattern(e, item));
+    });
+    else if (p.type === 'ObjectPattern') for (const q of p.properties) {
+        if (q.type === 'RestElement') { out.push(unsupported(q, 'rest in a pattern').code); continue; }
+        const k = q.key.type === 'Identifier' ? q.key.name : String(q.key.value);
+        out.push(...bindPattern(q.value, { code: `${paren(conv(src, T.js))}[${str(k)}]`, t: T.js }));
+    }
+    return out;
+}
+function bindPattern(e, item) {
+    if (e.type === 'Identifier') { const b = e._b; return [`${bindingName(b)} = ${conv(item, fin(b.tv.t))}`]; }
+    if (e.type === 'AssignmentPattern') {
+        const t = tmp();
+        const b = e.left._b;
+        const dv = conv(ex(e.right), fin(b.tv.t));
+        return [`let ${t} = ${conv(item, T.js)}`, `${bindingName(b)} = ${t}.isNullish ? ${dv} : ${conv({ code: t, t: T.js }, fin(b.tv.t))}`];
+    }
+    const t = tmp();
+    return [`let ${t} = ${conv(item, T.js)}`, ...destructure(e, { code: t, t: T.js })];
+}
+
+function call(n) {
+    const c = n.callee;
+    if (n.arguments.some(a => a.type === 'SpreadElement')) {
+        const m = c.type === 'MemberExpression' ? MAP.spreadCall(c, n) : null;
+        if (m) return m;
+    }
+    const F = calleeFn(c);
+    if (F) {
+        const args = F.params.map((p, i) => {
+            const t = p ? fin(p.tv.t) : T.js;
+            if (i < n.arguments.length) return conv(ex(n.arguments[i]), t);
+            const d = F.node.params[i];
+            if (d && d.type === 'AssignmentPattern') return null;            // the Swift default
+            return t.k === 'num' ? 'Double.nan' : t.k === 'bool' ? 'false' : t.k === 'nums' ? 'JSNums()' : 'JS.undefined';
+        }).filter(a => a !== null);
+        // arguments past the parameters are still evaluated
+        const extra = n.arguments.slice(F.params.length).map(a => ex(a));
+        let fname;
+        if (c.type === 'Identifier') fname = bindingName(c._b);
+        else fname = `${ex(c.object).code}.${bindingName(unitByName(fin(ex(c.object).t).name).scope.vars.get(c.property.name))}`;
+        const labels = args.join(', ');
+        const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
+        const code = `${fname}(${labels})`;
+        if (extra.length) return { code: `{ ${extra.map(e => `_ = ${e.code}`).join('; ')}; return ${code} }()`, t: rt };
+        return { code, t: rt };
+    }
+    if (c.type === 'MemberExpression') {
+        const o = nsObj(c.object) || ex(c.object), ot = fin(o.t);
+        const args = n.arguments.map(a => ex(a));
+        const m = MAP.call(c.object, c.computed ? null : c.property.name, ot, args.map(a => fin(a.t)), n, o, args);
+        if (m && m.code) return m;
+        if (ot.k === 'js') {
+            if (c.computed) return { code: `${paren(o.code)}[${conv(ex(c.property), T.js)}].callArgs([${args.map(a => conv(a, T.js)).join(', ')}])`, t: T.js };
+            return { code: `${paren(o.code)}.method(${swiftStrLit(c.property.name)}${args.map(a => ', ' + conv(a, T.js)).join('')})`, t: T.js };
+        }
+        return unsupported(n, `method .${c.computed ? '[]' : c.property.name} on a ${ot.k} value`);
+    }
+    if (c.type === 'Identifier' && !c._b) {
+        const args = n.arguments.map(a => ex(a));
+        const g = MAP.global(c.name, args.map(a => fin(a.t)), n, args);
+        if (g && g.code) return g;
+        return unsupported(n, `call to ${c.name}`);
+    }
+    const f = ex(c);
+    const args = n.arguments.map(a => conv(ex(a), T.js));
+    return { code: `${paren(conv(f, T.js))}.call(${args.join(', ')})`, t: T.js };
+}
+
+// ------------------------------------------------------------------ statements
+function declaredBindings(F) {            // every binding a function owns (hoisted to its top), not nested functions'
+    const out = [];
+    (function walk(s) {
+        for (const b of s.vars.values()) if (!out.includes(b)) out.push(b);
+        for (const c of scopeKids.get(s) || []) if (c.fnScope === F.scope) walk(c);
+    })(F.scope);
+    return out;
+}
+const scopeKids = new Map();
+function indexScopes(n, parentScope) {
+    if (!n || typeof n !== 'object') return;
+    let s = parentScope;
+    if (n._scope && n._scope !== parentScope) { s = n._scope; if (!scopeKids.has(s.parent)) scopeKids.set(s.parent, []); if (!scopeKids.get(s.parent).includes(s)) scopeKids.get(s.parent).push(s); }
+    if (n._fn) { const fs_ = n._fn.scope; if (!scopeKids.has(fs_.parent)) scopeKids.set(fs_.parent, []); if (!scopeKids.get(fs_.parent).includes(fs_)) scopeKids.get(fs_.parent).push(fs_); s = fs_; }
+    for (const c of children(n)) indexScopes(c, s);
+}
+
+// unique Swift names inside one function: a nested block may reuse a JS name with another type
+function nameBindings(list, taken) {
+    for (const b of list) {
+        let nm = swiftName(b.name), k = 2;
+        while (taken.has(nm)) nm = swiftName(b.name) + '_' + k++;
+        taken.add(nm); b.swift = nm;
+    }
+}
+
+function defaultFor(t) { return { num: '0.0', bool: 'false', js: 'JS.undefined', nums: 'JSNums()', unit: null }[fin(t).k]; }
+function varDecl(b) {
+    const t = fin(b.tv.t);
+    if (t.k === 'nums') return `var ${bindingName(b)}: JSNums! = nil`;
+    if (t.k === 'unit') return `var ${bindingName(b)}: ${t.name}! = nil`;
+    return `var ${bindingName(b)}: ${swiftType(t)} = ${defaultFor(t)}`;
+}
+
+function signature(F, name, taken) {
+    const ps = F.params.map((p, i) => {
+        if (!p) return `_ p${i}: JS`;
+        const t = fin(p.tv.t);
+        const d = F.node.params[i];
+        let s = `_ ${bindingName(p)}: ${swiftType(t)}`;
+        if (d && d.type === 'AssignmentPattern') s += ' = ' + conv(ex(d.right), t);
+        return s;
+    });
+    const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
+    return `func ${name}(${ps.join(', ')})${rt.k === 'void' ? '' : ' -> ' + swiftType(rt)}`;
+}
+
+// a function body: hoisted variables, nested functions, then the statements
+function body(F, ind, isUnitTop) {
+    const lines = [];
+    const own = declaredBindings(F).filter(b => !F.params.includes(b));
+    const taken = new Set(F.params.filter(Boolean).map(bindingName));
+    nameBindings(own, taken);
+    // parameters are constants in Swift: shadow the ones that are assigned
+    for (const p of F.params) if (p && p.assigns > 0) lines.push(`${ind}var ${bindingName(p)} = ${bindingName(p)}`);
+    // destructured parameters
+    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `p${i}`, t: T.js }).map(s => ind + s)); });
+    for (const b of own) {
+        const Fb = bindingFn(b);
+        if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; }
+        lines.push(ind + varDecl(b));
+    }
+    for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
+    if (F.isArrowExpr) {
+        const rt = fin(F.ret.t);
+        lines.push(`${ind}return ${conv(ex(F.node.body), rt)}`);
+    } else for (const s of F.node.body.body) lines.push(...stmt(s, ind, F));
+    return lines;
+}
+function funcDecl(F, name, ind) {
+    const out = [`${ind}${signature(F, name)} {`];
+    out.push(...body(F, ind + IND));
+    out.push(`${ind}}`);
+    return out;
+}
+function closureValue(F) {                      // an anonymous function as a JS value: parameters arrive as JS
+    const lines = [];
+    const own = declaredBindings(F).filter(b => !F.params.includes(b));
+    const taken = new Set();
+    F.params.forEach((p, i) => { if (p) { let nm = swiftName(p.name); let k = 2; while (taken.has(nm)) nm = swiftName(p.name) + '_' + k++; taken.add(nm); p.swift = nm; } });
+    nameBindings(own, taken);
+    const ind = IND;
+    F.params.forEach((p, i) => { if (p) lines.push(`${ind}var ${bindingName(p)}: ${swiftType(fin(p.tv.t))} = ${conv({ code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }, fin(p.tv.t))}`); });
+    F.node.params.forEach((p, i) => { if (!F.params[i]) lines.push(...destructure(p.type === 'AssignmentPattern' ? p.left : p, { code: `(a.count > ${i} ? a[${i}] : JS.undefined)`, t: T.js }).map(s => ind + s)); });
+    for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${ind}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } lines.push(ind + varDecl(b)); }
+    for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), ind)); }
+    const rt = F.hasReturnValue ? fin(F.ret.t) : T.void;
+    F._closureRet = true;
+    if (F.isArrowExpr) lines.push(`${ind}return ${conv(ex(F.node.body), T.js)}`);
+    else { for (const s of F.node.body.body) lines.push(...stmt(s, ind, F)); lines.push(`${ind}return JS.undefined`); }
+    F._closureRet = false;
+    return `JS.fn { [self] a in\n${lines.map(l => '    ' + l).join('\n')}\n    }`;
+}
+
+let loopN = 0;
+function stmt(s, ind, F) {
+    if (!s) return [];
+    switch (s.type) {
+        case 'EmptyStatement': return [];
+        case 'ExpressionStatement': {
+            const e = s.expression;
+            if (e.type === 'AssignmentExpression') return [ind + assignment(e).stmt];
+            if (e.type === 'UpdateExpression') { const r = ex(e); return [ind + (r.stmt || `_ = ${r.code}`)]; }
+            if (e.type === 'Literal' && e.value === 'use strict') return [];
+            const r = ex(e);
+            if (r.t.k === 'void') return [ind + r.code];
+            return [ind + `_ = ${r.code}`];
+        }
+        case 'VariableDeclaration': {
+            const out = [];
+            for (const d of s.declarations) {
+                if (d.id.type === 'Identifier') {
+                    const b = d.id._b;
+                    const Fb = bindingFn(b);
+                    if (Fb) { if (b.propSet) out.push(`${ind}${bindingName(b)}_v = ${wrapFn(Fb, bindingName(b))}`); continue; }
+                    if (d.init) out.push(`${ind}${bindingName(b)} = ${conv(ex(d.init), fin(b.tv.t))}`);
+                    else if (s.kind !== 'var') out.push(`${ind}${bindingName(b)} = ${defaultFor(b.tv.t) === null ? 'nil' : (fin(b.tv.t).k === 'num' ? 'Double.nan' : defaultFor(b.tv.t))}`);
+                } else if (d.init) {
+                    const t = tmp(), r = ex(d.init);
+                    out.push(`${ind}let ${t} = ${r.code}`, ...destructure(d.id, { code: t, t: fin(r.t) }).map(x => ind + x));
+                }
+            }
+            return out;
+        }
+        case 'FunctionDeclaration': return [];                 // hoisted
+        case 'ReturnStatement': {
+            if (F._closureRet) return [ind + `return ${s.argument ? conv(ex(s.argument), T.js) : 'JS.undefined'}`];
+            if (!s.argument) return [ind + (F.hasReturnValue ? `return ${conv({ code: 'JS.undefined', t: T.js }, fin(F.ret.t))}` : 'return')];
+            return [ind + `return ${conv(ex(s.argument), fin(F.ret.t))}`];
+        }
+        case 'IfStatement': {
+            const out = [`${ind}if ${cond(s.test)} {`, ...stmt(s.consequent, ind + IND, F)];
+            let alt = s.alternate;
+            while (alt && alt.type === 'IfStatement') { out.push(`${ind}} else if ${cond(alt.test)} {`, ...stmt(alt.consequent, ind + IND, F)); alt = alt.alternate; }
+            if (alt) out.push(`${ind}} else {`, ...stmt(alt, ind + IND, F));
+            out.push(`${ind}}`);
+            return out;
+        }
+        case 'BlockStatement': return s.body.flatMap(x => stmt(x, ind, F));
+        case 'ForStatement': {
+            const out = [];
+            if (s.init) out.push(...(s.init.type === 'VariableDeclaration' ? stmt(s.init, ind, F) : stmt({ type: 'ExpressionStatement', expression: s.init }, ind, F)));
+            const first = `_first${++loopN}`;
+            const label = s._label ? `${s._label}: ` : '';
+            out.push(`${ind}var ${first} = true`, `${ind}${label}while true {`);
+            if (s.update) out.push(`${ind}${IND}if !${first} {`, ...stmt({ type: 'ExpressionStatement', expression: s.update }, ind + IND + IND, F), `${ind}${IND}}`);
+            out.push(`${ind}${IND}${first} = false`);
+            if (s.test) out.push(`${ind}${IND}if !${paren(cond(s.test))} { break }`);
+            out.push(...stmt(s.body, ind + IND, F), `${ind}}`);
+            return out;
+        }
+        case 'ForOfStatement': case 'ForInStatement': {
+            const left = s.left.type === 'VariableDeclaration' ? s.left.declarations[0].id : s.left;
+            const r = ex(s.right), rt = fin(r.t);
+            const it = `_it${++loopN}`;
+            const label = s._label ? `${s._label}: ` : '';
+            let head, item;
+            if (s.type === 'ForInStatement') { head = `for ${it} in jsKeys(${conv(r, T.js)})`; item = { code: `JS.str(${it})`, t: T.js }; }
+            else if (rt.k === 'nums') { head = `for ${it} in ${paren(r.code)}.a`; item = { code: it, t: T.num }; }
+            else { head = `for ${it} in jsIter(${conv(r, T.js)})`; item = { code: it, t: T.js }; }
+            const binds = left.type === 'Identifier' ? [`${bindingName(left._b)} = ${conv(item, fin(left._b.tv.t))}`] : bindPattern(left, item);
+            return [`${ind}${label}${head} {`, ...binds.map(b => ind + IND + b), ...stmt(s.body, ind + IND, F), `${ind}}`];
+        }
+        case 'WhileStatement': return [`${ind}${s._label ? s._label + ': ' : ''}while ${cond(s.test)} {`, ...stmt(s.body, ind + IND, F), `${ind}}`];
+        case 'DoWhileStatement': return [`${ind}${s._label ? s._label + ': ' : ''}repeat {`, ...stmt(s.body, ind + IND, F), `${ind}} while ${cond(s.test)}`];
+        case 'BreakStatement': return [ind + 'break' + (s.label ? ' ' + s.label.name : '')];
+        case 'ContinueStatement': return [ind + 'continue' + (s.label ? ' ' + s.label.name : '')];
+        case 'LabeledStatement': s.body._label = s.label.name; return stmt(s.body, ind, F);
+        case 'ThrowStatement': return [ind + `fatalError("js2swift: thrown: " + ${paren(conv(ex(s.argument), T.js))}.s)`];
+        case 'TryStatement': {
+            // the translated code does not throw (failures stop the app), so the try block simply runs
+            const out = [`${ind}do {`, ...stmt(s.block, ind + IND, F), `${ind}}`];
+            if (s.finalizer) out.push(...stmt(s.finalizer, ind, F));
+            return out;
+        }
+        case 'SwitchStatement': {
+            const d = `_sw${++loopN}`, m = `_m${loopN}`;
+            const out = [`${ind}let ${d} = ${conv(ex(s.discriminant), T.js)}`, `${ind}var ${m} = false`, `${ind}${s._label ? s._label + ': ' : ''}repeat {`];
+            const def = s.cases.findIndex(c => !c.test);
+            s.cases.forEach((c, i) => {
+                if (c.test) out.push(`${ind}${IND}if ${m} || jsStrictEq(${d}, ${conv(ex(c.test), T.js)}) {`);
+                else out.push(`${ind}${IND}if ${m} || ${s.cases.filter(x => x.test).map(x => `!jsStrictEq(${d}, ${conv(ex(x.test), T.js)})`).join(' && ') || 'true'} {`);
+                out.push(`${ind}${IND}${IND}${m} = true`, ...c.consequent.flatMap(x => stmt(x, ind + IND + IND, F)), `${ind}${IND}}`);
+            });
+            void def;
+            out.push(`${ind}} while false`);
+            return out;
+        }
+        case 'ClassDeclaration': return [ind + unsupported(s, 'class ' + s.id.name).code];
+        default: return [ind + unsupported(s, s.type).code];
+    }
+}
+
+// ------------------------------------------------------------------ units
+function countAssigns(root) {
+    (function walk(n) {
+        if (!n || typeof n !== 'object') return;
+        if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier' && n.left._b) n.left._b.assigns++;
+        if (n.type === 'UpdateExpression' && n.argument.type === 'Identifier' && n.argument._b) n.argument._b.assigns++;
+        if ((n.type === 'ForOfStatement' || n.type === 'ForInStatement') && n.left.type === 'Identifier' && n.left._b) n.left._b.assigns++;
+        if (n.type === 'AssignmentExpression' && (n.left.type === 'ArrayPattern' || n.left.type === 'ObjectPattern')) for (const id of patternNames(n.left, [])) if (id._b) id._b.assigns++;
+        children(n).forEach(walk);
+    })(root);
+}
+
+function findFactory(ast, name) {
+    let found = null;
+    (function walk(n) {
+        if (!n || found) return;
+        if (n.type === 'FunctionDeclaration' && n.id && n.id.name === name) { found = n; return; }
+        if (n.type === 'VariableDeclarator' && n.id.name === name && n.init && /Function/.test(n.init.type)) { found = n.init; return; }
+        children(n).forEach(walk);
+    })(ast);
+    return found;
+}
+
+function emitUnit(U) {
+    const F = U.F, lines = [];
+    const params = U.F.node.params.map((p, i) => U.params[i]);
+    lines.push(`// Generated by tools/js2swift from ${U.file} (${U.factory}). Do not edit: change the JavaScript or the mappings and run the translator.`);
+    lines.push('import Foundation', '');
+    lines.push(`final class ${U.name} {`);
+    // unit parameters: other units' instances
+    const ctor = [];
+    F.params.forEach((b, i) => { if (b && b.unit) { lines.push(`${IND}let ${bindingName(b)}: ${b.unit}`); ctor.push(`_ ${bindingName(b)}: ${b.unit}`); } });
+    const own = [...F.scope.vars.values()].filter(b => !F.params.includes(b));
+    nameBindings(own, new Set(F.params.filter(Boolean).map(bindingName)));
+    // members: functions become methods, everything else stored properties set by init
+    for (const b of own) { const Fb = bindingFn(b); if (Fb) { if (b.propSet) lines.push(`${IND}var ${bindingName(b)}_v: JS = JS.undefined`); continue; } lines.push(IND + varDecl(b)); }
+    // inner block scopes of the factory body (rare): hoisted too
+    const inner = declaredBindings(F).filter(b => !own.includes(b) && !F.params.includes(b));
+    nameBindings(inner, new Set(own.map(bindingName)));
+    for (const b of inner) lines.push(IND + varDecl(b));
+    lines.push('');
+    lines.push(`${IND}init(${ctor.join(', ')}) {`);
+    F.params.forEach(b => { if (b && b.unit) lines.push(`${IND}${IND}self.${bindingName(b)} = ${bindingName(b)}`); });
+    for (const s of F.node.body.body) { if (s.type === 'ReturnStatement') continue; lines.push(...stmt(s, IND + IND, F)); }
+    lines.push(`${IND}}`, '');
+    for (const b of own) { const Fb = bindingFn(b); if (Fb) lines.push(...funcDecl(Fb, bindingName(b), IND), ''); }
+    // what the JS factory returns, as a JS value: the API other code reaches by name (stable whatever types the members get)
+    const ret = F.node.body.body.find(x => x.type === 'ReturnStatement' && x.argument);
+    if (ret) {
+        lines.push(`${IND}private var _exports: JS? = nil`);
+        lines.push(`${IND}var exports: JS {`, `${IND}${IND}if let e = _exports { return e }`);
+        lines.push(`${IND}${IND}let e = ${conv(ex(ret.argument), T.js)}`, `${IND}${IND}_exports = e`, `${IND}${IND}return e`, `${IND}}`);
+    }
+    lines.push('}');
+    void params;
+    return lines.join('\n') + '\n';
+}
+
+function main() {
+    const argv = process.argv.slice(2);
+    const cfgPath = argv[0], outDir = argv[1];
+    const repIdx = argv.indexOf('--report');
+    MAP.init({ ex, conv, T });
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const base = path.dirname(cfgPath);
+    fs.mkdirSync(outDir, { recursive: true });
+    // parse every unit; one inference over them all (a unit may use another's members)
+    for (const u of cfg.units) {
+        curFile = path.resolve(base, u.file);
+        const src = fs.readFileSync(curFile, 'utf8');
+        const ast = acorn.parse(src, { ecmaVersion: 2022, sourceType: 'script', locations: true });
+        const fn = findFactory(ast, u.factory);
+        if (!fn) throw new Error(`no function ${u.factory} in ${u.file}`);
+        const top = new Scope(null, null, ast); top.fnScope = top;
+        const fns = analyse({ type: 'BlockStatement', body: [{ type: 'FunctionDeclaration', id: { type: 'Identifier', name: u.factory }, params: fn.params, body: fn.body, loc: fn.loc }] }, top);
+        const F = fns[0]; F.isUnit = true;
+        collectRefs(fn.body);
+        // the factory's parameters that hold other units
+        (u.params || []).forEach((un, i) => { if (un && F.params[i]) F.params[i].unit = un; });
+        countAssigns(fn.body);
+        indexScopes(F.node, top);
+        UNITS.push({ name: u.name, file: u.file, factory: u.factory, F, scope: F.scope, fns, ast, path: curFile, params: u.params || [] });
+    }
+    // the factory's own functions are members; they keep typed signatures unless used as values
+    let rounds = 0;
+    // a unit's functions are its API: Swift code may call them with any JS value
+    for (const U of UNITS) for (const b of U.scope.vars.values()) { const f = bindingFn(b); if (f) for (const p of f.params) if (p) addArg(p, T.js); }
+    for (;;) {
+        do {
+            changed = false; rounds++;
+            for (const U of UNITS) { curFile = U.path; inferFn(U.F); for (const f of U.fns) inferFn(f); }
+        } while (changed && rounds < 80);
+        // parameters handed JS values: a Double where every use is numeric, else a JS value
+        let promoted = false;
+        for (const U of UNITS) for (const f of U.fns) for (const p of f.params) {
+            if (!p || !p.weakJs || p.tv.t.k === 'js') continue;
+            if (p.tv.t.k === 'any' || p.tv.t.k === 'num') {
+                const want = numericUses(p) ? T.num : T.js; if (process.env.JS2S_DEBUG) console.error("decide", f.name, p.name, p.tv.t.k, "->", want.k, (p.refs || []).map(([n, P]) => P.type + (P.operator || "")).join(" "));
+                if (p.tv.t.k !== want.k) { p.tv.add(want); promoted = true; }
+            } else { p.tv.add(T.js); promoted = true; }
+        }
+        if (!promoted || rounds >= 80) break;
+    }
+    report.unsupported.length = 0;
+    for (const U of UNITS) {
+        curFile = U.path;
+        const code = emitUnit(U);
+        fs.writeFileSync(path.join(outDir, U.name + '.swift'), code);
+        const nums = [], dyn = [];
+        for (const f of U.fns) for (const p of f.params) if (p) (fin(p.tv.t).k === 'num' ? nums : dyn).push(p);
+        report.units.push(`${U.name}: ${U.file} -> ${U.name}.swift, ${code.split('\n').length} lines; parameters typed as numbers ${nums.length}, as JS values ${dyn.length}; inference rounds ${rounds}`);
+    }
+    const text = report.units.join('\n') + '\n\nUnsupported (' + report.unsupported.length + '):\n' + report.unsupported.join('\n') + '\n';
+    if (repIdx >= 0) fs.writeFileSync(argv[repIdx + 1], text);
+    process.stdout.write(text);
+}
+main();

@@ -1,0 +1,32 @@
+name: js2swift
+# Translates the game's JavaScript to Swift (tools/js2swift), compiles it, and checks it against the JS itself.
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Translate
+        run: node tools/js2swift/js2swift.js tools/js2swift/test/units.json gen --report report.txt
+      - name: Compile
+        run: swiftc -O -o t2s tools/js2swift/test/main.swift Phosphor/JSPort/JSRuntime.swift gen/*.swift 2>&1 | grep -E "error|warning: (var|initialization)" | head -80; test -x t2s
+      - name: Run
+        run: ./t2s > swift.txt && node tools/parity/terrain.js ./tools/parity/terrain.web.js ./tools/parity/flora.web.js > web.txt
+      - name: Compare
+        run: |
+          python3 - <<'PY'
+          w = open('web.txt').read().split('\n'); s = open('swift.txt').read().split('\n')
+          same = sum(1 for a, b in zip(w, s) if a == b); bad = [(a, b) for a, b in zip(w, s) if a != b]
+          worst = 0
+          for a, b in bad:
+              for u, v in zip(a.split(), b.split()):
+                  try: worst = max(worst, abs(float(u) - float(v)))
+                  except ValueError: pass
+          print('lines web', len(w), 'swift', len(s), 'identical', same, 'differing', len(bad), 'worst', worst)
+          for a, b in bad[:12]: print('web  ', a); print('swift', b)
+          import sys; sys.exit(1 if len(w) != len(s) or worst > 1e-3 else 0)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: js2swift, path: "report.txt\nswift.txt\nweb.txt\ngen/*.swift" }
