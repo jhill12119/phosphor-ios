@@ -562,3 +562,19 @@ func jsHostMissing(_ o: JSObject, _ m: String) {
 extension JSMap {
     convenience init(set: Bool) { self.init(); isSet = set }
 }
+
+// ------------------------------------------------------------------ exceptions
+// throw inside try/catch (or in an async function) is a Swift throw of the JS value
+struct JSThrown: Error { let value: JS }
+func jsCaught(_ e: Error) -> JS { (e as? JSThrown)?.value ?? .str("\(e)") }
+func jsErrorText(_ v: JS) -> String {
+    if case .obj(let o) = v, o.has("message") { return (o["name"].isNullish ? "Error" : o["name"].s) + ": " + o["message"].s }
+    return v.s
+}
+// a throw nothing in its function catches: reported (once per message), and the function returns
+var jsThrowOutSeen: [String: Int] = [:]
+func jsThrowOut(_ v: JS) {
+    let t = jsErrorText(v)
+    if jsThrowOutSeen[t] == nil { print("js2swift: uncaught throw: \(t)") }
+    jsThrowOutSeen[t, default: 0] += 1
+}

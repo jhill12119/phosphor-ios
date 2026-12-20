@@ -981,7 +981,7 @@ function funcDecl(F, name, ind) {
     if (F.node.async) {
         // the body runs as a task on the main actor; the caller gets its promise at once
         const b = body(F, ind + IND + IND);
-        out.push(`${ind}${IND}return jsAsync { [self] () async -> JS in`, ...asyncIifes(b.join('\n')).split('\n'), `${ind}${IND}${IND}return JS.undefined`, `${ind}${IND}}`);
+        out.push(`${ind}${IND}return jsAsync { [self] () async throws -> JS in`, ...asyncIifes(b.join('\n')).split('\n'), `${ind}${IND}${IND}return JS.undefined`, `${ind}${IND}}`);
     } else {
         out.push(...body(F, ind + IND));
         const rt = F.hasReturnValue ? fin(F.ret.t) : T.void, last = !F.isArrowExpr && F.node.body.body[F.node.body.body.length - 1];
@@ -1036,7 +1036,7 @@ function closureValue(F) {                      // an anonymous function as a JS
     if (F.isArrowExpr) lines.push(`${ind}return ${conv(ex(F.node.body), T.js)}`);
     else { for (const s of F.node.body.body) lines.push(...stmt(s, ind, F)); lines.push(`${ind}return JS.undefined`); }
     F._closureRet = false;
-    if (F.node.async) return `JS.fn { [self] (jsA: [JS]) -> JS in jsAsync { [self] () async -> JS in\n${asyncIifes(lines.map(l => '    ' + l).join('\n'))}\n    } }`;
+    if (F.node.async) return `JS.fn { [self] (jsA: [JS]) -> JS in jsAsync { [self] () async throws -> JS in\n${asyncIifes(lines.map(l => '    ' + l).join('\n'))}\n    } }`;
     return `JS.fn { [self] (jsA: [JS]) -> JS in\n${lines.map(l => '    ' + l).join('\n')}\n    }`;
 }
 
@@ -1141,10 +1141,28 @@ function stmt(s, ind, F) {
         case 'BreakStatement': return [ind + 'break' + (s.label ? ' ' + s.label.name : '')];
         case 'ContinueStatement': return [ind + 'continue' + (s.label ? ' ' + s.label.name : '')];
         case 'LabeledStatement': s.body._label = s.label.name; return stmt(s.body, ind, F);
-        case 'ThrowStatement': return [ind + `fatalError("js2swift: thrown: " + ${paren(conv(ex(s.argument), T.js))}.s)`];
+        case 'ThrowStatement': {
+            // Swift functions here do not throw, so a JS throw is exact only where it is caught in the same function
+            // (inside try { } with a catch) or ends an async function (its promise rejects). Elsewhere it is reported
+            // and the function returns, as if the caller had caught it and gone on.
+            const v = conv(ex(s.argument), T.js);
+            if (F._catchDepth || (F.node && F.node.async)) return [ind + `throw JSThrown(${v})`];
+            if (F.isUnit) return [ind + `jsThrowOut(${v})`];
+            return [`${ind}jsThrowOut(${v})`, ...stmt({ type: 'ReturnStatement', argument: null }, ind, F)];
+        }
         case 'TryStatement': {
-            // the translated code does not throw (failures stop the app), so the try block simply runs
-            const out = [`${ind}do {`, ...stmt(s.block, ind + IND, F), `${ind}}`];
+            const out = [`${ind}do {`];
+            if (s.handler) F._catchDepth = (F._catchDepth || 0) + 1;
+            out.push(...stmt(s.block, ind + IND, F));
+            if (s.handler) F._catchDepth--;
+            if (s.handler) {
+                const p = s.handler.param;
+                out.push(`${ind}} catch {`);
+                const pb = p && p.type === 'Identifier' && (p._b || (s.handler._scope && s.handler._scope.vars.get(p.name)));
+                if (pb) out.push(`${ind}${IND}${bindingName(pb)} = jsCaught(error)`);
+                out.push(...stmt(s.handler.body, ind + IND, F));
+            }
+            out.push(`${ind}}`);
             if (s.finalizer) out.push(...stmt(s.finalizer, ind, F));
             return out;
         }

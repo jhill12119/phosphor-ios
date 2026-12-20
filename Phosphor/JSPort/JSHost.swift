@@ -61,11 +61,26 @@ enum JSHost {
         for (id, e) in d { staticDom[id] = ((e["tag"] as? String) ?? "div", (e["attrs"] as? [String: String]) ?? [:]) }
     }
     static func element(_ tag: String, id: String = "") -> JS {
-        let o = obj("Element", [("tagName", .str(tag.uppercased())), ("nodeName", .str(tag.uppercased())), ("id", .str(id)),
-                                ("className", ""), ("textContent", ""), ("innerHTML", ""), ("innerText", ""), ("value", ""),
+        let o = obj("Element", [("tagName", .str(tag.uppercased())), ("nodeName", .str(tag.uppercased())),
+                                ("className", ""), ("textContent", ""), ("innerText", ""), ("value", ""),
                                 ("checked", false), ("disabled", false), ("hidden", false), ("title", ""), ("src", ""), ("href", ""),
                                 ("parentNode", .null), ("parentElement", .null), ("nodeType", 1),
                                 ("scrollTop", 0), ("scrollLeft", 0), ("scrollHeight", 0), ("tabIndex", 0)])
+        // id registers the element for getElementById; innerHTML registers the elements with an id it holds
+        var myId = id, html = ""
+        o.defineGetter("id", fn { _ in .str(myId) })
+        o.defineSetter("id", fn { a in myId = arg(a, 0).s; if !myId.isEmpty { byId[myId] = .obj(o) }; return .undefined })
+        o.defineGetter("innerHTML", fn { _ in .str(html) })
+        o.defineSetter("innerHTML", fn { a in
+            html = arg(a, 0).s
+            if case .arr(let k) = o["children"] { k.a = [] }
+            for (cid, tag, attrs) in parseIds(html) where byId[cid] == nil {
+                let c = makeElement(cid, tag, attrs)
+                if case .obj(let co) = c { co["parentNode"] = .obj(o); co["parentElement"] = .obj(o) }
+                if case .arr(let k) = o["children"] { k.a.append(c) }
+            }
+            return .undefined
+        })
         let style = obj("Style")
         style["setProperty"] = fn { a in style[arg(a, 0).s] = arg(a, 1); return .undefined }
         style["getPropertyValue"] = fn { a in let v = style[arg(a, 0).s]; return v.isNullish ? "" : v }
@@ -86,7 +101,7 @@ enum JSHost {
         let kids = JSArray()
         o["children"] = .arr(kids); o["childNodes"] = .arr(kids)
         let attrs = JSObject()
-        o["setAttribute"] = fn { a in attrs[arg(a, 0).s] = .str(arg(a, 1).s); if arg(a, 0).s == "id" { o["id"] = .str(arg(a, 1).s) }; return .undefined }
+        o["setAttribute"] = fn { a in attrs[arg(a, 0).s] = .str(arg(a, 1).s); if arg(a, 0).s == "id" { JS.obj(o)["id"] = .str(arg(a, 1).s) }; return .undefined }
         o["getAttribute"] = fn { a in let v = attrs[arg(a, 0).s]; return v.isNullish ? .null : v }
         o["hasAttribute"] = fn { a in .bool(attrs.has(arg(a, 0).s)) }
         o["removeAttribute"] = fn { a in attrs.delete(arg(a, 0).s); return .undefined }
@@ -112,8 +127,9 @@ enum JSHost {
         o["contains"] = fn { a in .bool(kids.a.contains { jsStrictEq($0, arg(a, 0)) }) }
         o["querySelector"] = fn { a in
             let sel = arg(a, 0).s
-            if sel.hasPrefix("#"), !sel.contains(" ") { return byIdOrNew(String(sel.dropFirst())) }
-            return element("div")
+            if sel.hasPrefix("#"), !sel.contains(" ") { return byIdOrNull(String(sel.dropFirst())) }
+            jsHostMissingSeen["querySelector " + sel, default: 0] += 1
+            return .null
         }
         o["querySelectorAll"] = fn { _ in .array([]) }
         o["getElementsByTagName"] = fn { _ in .array([]) }
@@ -143,12 +159,35 @@ enum JSHost {
         }
         return .obj(o)
     }
-    static func byIdOrNew(_ id: String) -> JS {
+    // getElementById: the page's elements (staticDom), those the script made with an id, else null as in a browser
+    static func byIdOrNull(_ id: String) -> JS {
         if let e = byId[id] { return e }
-        let e: JS
-        if let st = staticDom[id] {
-            e = element(st.tag, id: id)
-            for (k, v) in st.attrs {
+        if let st = staticDom[id] { let e = makeElement(id, st.tag, st.attrs); return e }
+        jsHostMissingSeen["no element #" + id, default: 0] += 1
+        return .null
+    }
+    // the elements with an id in some HTML: (id, tag, attributes)
+    static func parseIds(_ html: String) -> [(String, String, [String: String])] {
+        guard html.contains("id=") else { return [] }
+        var out: [(String, String, [String: String])] = []
+        let tagRe = try! NSRegularExpression(pattern: #"<([a-zA-Z][\w-]*)\s([^>]*\bid=["']([^"']+)["'][^>]*)>"#)
+        let attrRe = try! NSRegularExpression(pattern: #"([\w:-]+)(?:=["']([^"']*)["'])?"#)
+        let ns = html as NSString
+        for m in tagRe.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            var attrs: [String: String] = [:]
+            let body = ns.substring(with: m.range(at: 2)) as NSString
+            for a in attrRe.matches(in: body as String, range: NSRange(location: 0, length: body.length)) {
+                attrs[body.substring(with: a.range(at: 1))] = a.range(at: 2).location == NSNotFound ? "" : body.substring(with: a.range(at: 2))
+            }
+            out.append((ns.substring(with: m.range(at: 3)), ns.substring(with: m.range(at: 1)).lowercased(), attrs))
+        }
+        return out
+    }
+    static func makeElement(_ id: String, _ tag: String, _ attrs: [String: String]) -> JS {
+        let e = element(tag, id: id)
+        byId[id] = e
+        do {
+            for (k, v) in attrs {
                 switch k {
                 case "class": e["className"] = .str(v); for c in v.split(separator: " ") { e["classList"].method("add", .str(String(c))) }
                 case "checked", "disabled", "hidden", "multiple", "selected": e[k] = true
@@ -159,11 +198,7 @@ enum JSHost {
                     e.method("setAttribute", .str(k), .str(v))
                 }
             }
-        } else {
-            e = element("div", id: id)        // made by the page's script later (innerHTML is not parsed yet)
-            jsHostMissingSeen["element #" + id, default: 0] += 1
         }
-        byId[id] = e
         return e
     }
     static func jsCamel(_ s: String) -> String { let p = s.split(separator: "-"); return p.enumerated().map { $0 == 0 ? String($1) : $1.prefix(1).uppercased() + $1.dropFirst() }.joined() }
@@ -286,15 +321,16 @@ enum JSHost {
         let d = obj("Document", [("body", body), ("head", head), ("documentElement", html), ("hidden", false), ("visibilityState", "visible"),
                                  ("readyState", "complete"), ("title", "Islander"), ("cookie", ""), ("activeElement", body),
                                  ("fullscreenElement", .null), ("pointerLockElement", .null)])
-        d["getElementById"] = fn { a in byIdOrNew(arg(a, 0).s) }
+        d["getElementById"] = fn { a in byIdOrNull(arg(a, 0).s) }
         d["createElement"] = fn { a in element(arg(a, 0).s) }
         d["createElementNS"] = fn { a in element(arg(a, 1).s) }
         d["createTextNode"] = fn { a in .object([("nodeType", 3), ("textContent", arg(a, 0))]) }
         d["createDocumentFragment"] = fn { _ in element("fragment") }
         d["querySelector"] = fn { a in
             let sel = arg(a, 0).s
-            if sel.hasPrefix("#"), !sel.contains(" ") { return byIdOrNew(String(sel.dropFirst())) }
-            return element("div")
+            if sel.hasPrefix("#"), !sel.contains(" ") { return byIdOrNull(String(sel.dropFirst())) }
+            jsHostMissingSeen["querySelector " + sel, default: 0] += 1
+            return .null
         }
         d["querySelectorAll"] = fn { _ in .array([]) }
         d["getElementsByTagName"] = fn { _ in .array([]) }

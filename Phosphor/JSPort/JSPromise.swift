@@ -33,16 +33,18 @@ func jsNewPromise() -> (JS, JSPromiseState) {
 }
 func jsResolved(_ v: JS) -> JS { if case .obj(let o) = v, o.promise != nil { return v }; let (p, st) = jsNewPromise(); st.resolve(v); return p }
 
-func jsAsync(_ body: @escaping @MainActor () async -> JS) -> JS {
+func jsAsync(_ body: @escaping @MainActor () async throws -> JS) -> JS {
     let (p, st) = jsNewPromise()
-    Task { @MainActor in st.resolve(await body()) }
+    Task { @MainActor in
+        do { st.resolve(try await body()) } catch { st.settle(jsCaught(error), rejected: true) }
+    }
     return p
 }
 @MainActor func jsAwait(_ v: JS) async -> JS {
     guard case .obj(let o) = v, let st = o.promise else { return v }
     st.handled = true
     let (val, rej): (JS, Bool) = await withCheckedContinuation { c in st.whenSettled { c.resume(returning: ($0, $1)) } }
-    if rej { print("js2swift: awaited a rejected promise: \(val.s)"); return .undefined }
+    if rej { print("js2swift: awaited a rejected promise: \(jsErrorText(val))"); return .undefined }
     return val
 }
 
