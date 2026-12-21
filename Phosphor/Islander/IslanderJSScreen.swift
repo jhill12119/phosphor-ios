@@ -68,12 +68,25 @@ enum IslanderJSGame {
         // title page comes up over the world as play starts (build.js ttWatch), and PLAY there puts you in the world
         // The Islander project on the web has the world map added (PLAYER UI bar, "Add world map": project.ui.worldMap), so
         // the minimap and MAP show in play; the project ?openworld=1 makes has not, so it is added here
-        _ = jsGlobal["setTimeout"].call(JSHost.fn { _ in
-            let ui = g.project["ui"]; if ui.asObj != nil { ui["worldMap"] = .object([("on", true)]) }
-            do { try g.startPlay() } catch { print("startPlay: \(error)") }
-            return .undefined
-        }, .num(50))
+        _ = jsGlobal["setTimeout"].call(JSHost.fn { _ in ensurePlay(); return .undefined }, .num(50))
         return nil
+    }
+    // PLAY, pressed again (once a second, ten times at most) while the game is not in play: when it threw, the error is
+    // kept and shown on the screen, since nothing else would show it
+    private(set) static var playTries = 0
+    private(set) static var playError: String?
+    static func ensurePlay() {
+        guard let g = game, g.mode.s != "play", playTries < 10 else { return }
+        playTries += 1
+        let ui = g.project["ui"]; if ui.asObj != nil { ui["worldMap"] = .object([("on", true)]) }
+        do { try g.startPlay(); playError = nil } catch { playError = "\(error)"; print("startPlay: \(error)") }
+    }
+    // what the game is doing, for the screen when the title page never came: mode, ground, title, minimap
+    static func status() -> String {
+        guard let g = game else { return "no game" }
+        let d = jsGlobal["document"]
+        func disp(_ id: String) -> String { let e = d.method("getElementById", .str(id)); return e.isNullish ? "none" : e["style"]["display"].s }
+        return "mode \(g.mode.s), ground \(g.terr.truthy && g.terrStage().truthy ? "up" : "not up"), title \(disp("ttPage")), minimap \(disp("wmMini")), PLAY tries \(playTries)"
     }
 }
 
@@ -92,7 +105,18 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     var hudVersions: [String: Int] = [:]
     var hudTouchPrevented = false
     private var uiFrame = 0
-    func frameUI() { uiFrame += 1; if uiFrame % 2 == 0 { syncUI() } }
+    private var titleSeen = false
+    func frameUI() {
+        uiFrame += 1
+        if uiFrame % 2 == 0 { syncUI() }
+        if ui.title { titleSeen = true }
+        if uiFrame % 60 == 0 {
+            IslanderJSGame.ensurePlay()
+            if let e = IslanderJSGame.playError { problem = "PLAY did not start: \(e) (\(IslanderJSGame.status()))" }
+            else if !titleSeen && uiFrame >= 60 * 20 && problem == nil { problem = "No title page after 20 s: \(IslanderJSGame.status())" }
+            else if titleSeen, problem?.hasPrefix("No title") == true { problem = nil }
+        }
+    }
     var stick: SIMD2<Float> = .zero, lookStick: SIMD2<Float> = .zero
     var touchJump = false
     private var look = CGSize.zero

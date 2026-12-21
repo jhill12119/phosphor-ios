@@ -28,7 +28,7 @@ jobs:
           swiftc -Onone -j3 -o islander Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile.txt 2>&1 || true
           echo "compile took $(( $(date +%s) - start )) s" | tee -a compile.txt
           grep -E '^[^ ].*: error:' compile.txt | head -30
-          test -x islander && (perl -e 'alarm shift; exec @ARGV' 400 lldb --batch -o run -k 'bt 30' -k quit -- ./islander 20 > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt
+          test -x islander && (perl -e 'alarm shift; exec @ARGV' 400 lldb --batch -o run -k 'bt 30' -k quit -- ./islander 20 > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt; grep '^app play:' run.txt || true
       # The same frames from the web game in Chrome and from the translated game, both seeded and on a virtual clock
       # (tools/parity/web/shoot.js, run/main.swift PARITY_FRAMES), compared pixel by pixel.
       - name: Image parity with the web game

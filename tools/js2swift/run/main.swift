@@ -172,6 +172,14 @@ if let n = parityFrames {
     withExtendedLifetime(game) {}
     exit(0)
 }
+// as the app opens it (IslanderJSGame.start): the world map on and PLAY pressed 50 ms after the page has run, not
+// after the world has loaded; the state of play is printed at the end ("app play:")
+_ = jsGlobal["setTimeout"].call(JSHost.fn { _ in
+    if game.project["ui"].asObj != nil { game.project["ui"]["worldMap"] = .object([("on", true)]) }
+    do { try game.startPlay() } catch { print("app play: startPlay threw \(error)") }
+    print("app play: right after PLAY mode=\(game.mode.s) ground=\(game.terr.truthy && game.terrStage().truthy)")
+    return .undefined
+}, .num(50))
 let seconds = Double(CommandLine.arguments.dropFirst().first ?? "15") ?? 15
 let end = Date().addingTimeInterval(seconds)
 var frames = 0, busy = 0.0, worst = 0.0, each: [Double] = []
@@ -203,6 +211,11 @@ do {
     } else { print("loading: none above \(Int(cut)) ms") }
 }
 shot?("end")
+do {
+    let d = jsGlobal["document"]
+    func disp(_ id: String) -> String { let e = d.method("getElementById", .str(id)); return e.isNullish ? "none" : e["style"]["display"].s }
+    print("app play: at the end mode=\(game.mode.s) ground=\(game.terr.truthy && game.terrStage().truthy) title=\(disp("ttPage")) minimap=\(disp("wmMini")) map button=\(disp("wmMiniBtn"))")
+}
 print("missing from the host (count):")
 for (k, n) in jsHostMissingSeen.sorted(by: { $0.value > $1.value }).prefix(80) { print("  \(k) \(n)") }
 withExtendedLifetime(game) {}
