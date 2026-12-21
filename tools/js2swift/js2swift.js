@@ -1556,8 +1556,24 @@ function findFactory(ast, name) {
 // such a template becomes the function its text is: function (__post, __wi0, ...) { var onmessage; const
 // postMessage = __post; <the text, each ${...} a parameter>; return onmessage; }, handed with the values to the
 // host's __workerSource (JSHost.swift), which returns the token a Blob and Worker then carry. A template whose
-// ${...} are not all plain values in the text (code put in as text) stays a string, and the game's no-worker way runs.
-function workerTemplates(ast, file) {
+// ${...} are not all plain values in the text (code put in as text) stays a string, and the game's no-worker way runs,
+// unless the code is a fixed text the program declares once (const BAY_MSG = `if (q.bt) ...`, read as BAY_MSG or
+// PHTerrain.BAY_MSG): that text is put in, as the browser would.
+function constTexts(asts) {
+    const found = new Map();
+    for (const a of asts) (function walk(n) {
+        if (!n || typeof n.type !== 'string') return;
+        if (n.type === 'VariableDeclaration' && n.kind === 'const') for (const d of n.declarations) {
+            if (d.id.type !== 'Identifier' || !d.init) continue;
+            const t = d.init.type === 'Literal' && typeof d.init.value === 'string' ? d.init.value
+                : d.init.type === 'TemplateLiteral' && d.init.expressions.length === 0 ? d.init.quasis[0].value.cooked : null;
+            found.set(d.id.name, found.has(d.id.name) ? null : t);      // declared twice: not one fixed text
+        }
+        for (const k of Object.keys(n)) { if (k === 'loc') continue; const v = n[k]; if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v.type === 'string') walk(v); }
+    })(a);
+    return found;
+}
+function workerTemplates(ast, file, texts) {
     const walk = (n, fix) => {
         if (!n || typeof n.type !== 'string') return;
         for (const k of Object.keys(n)) {
@@ -1568,8 +1584,13 @@ function workerTemplates(ast, file) {
     };
     const asWorker = (t) => {
         if (t.type !== 'TemplateLiteral' || !t.quasis.some(q => /\bonmessage\s*=/.test(q.value.cooked || ''))) return null;
-        const ps = t.expressions.map((_, i) => '__wi' + i);
-        const text = t.quasis.map((q, i) => (q.value.cooked || '') + (i < ps.length ? ps[i] : '')).join('');
+        // a fixed code text put in: its text, not a value
+        const fixed = e => { const nm = e.type === 'Identifier' ? e.name : e.type === 'MemberExpression' && !e.computed ? e.property.name : null;
+            const v = nm && texts ? texts.get(nm) : null; return typeof v === 'string' && /^[A-Z][A-Z0-9_]*$/.test(nm) ? v : null; };
+        const keep = t.expressions.filter(e => fixed(e) == null);
+        const ps = keep.map((_, i) => '__wi' + i);
+        let pi = 0;
+        const text = t.quasis.map((q, i) => (q.value.cooked || '') + (i < t.expressions.length ? (fixed(t.expressions[i]) != null ? fixed(t.expressions[i]) : ps[pi++]) : '')).join('');
         const src = `(function (__post${ps.map(p => ', ' + p).join('')}) { var onmessage; const postMessage = __post;\n${text}\n;return onmessage; })`;
         let fe;
         try { fe = acorn.parse(src, { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: file }).body[0].expression; } catch (_) { return null; }
@@ -1583,7 +1604,7 @@ function workerTemplates(ast, file) {
         const fix = (n) => { if (!n || typeof n.type !== 'string') return; n.loc = t.loc; for (const k of Object.keys(n)) { const v = n[k]; if (k === 'loc') continue; if (Array.isArray(v)) v.forEach(fix); else if (v && typeof v.type === 'string') fix(v); } };
         fix(fe);
         return { type: 'CallExpression', optional: false, loc: t.loc, callee: { type: 'Identifier', name: '__workerSource', loc: t.loc },
-            arguments: [fe, { type: 'ArrayExpression', elements: t.expressions, loc: t.loc }] };
+            arguments: [fe, { type: 'ArrayExpression', elements: keep, loc: t.loc }] };
     };
     walk(ast);
     return ast;
@@ -1756,7 +1777,9 @@ function main() {
             // better with that, so only files that have none are listed
             const wk = new Set(u.workers || []);
             const asts = u.program.map(f => { const a = acorn.parse(fs.readFileSync(path.resolve(base, f), 'utf8'), { ecmaVersion: 2022, sourceType: 'script', locations: true, sourceFile: path.basename(f) });
-                return wk.has(path.basename(f)) ? workerTemplates(a, path.basename(f)) : a; });
+                return a; });
+            const texts = constTexts(asts);
+            asts.forEach((a, i) => { if (wk.has(path.basename(u.program[i]))) workerTemplates(a, path.basename(u.program[i]), texts); });
             ast = { type: 'Program', body: programBody(u.program, asts, u.host || {}), loc: asts[0].loc };
             u.factory = '(script)'; u.file = u.program.join(' ');
         } else {

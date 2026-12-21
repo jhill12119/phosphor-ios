@@ -23,7 +23,9 @@
         }
       },
       "workers": [
-        "worldmap.js"
+        "worldmap.js",
+        "terrain.js",
+        "flora.js"
       ]
     }
   ]
