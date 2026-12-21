@@ -83,6 +83,17 @@ enum JSCanvas {
         return img
     }
 
+    // a line of text on a big canvas (the full map's names and signs, the same few hundred at each redraw): drawn once
+    // into a small picture at the canvas's scale, then copied at whole pixels, as a browser's glyph cache does
+    struct TextKey: Hashable { let s: String, font: String, stroke: Bool, color: String, lw: Double, join: String, maxW: Double, scale: Double }
+    final class TextSprite {
+        let img: CGImage?, w: CGFloat, asc: CGFloat, desc: CGFloat, pad: Int, base: Int, pw: Int, ph: Int
+        init(img: CGImage?, w: CGFloat, asc: CGFloat, desc: CGFloat, pad: Int, base: Int, pw: Int, ph: Int) {
+            self.img = img; self.w = w; self.asc = asc; self.desc = desc; self.pad = pad; self.base = base; self.pw = pw; self.ph = ph
+        }
+    }
+    static var sprites: [TextKey: TextSprite] = [:]
+
     // ImageData and bitmaps made from it: their picture, made once (the data of a worker's tile does not change)
     private static var pics: [ObjectIdentifier: (o: Weak2, img: CGImage)] = [:]
     private final class Weak2 { weak var n: JSNums?; init(_ n: JSNums) { self.n = n } }
@@ -122,7 +133,7 @@ enum JSCanvas {
     private static let nFill = JSName("fillStyle"), nStroke = JSName("strokeStyle"), nWidth = JSName("lineWidth"),
                        nAlpha = JSName("globalAlpha"), nCap = JSName("lineCap"), nJoin = JSName("lineJoin"),
                        nSmooth = JSName("imageSmoothingEnabled"), nQuality = JSName("imageSmoothingQuality"),
-                       nComp = JSName("globalCompositeOperation")
+                       nComp = JSName("globalCompositeOperation"), nFont = JSName("font")
     static func parseColor(_ s: String) -> CGColor? {
         let t = s.trimmingCharacters(in: .whitespaces).lowercased()
         func c(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: a) }
@@ -262,6 +273,8 @@ enum JSCanvas {
         }
         func text(_ a: [JS], _ stroke: Bool) {
             guard let b = B() else { return }
+            let t = b.transform
+            if b.w * b.h >= 500_000, t.b == 0, t.c == 0, t.a > 0, abs(t.a - t.d) < 1e-9 { sprite(a, stroke, b); return }
             let s = arg(a, 0).s, l = line(s, stroke), g = b.ctx
             var asc: CGFloat = 0, desc: CGFloat = 0
             let w = CGFloat(CTLineGetTypographicBounds(l, &asc, &desc, nil))
@@ -276,6 +289,51 @@ enum JSCanvas {
             g.textMatrix = .identity; g.textPosition = .zero
             g.setTextDrawingMode(stroke ? .stroke : .fill)
             CTLineDraw(l, g)
+            g.restoreGState(); changed(b)
+        }
+        func sprite(_ a: [JS], _ stroke: Bool, _ b: Backing) {
+            let t = b.transform, scale = t.a, s = arg(a, 0).s
+            let maxW = arg(a, 3).isNullish ? -1 : n(a, 3)
+            let lw = stroke ? (c[nWidth].n.isFinite ? c[nWidth].n : 1) : 0
+            let k = TextKey(s: s, font: c[nFont].s, stroke: stroke, color: c[stroke ? nStroke : nFill].s, lw: lw,
+                            join: stroke ? c[nJoin].s : "", maxW: Double(maxW), scale: Double(scale))
+            let sp: TextSprite
+            if let e = sprites[k] { sp = e } else {
+                let l = line(s, stroke)
+                var asc: CGFloat = 0, desc: CGFloat = 0
+                let w = CGFloat(CTLineGetTypographicBounds(l, &asc, &desc, nil))
+                let sx = maxW > 0 && w > maxW ? maxW / w : 1
+                let pad = Int((CGFloat(lw) / 2 * scale).rounded(.up)) + 2
+                let base = pad + Int((desc * scale).rounded(.up))
+                let pw = Int((w * sx * scale).rounded(.up)) + 2 * pad, ph = base + Int((asc * scale).rounded(.up)) + pad
+                var img: CGImage? = nil
+                if pw > 0, ph > 0, pw * ph <= 4_000_000,
+                   let g = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    g.translateBy(x: CGFloat(pad), y: CGFloat(base)); g.scaleBy(x: scale * sx, y: scale)
+                    let col = color(k.color) ?? CGColor(gray: 0.5, alpha: 1)
+                    g.setFillColor(col); g.setStrokeColor(col); g.setLineWidth(CGFloat(lw))
+                    switch k.join { case "round": g.setLineJoin(.round); case "bevel": g.setLineJoin(.bevel); default: g.setLineJoin(.miter) }
+                    g.textMatrix = .identity; g.textPosition = .zero
+                    g.setTextDrawingMode(stroke ? .stroke : .fill)
+                    CTLineDraw(l, g)
+                    img = g.makeImage()
+                }
+                sp = TextSprite(img: img, w: w * sx, asc: asc, desc: desc, pad: pad, base: base, pw: pw, ph: ph)
+                if sprites.count > 3000 { sprites.removeAll(keepingCapacity: true) }
+                sprites[k] = sp
+            }
+            guard let img = sp.img else { return }
+            var x = n(a, 1)
+            switch c["textAlign"].s { case "center": x -= sp.w / 2; case "right", "end": x -= sp.w; default: break }
+            var y = n(a, 2)
+            switch c["textBaseline"].s { case "top", "hanging": y += sp.asc; case "middle": y += (sp.asc - sp.desc) / 2; case "bottom", "ideographic": y -= sp.desc; default: break }
+            // the baseline's start, in device pixels (y down), at a whole pixel; the picture's top left from it
+            let left = (t.a * x + t.tx).rounded() - CGFloat(sp.pad), top = (t.d * y + t.ty).rounded() - CGFloat(sp.ph - sp.base)
+            let g = b.ctx; style(g); g.saveGState()
+            g.interpolationQuality = .none
+            g.translateBy(x: (left - t.tx) / t.a, y: (top - t.ty) / t.d + CGFloat(sp.ph) / t.d); g.scaleBy(x: 1, y: -1)
+            g.draw(img, in: CGRect(x: 0, y: 0, width: CGFloat(sp.pw) / t.a, height: CGFloat(sp.ph) / t.d))
             g.restoreGState(); changed(b)
         }
         c["fillText"] = fn { a in text(a, false); return .undefined }
