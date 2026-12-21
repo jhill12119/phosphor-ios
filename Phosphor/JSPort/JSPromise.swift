@@ -18,7 +18,7 @@ func jsQueueMicrotask(_ f: @escaping () -> Void) {
     jsMicro.append(f)
 }
 func jsDrainMicrotasks() {
-    if jsDraining { return }
+    if jsDraining || jsWorkerState() != nil { return }          // the queue is the main thread's (a worker queues to it)
     jsDraining = true
     while jsMicroAt < jsMicro.count {
         let f = jsMicro[jsMicroAt]; jsMicroAt += 1

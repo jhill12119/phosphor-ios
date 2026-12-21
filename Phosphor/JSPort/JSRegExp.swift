@@ -25,7 +25,7 @@ func jsICUPattern(_ p: String) -> String {
 
 func jsRegExp(_ source: String, _ flags: String) -> JS {
     let key = flags + "/" + source
-    var re = jsRegexCache[key]
+    var re = jsTablesLock.run { jsRegexCache[key] }
     if re == nil {
         var o: NSRegularExpression.Options = []
         if flags.contains("i") { o.insert(.caseInsensitive) }
@@ -33,7 +33,7 @@ func jsRegExp(_ source: String, _ flags: String) -> JS {
         if flags.contains("s") { o.insert(.dotMatchesLineSeparators) }
         do { re = try NSRegularExpression(pattern: jsICUPattern(source), options: o) }
         catch { fatalError("js2swift: regular expression /\(source)/ does not compile: \(error)") }
-        jsRegexCache[key] = re
+        jsTablesLock.run { jsRegexCache[key] = re }
     }
     let obj = JSObject([("source", .str(source)), ("flags", .str(flags)), ("global", .bool(flags.contains("g"))), ("lastIndex", .num(0))])
     obj.re = re

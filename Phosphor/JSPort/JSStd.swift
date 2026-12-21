@@ -14,8 +14,10 @@ var jsClockEpoch: Double = 1_800_000_000_000
 private var jsRandomState: UInt32? = nil
 func jsSeedRandom(_ seed: UInt32) { jsRandomState = seed }
 func jsRandom() -> Double {
-    guard var a = jsRandomState else { return Double.random(in: 0..<1) }
-    a = a &+ 0x6D2B79F5; jsRandomState = a
+    guard let a = jsTablesLock.run({ () -> UInt32? in
+        guard var s = jsRandomState else { return nil }
+        s = s &+ 0x6D2B79F5; jsRandomState = s; return s
+    }) else { return Double.random(in: 0..<1) }
     var t = (a ^ (a >> 15)) &* (1 | a)
     t = (t &+ ((t ^ (t >> 7)) &* (61 | t))) ^ t
     return Double(t ^ (t >> 14)) / 4294967296

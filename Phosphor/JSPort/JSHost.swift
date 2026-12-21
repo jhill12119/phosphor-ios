@@ -628,20 +628,26 @@ enum JSHost {
     // ------------------------------------------------------------------ window
     // ---- Workers. js2swift makes a worker's source text into a function (workerTemplates); __workerSource keeps it
     // with the values its text held and gives back a token, which Blob and URL.createObjectURL carry to Worker. A
-    // worker runs on the main thread, a message at a time, each in its own turn as a worker's would arrive. A
+    // worker runs on a thread of its own (a serial queue), a message at a time, as a browser's does: what is sent
+    // either way is copied (jsClone), and what it sends back arrives on the main thread in a turn of its own. With
+    // workerThreads off (JS_WORKERS_MAIN=1) it runs on the main thread instead, each message in a timer turn. A
     // worker from any other text cannot run: new Worker throws, and the game's own no-worker way takes over.
+    static var workerThreads = ProcessInfo.processInfo.environment["JS_WORKERS_MAIN"] == nil
     private static var workerSources: [(f: JS, vals: [JS])] = []
     private static func later(_ f: @escaping () -> Void) {
         inFlight += 1
         _ = jsGlobal["setTimeout"].call(JS.fn { _ in
             inFlight -= 1
             let t0 = jsNowReal(); f(); let ms = jsNowReal() - t0
-            workerJobs += 1; workerMs += ms; workerMaxMs = max(workerMaxMs, ms)
+            workerMainMs += ms
+            if !workerThreads { workerJobs += 1; workerMs += ms; workerMaxMs = max(workerMaxMs, ms) }
             return .undefined
         }, 0)
     }
-    // what the workers' messages cost the main thread (ms, real time): measured for the runs and the app
+    // what the workers' messages cost (ms, real time): on their own threads, or the main thread's (workerThreads off)
     static var workerJobs = 0, workerMs = 0.0, workerMaxMs = 0.0
+    // what they cost the main thread: their replies' delivery (all of it with workerThreads off)
+    static var workerMainMs = 0.0
     private static func jsNowReal() -> Double { Date().timeIntervalSince1970 * 1000 }
     private static func installWorkers(_ g: JS) {
         g["__workerSource"] = fn { a in
@@ -670,6 +676,42 @@ enum JSHost {
             func deliver(_ ev: JS, _ type: String) {
                 if case .arr(let l) = w["_listeners"][type] { for f in l.a { f.call(ev); jsReportPending() } }
                 let on = w["on" + type]; if on.asObj?.call != nil { on.call(ev); jsReportPending() }
+            }
+            if workerThreads {
+                if !jsThreadsOn { jsThreadsOn = true }      // once, before the first worker thread runs
+                let q = DispatchQueue(label: "js.worker", qos: .userInitiated), st = JSThreadState(), src = workerSources[i].f
+                // the worker's own copies; its functions are the translated ones, which keep no state outside their call
+                let wvals = vals.map { v -> JS in if case .obj(let o) = v, o.call != nil { return v }; return jsClone(v) }
+                // on the worker's thread: what it sends, and an exception it left, go to the page as copies
+                let post = fn { b in
+                    let d = jsClone(arg(b, 0))
+                    DispatchQueue.main.async { later { if alive { deliver(.object([("data", d), ("type", "message")]), "message") } } }
+                    return .undefined
+                }
+                func failed() {
+                    guard let e = jsPending else { return }
+                    jsPending = nil
+                    let c = jsClone(e)
+                    DispatchQueue.main.async { later { deliver(.object([("message", c["message"]), ("error", c), ("type", "error")]), "error") } }
+                }
+                // a job on the worker's thread; counted open (inFlight) until it is done and what it sent is queued
+                func job(_ f: @escaping () -> Void) {
+                    inFlight += 1
+                    q.async {
+                        jsSetThreadState(st)
+                        let t0 = jsNowReal(); f(); let ms = jsNowReal() - t0
+                        jsSetThreadState(nil)
+                        DispatchQueue.main.async { inFlight -= 1; workerJobs += 1; workerMs += ms; workerMaxMs = max(workerMaxMs, ms) }
+                    }
+                }
+                job { onmsg = src.callArgs([post] + wvals); failed() }
+                w["postMessage"] = fn { b in
+                    let d = jsClone(arg(b, 0))
+                    job { guard onmsg.asObj?.call != nil else { return }; onmsg.call(.object([("data", d), ("type", "message")])); failed() }
+                    return .undefined
+                }
+                w["terminate"] = fn { _ in alive = false; return .undefined }
+                return .obj(w)
             }
             let post = fn { b in
                 let d = arg(b, 0)

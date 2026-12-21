@@ -116,17 +116,18 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     private var titleSeen = false
     @Published var perf = ""
     private var perfStart = CACurrentMediaTime(), perfFrames = 0, perfScript = 0.0, perfDraw = 0.0
-    private var perfWork = 0.0
+    private var perfWork = 0.0, perfMain = 0.0
     // one frame's real times (ms), from the view's draw: shown once a second
     func countFrame(script: Double, draw: Double) {
         perfFrames += 1; perfScript += script; perfDraw += draw
         let now = CACurrentMediaTime(), s = now - perfStart
         guard s >= 1 else { return }
-        let work = JSHost.workerMs - perfWork, n = Double(perfFrames)
-        let busy = (perfScript + perfDraw + work) / (s * 1000) * 100
-        perf = String(format: "%.0f fps  script %.0f ms  draw %.0f ms  workers %.0f ms  main thread %.0f%%",
-                      n / s, perfScript / n, perfDraw / n, work / n, min(busy, 100))
-        perfStart = now; perfFrames = 0; perfScript = 0; perfDraw = 0; perfWork = JSHost.workerMs
+        // workers on their own threads (JSHost.workerThreads): their time is the other cores', shown apart
+        let work = JSHost.workerMs - perfWork, n = Double(perfFrames), threads = JSHost.workerThreads
+        let busy = (perfScript + perfDraw + (JSHost.workerMainMs - perfMain)) / (s * 1000) * 100
+        perf = String(format: "%.0f fps  script %.0f ms  draw %.0f ms  workers %.0f ms%@  main thread %.0f%%",
+                      n / s, perfScript / n, perfDraw / n, work / n, threads ? " (own threads)" : "", min(busy, 100))
+        perfStart = now; perfFrames = 0; perfScript = 0; perfDraw = 0; perfWork = JSHost.workerMs; perfMain = JSHost.workerMainMs
     }
     func frameUI() {
         uiFrame += 1

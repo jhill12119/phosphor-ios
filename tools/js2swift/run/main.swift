@@ -196,8 +196,11 @@ if let n = parityFrames {
         let w0 = (JSHost.workerJobs, JSHost.workerMs)
         save(d.method("getElementById", "wmMini"), "play-minimap")
         let mb = d.method("getElementById", "wmMiniBtn")
+        let tMap = Date()
         if !mb.isNullish { JSHost.fire(mb, "click", [("button", 0)]) }
-        step(120)
+        step(120)                                   // each frame waits for the workers' jobs it started (settle)
+        print(String(format: "map: MAP to filled in: %.0f ms real (workers %@)", Date().timeIntervalSince(tMap) * 1000,
+                     JSHost.workerThreads ? "on their own threads" : "on the main thread"))
         let box = d.method("getElementById", "wmMap"), big = box.isNullish ? JS.null : box.method("querySelector", "canvas")
         print("map: after MAP display=\(disp("wmMap"))")
         save(big, "play-map")
@@ -208,8 +211,8 @@ if let n = parityFrames {
             step(60)
             save(big, "play-map-drag")
         }
-        print(String(format: "workers: %d messages, %.0f ms on the main thread (%.0f ms the longest); since MAP: %d, %.0f ms",
-                     JSHost.workerJobs, JSHost.workerMs, JSHost.workerMaxMs, JSHost.workerJobs - w0.0, JSHost.workerMs - w0.1))
+        print(String(format: "workers: %d messages, %.0f ms of work (%.0f ms the longest), %.0f ms of it on the main thread; since MAP: %d, %.0f ms",
+                     JSHost.workerJobs, JSHost.workerMs, JSHost.workerMaxMs, JSHost.workerMainMs, JSHost.workerJobs - w0.0, JSHost.workerMs - w0.1))
     }
     print("missing from the host (count):")
     for (k, c) in jsHostMissingSeen.sorted(by: { $0.value > $1.value }).prefix(40) { print("  \(k) \(c)") }

@@ -150,7 +150,68 @@ final class JSNums {
 // ---------------------------------------------------------------- this in plain functions
 // o.f(...) sets jsCurThis to o just before calling a function that uses this, which takes it at once (a call
 // that is not a method call gets undefined, as in strict mode)
-var jsCurThis: JS = .undefined
+var jsCurThis: JS {
+    @inline(__always) get { if let s = jsWorkerState() { return s.curThis }; return jsMainCurThis }
+    @inline(__always) set { if let s = jsWorkerState() { s.curThis = newValue } else { jsMainCurThis = newValue } }
+}
+var jsMainCurThis: JS = .undefined
+
+// ---------------------------------------------------------------- threads
+// The game runs on the main thread. A Worker (JSHost.swift) runs its messages on a thread of its own, as a browser's
+// does, on its own objects (messages are copied: jsClone). What passes beside a call (this, a held exception, the
+// host depth) is per thread: a worker's job sets its JSThreadState as the thread's. The few shared tables (property
+// names, function tokens, the once-only notes, the regex cache, the seeded random) take a lock, once a worker thread
+// has started (jsThreadsOn, set on the main thread before the first one runs, and never cleared).
+var jsThreadsOn = false
+final class JSThreadState { var curThis: JS = .undefined; var pending: JS? = nil; var inHost = 0 }
+private let jsTSKey: pthread_key_t = { var k = pthread_key_t(); pthread_key_create(&k, nil); return k }()
+// the calling thread's state: nil on the main thread (and on any thread while no worker thread has started)
+@inline(__always) func jsWorkerState() -> JSThreadState? {
+    guard jsThreadsOn, let p = pthread_getspecific(jsTSKey) else { return nil }
+    return Unmanaged<JSThreadState>.fromOpaque(p).takeUnretainedValue()
+}
+func jsSetThreadState(_ s: JSThreadState?) { pthread_setspecific(jsTSKey, s.map { Unmanaged.passUnretained($0).toOpaque() }) }
+final class JSLock {
+    private let m: UnsafeMutablePointer<pthread_mutex_t>
+    init() { m = .allocate(capacity: 1); m.initialize(to: pthread_mutex_t()); pthread_mutex_init(m, nil) }
+    @inline(__always) func run<T>(_ f: () throws -> T) rethrows -> T {
+        guard jsThreadsOn else { return try f() }
+        pthread_mutex_lock(m); defer { pthread_mutex_unlock(m) }
+        return try f()
+    }
+}
+let jsNamesLock = JSLock(), jsTablesLock = JSLock()
+// a message's structured clone (postMessage): the same values in new objects, so no object is shared by two threads.
+// Functions cannot be sent (undefined here; a browser throws); a value met twice is one copy, cycles included.
+func jsClone(_ v: JS) -> JS {
+    var seen: [ObjectIdentifier: JS] = [:]
+    func c(_ v: JS) -> JS {
+        switch v {
+        case .undefined, .null, .num, .str, .bool: return v
+        case .obj(let o):
+            if o.call != nil { return .undefined }
+            if let d = seen[ObjectIdentifier(o)] { return d }
+            let n = JSObject(); seen[ObjectIdentifier(o)] = .obj(n)
+            for k in o.keys { n[k] = c(o[k]) }
+            return .obj(n)
+        case .arr(let a):
+            if let d = seen[ObjectIdentifier(a)] { return d }
+            let n = JSArray(); seen[ObjectIdentifier(a)] = .arr(n)
+            n.a = a.a.map(c); return .arr(n)
+        case .nums(let a):
+            if let d = seen[ObjectIdentifier(a)] { return d }
+            if let g = a.gen { let n = JSArray(); seen[ObjectIdentifier(a)] = .arr(n); n.a = g.a.map(c); return .arr(n) }
+            let n = JSNums(count: 0, kind: a.kind); n.a = a.a; n.isBuffer = a.isBuffer
+            seen[ObjectIdentifier(a)] = .nums(n); return .nums(n)
+        case .map(let m):
+            if let d = seen[ObjectIdentifier(m)] { return d }
+            let n = JSMap(set: m.isSet); seen[ObjectIdentifier(m)] = .map(n)
+            for k in m.order { if let x = m.d[k] { n.set(c(k.v), c(x)) } }
+            return .map(n)
+        }
+    }
+    return c(v)
+}
 @inline(__always) func jsTakeThis() -> JS { let t = jsCurThis; jsCurThis = .undefined; return t }
 func jsUsesThis(_ f: JS) -> JS { f.asObj?.usesThis = true; return f }
 
@@ -259,10 +320,12 @@ struct JSName {
 enum JSNames {
     private static var ids: [String: Int32] = [:]
     static func id(_ s: String) -> Int32 {
-        if let i = ids[s] { return i }
-        let i = Int32(ids.count); ids[s] = i; return i
+        jsNamesLock.run {
+            if let i = ids[s] { return i }
+            let i = Int32(ids.count); ids[s] = i; return i
+        }
     }
-    static func known(_ s: String) -> Int32? { ids[s] }
+    static func known(_ s: String) -> Int32? { jsNamesLock.run { ids[s] } }
 }
 
 final class JSObject {
@@ -906,19 +969,23 @@ var jsLenientCalls = false
 // text holding it (JSHost.swift Worker, js2swift workerTemplates) turns back into the function
 private var jsFnTokens: [JSObject] = []
 func jsFnToken(_ o: JSObject) -> String {
-    if let i = jsFnTokens.firstIndex(where: { $0 === o }) { return "\u{1}fn:\(i)" }
-    jsFnTokens.append(o); return "\u{1}fn:\(jsFnTokens.count - 1)"
+    jsTablesLock.run {
+        if let i = jsFnTokens.firstIndex(where: { $0 === o }) { return "\u{1}fn:\(i)" }
+        jsFnTokens.append(o); return "\u{1}fn:\(jsFnTokens.count - 1)"
+    }
 }
 func jsFnFromToken(_ s: String) -> JS? {
     let t = s.trimmingCharacters(in: CharacterSet(charactersIn: "() \n\t"))
-    guard t.hasPrefix("\u{1}fn:"), let i = Int(t.dropFirst(4)), i < jsFnTokens.count else { return nil }
-    return .obj(jsFnTokens[i])
+    guard t.hasPrefix("\u{1}fn:"), let i = Int(t.dropFirst(4)) else { return nil }
+    return jsTablesLock.run { i < jsFnTokens.count ? .obj(jsFnTokens[i]) : nil }
 }
 
 func jsHostMissing(_ o: JSObject, _ m: String) {
     let k = (o.cls ?? "host") + "." + m
-    if jsHostMissingSeen[k] == nil { print("host: no \(k)") }
-    jsHostMissingSeen[k, default: 0] += 1
+    jsTablesLock.run {
+        if jsHostMissingSeen[k] == nil { print("host: no \(k)") }
+        jsHostMissingSeen[k, default: 0] += 1
+    }
 }
 extension JSMap {
     convenience init(set: Bool) { self.init(); isSet = set }
@@ -936,7 +1003,11 @@ func jsErrorText(_ v: JS) -> String {
 // it reaches the caller's catch. A JS function value (JS.fn) cannot throw in Swift: when one throws, its exception is
 // held here (jsPending) and raised again where translated code gets control back (jsR after a dynamic call). Where
 // the host called it (a timer, an animation frame, an event), it is reported as uncaught.
-var jsPending: JS? = nil
+var jsPending: JS? {
+    @inline(__always) get { if let s = jsWorkerState() { return s.pending }; return jsMainPending }
+    @inline(__always) set { if let s = jsWorkerState() { s.pending = newValue } else { jsMainPending = newValue } }
+}
+var jsMainPending: JS? = nil
 struct JSPendingThrow: Error {}
 @inline(__always) func jsR(_ v: JS) throws -> JS { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
 @inline(__always) func jsR(_ v: Double) throws -> Double { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
@@ -945,7 +1016,11 @@ struct JSPendingThrow: Error {}
 @inline(__always) func jsR<T>(_ v: T) throws -> T { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
 // what the engine throws (null.x): held, and raised where translated code next checks
 // > 0 while the host's own Swift runs (JSHost.fn): its reads of a missing object's properties are not the program's
-var jsInHost = 0
+var jsInHost: Int {
+    @inline(__always) get { if let s = jsWorkerState() { return s.inHost }; return jsMainInHost }
+    @inline(__always) set { if let s = jsWorkerState() { s.inHost = newValue } else { jsMainInHost = newValue } }
+}
+var jsMainInHost = 0
 func jsHostFn(_ f: @escaping ([JS]) -> JS) -> JS { JS.fn { a in jsInHost += 1; defer { jsInHost -= 1 }; return f(a) } }
 func jsTypeError(_ m: String) { if jsInHost == 0, jsPending == nil { jsPending = .object([("name", .str("TypeError")), ("message", .str(m))]) } }
 // a translated function that throws, as a JS function value
@@ -960,15 +1035,19 @@ func jsReportPending() { if let p = jsPending { jsPending = nil; jsUncaught(p) }
 func jsUncaught(_ e: Error) { jsUncaught(jsCaught(e)) }
 func jsUncaught(_ v: JS) {
     let t = jsErrorText(v)
-    if jsThrowOutSeen[t] == nil { print("Uncaught \(t)") }
-    jsThrowOutSeen[t, default: 0] += 1
+    jsTablesLock.run {
+        if jsThrowOutSeen[t] == nil { print("Uncaught \(t)") }
+        jsThrowOutSeen[t, default: 0] += 1
+    }
 }
 // a throw nothing in its function catches: reported (once per message), and the function returns
 var jsThrowOutSeen: [String: Int] = [:]
 func jsThrowOut(_ v: JS) {
     let t = jsErrorText(v)
-    if jsThrowOutSeen[t] == nil { print("js2swift: uncaught throw: \(t)") }
-    jsThrowOutSeen[t, default: 0] += 1
+    jsTablesLock.run {
+        if jsThrowOutSeen[t] == nil { print("js2swift: uncaught throw: \(t)") }
+        jsThrowOutSeen[t, default: 0] += 1
+    }
 }
 
 // a number used as an array index: a whole number from 0 up, else nil (NaN, infinite, negative and fractions are not indexes)
@@ -979,8 +1058,7 @@ func jsThrowOut(_ v: JS) {
 // where a lenient miss happened: the first translated function on the stack (harness runs only; looked up 20 times at most)
 var jsCallerLookups = 0
 func jsCallerName() -> String {
-    guard jsCallerLookups < 20 else { return "" }
-    jsCallerLookups += 1
+    guard jsTablesLock.run({ () -> Bool in if jsCallerLookups >= 20 { return false }; jsCallerLookups += 1; return true }) else { return "" }
     for f in Thread.callStackSymbols.dropFirst(2) where f.contains("IslanderJS") {
         if let sym = f.split(separator: " ").first(where: { $0.hasPrefix("$s") || $0.hasPrefix("_$s") }) { return " in " + jsDemangleHint(String(sym)) }
     }
