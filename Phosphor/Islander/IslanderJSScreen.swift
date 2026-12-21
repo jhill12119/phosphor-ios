@@ -66,7 +66,13 @@ enum IslanderJSGame {
         game = g
         // the game as the web opens it: its PLAY pressed once the page has run (the touch pad is on by then), so the
         // title page comes up over the world as play starts (build.js ttWatch), and PLAY there puts you in the world
-        _ = jsGlobal["setTimeout"].call(JSHost.fn { _ in do { try g.startPlay() } catch { print("startPlay: \(error)") }; return .undefined }, .num(50))
+        // The Islander project on the web has the world map added (PLAYER UI bar, "Add world map": project.ui.worldMap), so
+        // the minimap and MAP show in play; the project ?openworld=1 makes has not, so it is added here
+        _ = jsGlobal["setTimeout"].call(JSHost.fn { _ in
+            let ui = g.project["ui"]; if ui.asObj != nil { ui["worldMap"] = .object([("on", true)]) }
+            do { try g.startPlay() } catch { print("startPlay: \(error)") }
+            return .undefined
+        }, .num(50))
         return nil
     }
 }

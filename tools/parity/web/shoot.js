@@ -182,7 +182,7 @@ function shim(seed) {
         let f = +frames + 4;
         const step = async (k) => { for (let i = 0; i < k; i++) { f++; await page.evaluate(t => window.__parity.step(t), f * 1000 / 60); await settle(); } };
         const disp = () => page.evaluate(() => ['ttPage', 'wmMini', 'wmMiniBtn'].map(id => { const e = document.getElementById(id); return e ? e.style.display : 'none'; }));
-        await page.evaluate(() => { try { startPlay(); } catch (e) { console.error('startPlay', e); } });
+        await page.evaluate(() => { try { if (project.ui) project.ui.worldMap = { on: true }; startPlay(); } catch (e) { console.error('startPlay', e); } });   // as the app does
         await step(30);
         let d = await disp();
         console.log(`play: mode=${await page.evaluate(() => mode)} title=${d[0]} minimap=${d[1]} map button=${d[2]}`);

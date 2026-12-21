@@ -154,6 +154,7 @@ if let n = parityFrames {
         func step(_ k: Int) { for _ in 0..<k { f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle() } }
         let d = jsGlobal["document"]
         func disp(_ id: String) -> String { let e = d.method("getElementById", .str(id)); return e.isNullish ? "none" : e["style"]["display"].s }
+        if game.project["ui"].asObj != nil { game.project["ui"]["worldMap"] = .object([("on", true)]) }   // as the app does (the web Islander has it)
         do { try game.startPlay() } catch { print("play: startPlay threw \(error)") }
         step(30)
         print("play: mode=\(game.mode.s) title=\(disp("ttPage")) minimap=\(disp("wmMini")) map button=\(disp("wmMiniBtn"))")
