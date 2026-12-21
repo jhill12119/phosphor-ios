@@ -349,8 +349,11 @@ function spawn() {
   }
   for (const def of Object.values(P.kinds.ui || {})) uiBuild(def);
 }
+let lastNow = 0;
 P.frame = (dt) => {
   if (!game || !isReady) return [];
+  // no dt given: the time since the last frame, at most 0.1 s (a stall does not throw things across the map)
+  if (dt == null) { const now = typeof performance !== 'undefined' ? performance.now() : Date.now(); dt = lastNow ? Math.min((now - lastNow) / 1000, 0.1) : 1 / 60; lastNow = now; }
   if (!spawned) spawn();
   P.time += dt;
   const pp = game.player ? game.player.pos : [0, 0, 0];
