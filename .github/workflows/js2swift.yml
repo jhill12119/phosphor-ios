@@ -57,7 +57,9 @@ jobs:
         if: always() && inputs.parity
         run: |
           test -x islander-o || exit 0
-          PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 600 ./islander-o > play-swift.txt 2>&1; echo "exit $?" >> play-swift.txt
+          PLAY_ONLY=1 MAP_PROFILE=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 600 ./islander-o > play-swift.txt 2>&1; echo "exit $?" >> play-swift.txt
+          test -f map-profile-raw.txt && xcrun swift-demangle --simplified < map-profile-raw.txt > map-profile.txt && rm map-profile-raw.txt
+          test -f map-profile.txt && grep -A40 "Sort by top of stack" map-profile.txt
           PLAY_ONLY=1 ISLANDER_DETAIL=project NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 600 node tools/parity/web/shoot.js web-shots 60 0 1 > play-web.txt 2>&1; echo "exit $?" >> play-web.txt
           echo '---- swift play'; grep -E '^(query|app play|play|hud|map|workers|touch):|^exit' play-swift.txt || true
           echo '---- web play'; grep -E '^(play|hud|map):|^exit' play-web.txt || true

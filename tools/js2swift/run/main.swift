@@ -213,6 +213,24 @@ if let n = parityFrames {
             // the map's own frames, its tiles in: what each costs the main thread (the app's readout calls it script)
             let tf = Date(); step(30)
             print(String(format: "map: a frame with the map open: %.1f ms real", Date().timeIntervalSince(tf) * 1000 / 30))
+            // a full redraw (as each tile's arrival and each drag step makes): timed, and with MAP_PROFILE set, sampled
+            // by macOS's profiler into map-profile-raw.txt for where its time goes
+            let redraw = jsGlobal["wmapRedraw"]
+            if redraw.asObj?.call != nil {
+                var prof: Process?
+                #if os(macOS)
+                if env["MAP_PROFILE"] != nil {
+                    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+                    p.arguments = [String(ProcessInfo.processInfo.processIdentifier), "4", "-mayDie", "-file", "map-profile-raw.txt"]
+                    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+                    try? p.run(); prof = p; Thread.sleep(forTimeInterval: 0.3)
+                }
+                #endif
+                let tr = Date(); var n = 0
+                repeat { _ = redraw.call(); step(1); n += 1 } while Date().timeIntervalSince(tr) < (prof == nil ? 2 : 4.5) && n < 400
+                print(String(format: "map: a full redraw: %.1f ms real (%d of them)", Date().timeIntervalSince(tr) * 1000 / Double(n), n))
+                prof?.waitUntilExit()
+            }
         }
         print(String(format: "workers: %d messages, %.0f ms of work (%.0f ms the longest), %.0f ms of it on the main thread; since MAP: %d, %.0f ms",
                      JSHost.workerJobs, JSHost.workerMs, JSHost.workerMaxMs, JSHost.workerMainMs, JSHost.workerJobs - w0.0, JSHost.workerMs - w0.1))
