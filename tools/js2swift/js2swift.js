@@ -661,11 +661,15 @@ function ex(n) {                             // -> { code, t }
                     : `jsO[${p.computed ? paren(conv(ex(p.key), T.js)) + '.s' : swiftStrLit(p.key.type === 'Identifier' ? p.key.name : String(p.key.value))}] = ${conv(ex(p.value), T.js)}`);
                 return { code: `{ () -> JS in let jsO = JSObject(); ${st.join('; ')}; return JS.obj(jsO) }()`, t: T.js };
             }
+            // keys by interned name (jn_, as property reads are), unless one is an array index (JS orders those first)
+            const keyOf = p => p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
+            const named = n.properties.every(p => !/^(0|[1-9][0-9]*)$/.test(keyOf(p)));
             for (const p of n.properties) {
-                const k = p.key.type === 'Identifier' ? p.key.name : String(p.key.value);
-                ps.push([swiftStrLit(k), conv(ex(p.value), T.js)]);
+                const k = keyOf(p);
+                ps.push([named ? jsName(k) : swiftStrLit(k), conv(ex(p.value), T.js)]);
             }
             if (heavyLiteral(ps.map(x => x[1]))) return { code: `{ () -> JS in let jsO = JSObject(); ${ps.map(([k, v]) => `jsO[${k}] = ${v}`).join('; ')}; return JS.obj(jsO) }()`, t: T.js };
+            if (named && ps.length) return { code: `JS.object(names: [${ps.map(([k, v]) => `(${k}, ${v})`).join(', ')}])`, t: T.js };
             return { code: `JS.object([${ps.map(([k, v]) => `(${k}, ${v})`).join(', ')}])`, t: T.js };
         }
         case 'FunctionExpression': case 'ArrowFunctionExpression': {

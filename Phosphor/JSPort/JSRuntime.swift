@@ -278,6 +278,12 @@ final class JSObject {
     var lenient = false                           // a host object: a method it lacks is logged and does nothing
     var usesThis = false                          // a function that reads this (jsTakeThis): o.f() and f.call(o) hand it o
     init(_ p: [(String, JS)] = []) { keys.reserveCapacity(p.count); vals.reserveCapacity(p.count); for (k, v) in p { self[k] = v } }
+    // an object literal's own keys, interned by the translator and never array indexes: no string hashing per key
+    init(names p: [(JSName, JS)]) {
+        keys.reserveCapacity(p.count); ids.reserveCapacity(p.count); vals.reserveCapacity(p.count)
+        for (n, v) in p { if let i = find(n) { vals[i] = v } else { keys.append(n.s); ids.append(n.id); vals.append(v) } }
+        if keys.count > 16 { reindex() }
+    }
     @inline(__always) private func find(_ k: String) -> Int? {
         if let ix = index { guard let id = JSNames.known(k) else { return nil }; return ix[id] }
         for i in keys.indices where keys[i] == k { return i }
@@ -579,6 +585,7 @@ enum JS {
 
     static func fn(_ f: @escaping ([JS]) -> JS) -> JS { let o = JSObject(); o.call = f; return .obj(o) }
     static func object(_ p: [(String, JS)]) -> JS { .obj(JSObject(p)) }
+    static func object(names p: [(JSName, JS)]) -> JS { .obj(JSObject(names: p)) }
     static func array(_ a: [JS]) -> JS { .arr(JSArray(a)) }
 }
 extension JS: ExpressibleByFloatLiteral, ExpressibleByIntegerLiteral, ExpressibleByStringLiteral, ExpressibleByBooleanLiteral {
