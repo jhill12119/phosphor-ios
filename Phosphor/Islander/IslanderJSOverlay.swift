@@ -187,7 +187,7 @@ struct IslanderJSOverlay: View {
         GeometryReader { geo in
             let narrow = geo.size.width <= 500, R: CGFloat = narrow ? 116 : 150
             ZStack(alignment: .topLeading) {
-                if !host.hud.isEmpty { JSHudView(host: host, size: geo.size) }
+                if !host.hud.isEmpty { JSHudView(host: host, size: geo.size, over: false) }
                 if u.mini {
                     Group {
                         if let im = host.miniImage { Image(decorative: im, scale: 1).resizable().interpolation(.high) } else { Color(red: 0.106, green: 0.165, blue: 0.133) }
@@ -203,6 +203,7 @@ struct IslanderJSOverlay: View {
                             .frame(width: R).padding(.vertical, 8).background(Color.white, in: RoundedRectangle(cornerRadius: 10))
                     }.buttonStyle(.plain).offset(x: 12, y: narrow ? 186 : 220)
                 }
+                if !host.hud.isEmpty { JSHudView(host: host, size: geo.size, over: true) }
                 if u.title { IslanderJSTitle(host: host, u: u, size: geo.size) }
                 if u.black {
                     ZStack(alignment: .bottom) {
@@ -452,9 +453,14 @@ struct JSHudTapShape: ViewModifier {
 struct JSHudView: View {
     @ObservedObject var host: IslanderJSHost
     let size: CGSize
+    // the page's stacking: the minimap and its MAP button are z-index 65 (worldmap.js), drawn between the elements under
+    // them and those over them (a plane's buttons, z-index 90, sit on the minimap as on the web)
+    var over: Bool? = nil
+    static let miniZ = 65.0
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ForEach(host.hud, id: \.key) { n in JSHud.placed(n, host: host, in: size) }
+            ForEach(host.hud.filter { n in over.map { (Double(n.css["z-index"] ?? "") ?? 0) > JSHudView.miniZ == $0 } ?? true }, id: \.key) { n in
+                JSHud.placed(n, host: host, in: size) }
         }.frame(width: size.width, height: size.height, alignment: .topLeading)
     }
 }
