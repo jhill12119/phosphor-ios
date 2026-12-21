@@ -13,7 +13,7 @@ jobs:
   program:
     if: inputs.program
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the web game's JavaScript
@@ -28,27 +28,45 @@ jobs:
           swiftc -Onone -j3 -o islander Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile.txt 2>&1 || true
           echo "compile took $(( $(date +%s) - start )) s" | tee -a compile.txt
           grep -E '^[^ ].*: error:' compile.txt | head -30
-          test -x islander && (perl -e 'alarm shift; exec @ARGV' 400 lldb --batch -o run -k 'bt 30' -k quit -- ./islander 20 > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt; grep '^app play:' run.txt || true
+          # the Open World project: Van's own (tools/js2swift/islander-project.json) is too heavy for this -Onone build
+          # in the step's time; it runs on the -O build below
+          test -x islander && (perl -e 'alarm shift; exec @ARGV' 400 lldb --batch -o run -k 'bt 30' -k quit -- ./islander 20 '?openworld=1' > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt; grep '^app play:' run.txt || true
       # The same frames from the web game in Chrome and from the translated game, both seeded and on a virtual clock
-      # (tools/parity/web/shoot.js, run/main.swift PARITY_FRAMES), compared pixel by pixel.
+      # (tools/parity/web/shoot.js, run/main.swift PARITY_FRAMES), compared pixel by pixel: the Open World project, the
+      # baseline the parity numbers have always been taken on.
       - name: Image parity with the web game
         if: always() && inputs.parity
         run: |
           test -x islander || exit 0
-          PARITY_FRAMES=180 PARITY_SHOTS=60,180 perl -e 'alarm shift; exec @ARGV' 900 ./islander > parity-swift.txt 2>&1; echo "exit $?" >> parity-swift.txt; tail -30 parity-swift.txt; echo '---- swift play'; grep -E '^(play|hud|map|workers|touch):' parity-swift.txt || true
+          PARITY_FRAMES=180 PARITY_SHOTS=60,180 perl -e 'alarm shift; exec @ARGV' 900 ./islander 0 '?openworld=1' > parity-swift.txt 2>&1; echo "exit $?" >> parity-swift.txt; tail -30 parity-swift.txt
           (mkdir -p ptools && cd ptools && npm i -s --no-audit --no-fund puppeteer-core@23 pngjs@7 > /dev/null)
-          NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 900 node tools/parity/web/shoot.js web-shots 180 60,180 1 > parity-web.txt 2>&1; echo "exit $?" >> parity-web.txt; tail -20 parity-web.txt; echo '---- web play'; grep -E '^(play|hud|map):' parity-web.txt || true
-          NODE_PATH=ptools/node_modules node tools/parity/web/compare.js shots web-shots parity-out | tee parity.txt
+          NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 900 node tools/parity/web/shoot.js web-shots 180 60,180 1 '?openworld=1' > parity-web.txt 2>&1; echo "exit $?" >> parity-web.txt; tail -20 parity-web.txt
       # File by file by default: each generated file carries its own copies of the runtime helpers it calls, so they
       # inline without a whole-module build (wmo: 44 min; 64 ms a frame in run 50604305187).
       # Exclusivity checks off, as the app's Release build (64 -> 60 ms a frame, run 50609112892).
-      - name: Optimized build and run (frame times like the app's)
-        if: always() && inputs.optimized
+      - name: Optimized build
+        if: always() && (inputs.optimized || inputs.parity)
         run: |
           start=$(date +%s)
           swiftc -O ${{ inputs.wmo && '-wmo -num-threads 3' || '-j3' }} -enforce-exclusivity=unchecked -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
           echo "optimized compile took $(( $(date +%s) - start )) s" | tee -a compile-o.txt
           grep -E '^[^ ].*: error:' compile-o.txt | head -10
+      # Van's Islander as the app opens it (his project, his high trees), on the -O build, against the web: PLAY, the
+      # title page, PLAY on it, the HUD, what takes touches, the minimap, MAP, the world map and a drag on it
+      - name: Play check with Van's project
+        if: always() && inputs.parity
+        run: |
+          test -x islander-o || exit 0
+          PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 600 ./islander-o > play-swift.txt 2>&1; echo "exit $?" >> play-swift.txt
+          PLAY_ONLY=1 ISLANDER_DETAIL=project NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 600 node tools/parity/web/shoot.js web-shots 60 0 1 > play-web.txt 2>&1; echo "exit $?" >> play-web.txt
+          echo '---- swift play'; grep -E '^(query|app play|play|hud|map|workers|touch):|^exit' play-swift.txt || true
+          echo '---- web play'; grep -E '^(play|hud|map):|^exit' play-web.txt || true
+      - name: Compare
+        if: always() && inputs.parity
+        run: NODE_PATH=ptools/node_modules node tools/parity/web/compare.js shots web-shots parity-out | tee parity.txt
+      - name: Optimized run (frame times like the app's)
+        if: always() && inputs.optimized
+        run: |
           test -x islander-o || exit 0
           # where a frame's time goes: macOS's sampling profiler on the running game for 10 s, after it has loaded
           (perl -e 'alarm shift; exec @ARGV' 300 ./islander-o 30 > run-o.txt 2>&1; echo "exit $?" >> run-o.txt) &

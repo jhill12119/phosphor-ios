@@ -104,6 +104,9 @@ if let n = parityFrames {
         JSHost.advance(to: t); JSHost.frame(now: t); settle()
         if shots.contains(f) { shot?("parity-\(f)") }
     }
+    // PLAY_ONLY: the frames above only let the page settle; no parity shots or diagnostics, straight to the play check
+    let playOnly = env["PLAY_ONLY"] != nil
+    if !playOnly {
     // one frame more with the water hidden: what is under it (the refraction's background), compared on its own
     if case .arr(let ms) = JSHost.lastScene["meshes"] {
         for m in ms.a where m["material"]["refract2"].n > 0 { m["visible"] = .bool(false) }
@@ -157,6 +160,7 @@ if let n = parityFrames {
             print("water: \(line)" + (dm.isNullish ? "" : " depthMap=\(dm["x0"].s),\(dm["z0"].s),\(dm["span"].s)"))
         }
     }
+    }   // !playOnly
     // play as the app opens it: PLAY pressed, the title page, PLAY on it; then what the page shows at fixed places, as
     // the app draws it (JSPageHUD; shoot.js prints the web's the same way: "hud:" lines)
     do {

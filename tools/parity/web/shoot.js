@@ -150,6 +150,8 @@ function shim(seed) {
             console.log(`shot parity-${f}.png ${Math.round(box.width)}x${Math.round(box.height)}`);
         }
     }
+    // PLAY_ONLY: the frames above only let the page settle (as main.swift): straight to the play check
+    if (!process.env.PLAY_ONLY) {
     // one frame more with the water hidden: what is under it (the refraction's background), as main.swift does
     {
         await page.evaluate(() => { for (const m of scene.meshes) if (m.material && m.material.refract2 > 0) m.visible = false; });
@@ -187,6 +189,7 @@ function shim(seed) {
         else console.log('minimap: none');
         console.log('minimap: ' + await page.evaluate(() => { try { return 'worldMap=' + JSON.stringify(project.ui && project.ui.worldMap) + ' mode=' + mode + ' terr=' + !!terr + ' stage=' + !!terrStage() + ' bayMapOn=' + !!window.bayMapOn + ' display=' + document.getElementById('wmMini').style.display; } catch (e) { return String(e); } }));
     }
+    }   // !PLAY_ONLY
     // play as the app opens it: PLAY pressed, the title page, PLAY on it; then what the page shows at fixed places
     // ("hud:" lines, as main.swift prints the app's; the same elements left out: what the app draws itself)
     {
