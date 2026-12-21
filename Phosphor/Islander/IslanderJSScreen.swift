@@ -141,7 +141,7 @@ final class IslanderJSHost: ObservableObject, PlayInput {
         let seen = jsTablesLock.run { jsThrowOutSeen }
         let errs = seen.values.reduce(0, +), last = seen.max(by: { $0.value < $1.value })?.key ?? ""
         return String(format: "terrain %.0f of %.0f drawn, %d in scene  ground %.0f m  you %.0f m  camera %.0f m  errors %d%@",
-                      st["drawn"].n, st["nodes"].n, inScene, ground, py, g.cam["position"][1].n, errs, errs > 0 ? " (\(last.prefix(60)))" : "")
+                      st["drawn"].n, st["nodes"].n, inScene, ground, py, g.cam["position"][1.0].n, errs, errs > 0 ? " (\(last.prefix(60)))" : "")
     }
     func frameUI() {
         uiFrame += 1
