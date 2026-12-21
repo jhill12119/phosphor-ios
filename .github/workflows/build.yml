@@ -46,7 +46,11 @@ jobs:
       - name: Restore the last build
         uses: actions/cache/restore@v4
         with:
-          path: build/dd
+          # the same paths as the save below: the cache is matched on them too
+          path: |
+            build/dd
+            !build/dd/Index.noindex
+            !build/dd/Logs
           key: xcode-dd-${{ inputs.store && 'store' || 'adhoc' }}-${{ inputs.translated && 'js' || 'nojs' }}-${{ github.run_id }}
           restore-keys: xcode-dd-${{ inputs.store && 'store' || 'adhoc' }}-${{ inputs.translated && 'js' || 'nojs' }}-
       - name: Stamp the sources by content
