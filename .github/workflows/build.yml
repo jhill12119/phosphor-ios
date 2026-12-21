@@ -109,7 +109,7 @@ jobs:
           xcodebuild -exportArchive -archivePath build/Phosphor.xcarchive -exportPath build/out -exportOptionsPlist build/export.plist | tail -20
           ls -la build/out
       - name: Keep the build for the next run
-        if: always()
+        if: success()   # a failed or cancelled build keeps little (its compile stopped): the next run would restore that
         uses: actions/cache/save@v4
         with:
           path: |
