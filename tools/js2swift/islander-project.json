@@ -1,0 +1,190 @@
+{
+ "_pid": "pmwrjpyna44q",
+ "name": "Open #2",
+ "showGrid": false,
+ "lodDetail": 2,
+ "functions": [],
+ "_uid": 3,
+ "stages": [
+  {
+   "name": "Open World",
+   "spawn": [
+    -3700,
+    90,
+    2500
+   ],
+   "spawnYaw": -2.94,
+   "startup": "",
+   "objects": [
+    {
+     "id": 2,
+     "name": "lakes",
+     "shape": "water",
+     "pos": [
+      36.295998238630176,
+      -0.075,
+      -13.802495662232555
+     ],
+     "rot": [
+      0,
+      0,
+      0
+     ],
+     "scale": [
+      400,
+      1,
+      400
+     ],
+     "color": [
+      0.06,
+      0.24,
+      0.36
+     ],
+     "physics": "none",
+     "onTouch": "",
+     "mat": "",
+     "collider": {
+      "shape": "auto",
+      "isTrigger": false,
+      "center": [
+       0,
+       0,
+       0
+      ],
+      "size": [
+       1,
+       1,
+       1
+      ]
+     },
+     "tile": [
+      1,
+      1
+     ],
+     "tileSide": null,
+     "infinite": false,
+     "cutout": false,
+     "reflect": 0.6,
+     "reflScale": 1,
+     "reflBake": false,
+     "reflMirror": false,
+     "waterAlpha": 0.7,
+     "waveAmp": 0.12,
+     "wavePeak": 0.25,
+     "waterRefract": 0.3,
+     "renderDist": 4000,
+     "shader": {
+      "mode": "lit",
+      "metallic": 0,
+      "roughness": 0.5,
+      "specular": 0.5,
+      "emissive": [
+       0,
+       0,
+       0
+      ],
+      "emissiveStrength": 1,
+      "alpha": 1,
+      "rim": 0,
+      "rimColor": [
+       1,
+       1,
+       1
+      ],
+      "toonSteps": 3,
+      "outline": 0,
+      "outlineMode": "line",
+      "outlineColor": [
+       0,
+       0,
+       0
+      ],
+      "glsl": "",
+      "custom": [
+       0.5,
+       0.5,
+       0.5,
+       0.5
+      ],
+      "pattern": {
+       "stroke": [],
+       "count": 24,
+       "size": 0.12,
+       "scale": 1,
+       "seed": 1,
+       "width": 0,
+       "color": null
+      },
+      "smooth": false,
+      "subdiv": 1,
+      "smoothAngle": 180
+     }
+    }
+   ],
+   "terrain": {
+    "on": true,
+    "seed": 20261121,
+    "water": 0,
+    "snow": 760,
+    "treeline": 560
+   },
+   "lighting": {
+    "ambient": 0.22,
+    "sunColor": [
+     1,
+     0.93,
+     0.82
+    ],
+    "sunAz": 210,
+    "sunEl": 34,
+    "sunIntensity": 1.15,
+    "sky": [
+     0.42,
+     0.6,
+     0.86
+    ],
+    "fog": 0.00055,
+    "fill": 1.1,
+    "skybox": "",
+    "sunOverlay": true,
+    "colorShift": false,
+    "skyFlip": false,
+    "reflections": true,
+    "bakeReflections": false,
+    "grain": false,
+    "grainAmt": 0.35,
+    "lensFlare": true,
+    "camShake": true,
+    "sunSize": 0.01,
+    "lineNoiseScale": 9,
+    "uiBlotchPx": 3,
+    "toonBands": 5,
+    "toonClouds": 0.35,
+    "toonCloudScale": 3,
+    "toonCloudColor": [
+     1,
+     1,
+     1
+    ],
+    "skyBlotchPx": 6,
+    "skyBlotchGrain": 1,
+    "paintSize": 24,
+    "paintDensity": 0.95,
+    "paintVar": 0.15
+   }
+  }
+ ],
+ "assetLib": [],
+ "engine": "3-world",
+ "ui": {
+  "elements": [],
+  "worldMap": {
+   "on": true
+  },
+  "build": {
+   "on": true
+  },
+  "worldDetail": "high"
+ },
+ "assetNames": {}
+}

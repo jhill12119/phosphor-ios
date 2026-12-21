@@ -403,6 +403,27 @@ enum JSHost {
     }
     // the page's body (tools/js2swift/fetch.js writes it beside the scripts)
     static func loadBody(_ html: String) { parseHTML(html, into: jsGlobal["document"]["body"]) }
+    // A saved project (its JSON, as the cloud drive keeps it) put in this browser's project list, as the editor's save
+    // does (creator.html save: localStorage ph_projects[pid]); opened with ?pid=<pid> the page loads it from there, as the
+    // web does a project already in the browser. Returns the query to open it with; nil when the JSON is not a project.
+    static func seedProject(_ text: String) -> String? {
+        let J = jsGlobal["JSON"], ls = jsGlobal["localStorage"]
+        let p = J.method("parse", .str(text)), pid = p["_pid"].s
+        guard !pid.isEmpty, case .arr = p["stages"] else { return nil }
+        var reg = J.method("parse", ls.method("getItem", "ph_projects"))
+        if reg.asObj == nil || reg.isNullish { reg = J.method("parse", "{}") }
+        let rec = J.method("parse", "{}")
+        rec["name"] = p["name"]; rec["updated"] = .num((Date().timeIntervalSince1970 * 1000).rounded())
+        if case .arr(let st) = p["stages"] {
+            rec["stages"] = .num(Double(st.a.count))
+            rec["objects"] = .num(st.a.reduce(0) { n, s in if case .arr(let o) = s["objects"] { return n + Double(o.a.count) }; return n })
+        }
+        rec["data"] = p
+        reg[pid] = rec
+        _ = ls.method("setItem", "ph_projects", J.method("stringify", reg))
+        _ = ls.method("setItem", "ph3_project", .str(pid))
+        return "?pid=" + pid
+    }
 
     // ------------------------------------------------------------------ selectors: tag, #id, .class, [attr], [attr=v], :checked; descendants
     struct SelPart { var tag: String?; var id: String?; var classes: [String] = []; var attrs: [(String, String?)] = []; var checked = false }

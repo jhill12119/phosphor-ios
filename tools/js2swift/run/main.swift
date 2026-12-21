@@ -20,8 +20,14 @@ if parityFrames != nil {
 }
 JSHost.install()
 JSCanvas.enable()              // the 2D canvas draws (the minimap, the world map)
-// the page's query: the Open World (Islander) by default
-let query = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "?openworld=1"
+// the page's query: Van's Islander by default (tools/js2swift/islander-project.json, put in the browser's project
+// list and opened with ?pid=, as the app does); "?openworld=1" is the Open World the editor makes
+var query = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "islander"
+if query == "islander" {
+    if let d = FileManager.default.contents(atPath: "tools/js2swift/islander-project.json"), let q = JSHost.seedProject(String(decoding: d, as: UTF8.self)) { query = q }
+    else { print("no islander-project.json"); query = "?openworld=1" }
+}
+print("query: \(query)")
 jsGlobal["location"]["search"] = .str(query)
 jsGlobal["location"]["href"] = .str("https://dev.aqua-studios.com/editor/3-world/creator.html" + query)
 JSHost.allowWrites = false     // a test run reads from the servers, never writes
@@ -154,7 +160,6 @@ if let n = parityFrames {
         func step(_ k: Int) { for _ in 0..<k { f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle() } }
         let d = jsGlobal["document"]
         func disp(_ id: String) -> String { let e = d.method("getElementById", .str(id)); return e.isNullish ? "none" : e["style"]["display"].s }
-        if game.project["ui"].asObj != nil { game.project["ui"]["worldMap"] = .object([("on", true)]) }   // as the app does (the web Islander has it)
         do { try game.startPlay() } catch { print("play: startPlay threw \(error)") }
         step(150)   // the title's buttons slide in for about 1.8 s (tt.busy): PLAY is not taken before
         print("play: mode=\(game.mode.s) title=\(disp("ttPage")) minimap=\(disp("wmMini")) map button=\(disp("wmMiniBtn"))")
@@ -172,10 +177,9 @@ if let n = parityFrames {
     withExtendedLifetime(game) {}
     exit(0)
 }
-// as the app opens it (IslanderJSGame.start): the world map on and PLAY pressed 50 ms after the page has run, not
+// as the app opens it (IslanderJSGame.start): PLAY pressed 50 ms after the page has run, not
 // after the world has loaded; the state of play is printed at the end ("app play:")
 _ = jsGlobal["setTimeout"].call(JSHost.fn { _ in
-    if game.project["ui"].asObj != nil { game.project["ui"]["worldMap"] = .object([("on", true)]) }
     do { try game.startPlay() } catch { print("app play: startPlay threw \(error)") }
     print("app play: right after PLAY mode=\(game.mode.s) ground=\(game.terr.truthy && game.terrStage().truthy)")
     return .undefined

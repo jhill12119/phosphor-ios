@@ -10,7 +10,11 @@
 'use strict';
 const fs = require('fs'), path = require('path');
 const puppeteer = require('puppeteer-core');
-const [out = 'web-shots', frames = '180', shotList = '60,180', seed = '1', query = '?openworld=1'] = process.argv.slice(2);
+const [out = 'web-shots', frames = '180', shotList = '60,180', seed = '1', query0 = 'islander'] = process.argv.slice(2);
+// Van's Islander by default (tools/js2swift/islander-project.json): put in the browser's project list as the editor's
+// save does and opened with ?pid=, as main.swift and the app do; "?openworld=1" is the Open World the editor makes
+const islander = query0 === 'islander' ? JSON.parse(fs.readFileSync(path.join(__dirname, '../../js2swift/islander-project.json'), 'utf8')) : null;
+const query = islander ? '?pid=' + islander._pid : query0;
 const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html' + query;
 const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/snap/bin/chromium'].find(p => fs.existsSync(p));
 
@@ -86,6 +90,12 @@ function shim(seed) {
     await page.setUserAgent('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) PhosphorApp');
     await page.evaluateOnNewDocument(() => { for (const [k, v] of [['platform', 'iPad'], ['maxTouchPoints', 5], ['hardwareConcurrency', 6], ['language', 'en-US']]) Object.defineProperty(Navigator.prototype, k, { get: () => v }); });
     await page.evaluateOnNewDocument(shim, +seed);
+    if (islander) await page.evaluateOnNewDocument((p) => {
+        let reg = null; try { reg = JSON.parse(localStorage.getItem('ph_projects') || 'null'); } catch (_) {}
+        if (!reg || typeof reg !== 'object') reg = {};
+        reg[p._pid] = { name: p.name, updated: Date.now(), stages: p.stages.length, objects: p.stages.reduce((n, s) => n + s.objects.length, 0), data: p };
+        localStorage.setItem('ph_projects', JSON.stringify(reg)); localStorage.setItem('ph3_project', p._pid);
+    }, islander);
     // the page runs the scripts the translated program has (tools/js2swift/program.json) and no others: beta.js (the
     // studio's sign-in gate) and iconify.js are not part of it, so they get an empty script. Nothing but GET goes out.
     const prog = require(path.resolve(__dirname, '../../js2swift/program.json'));
@@ -182,7 +192,7 @@ function shim(seed) {
         let f = +frames + 4;
         const step = async (k) => { for (let i = 0; i < k; i++) { f++; await page.evaluate(t => window.__parity.step(t), f * 1000 / 60); await settle(); } };
         const disp = () => page.evaluate(() => ['ttPage', 'wmMini', 'wmMiniBtn'].map(id => { const e = document.getElementById(id); return e ? e.style.display : 'none'; }));
-        await page.evaluate(() => { try { if (project.ui) project.ui.worldMap = { on: true }; startPlay(); } catch (e) { console.error('startPlay', e); } });   // as the app does
+        await page.evaluate(() => { try { startPlay(); } catch (e) { console.error('startPlay', e); } });
         await step(150);   // as main.swift: the title's buttons slide in first
         let d = await disp();
         console.log(`play: mode=${await page.evaluate(() => mode)} title=${d[0]} minimap=${d[1]} map button=${d[2]}`);

@@ -38,6 +38,7 @@ jobs:
           node --max-old-space-size=8000 tools/js2swift/js2swift.js tools/js2swift/program.json Phosphor/IslanderJS --report Phosphor/IslanderJS/report.txt
           mv Phosphor/IslanderJS/report.txt translate-report.txt
           cp tools/js2swift/src/creator-body.html Phosphor/IslanderJS/
+          cp tools/js2swift/islander-project.json Phosphor/IslanderJS/
           ls Phosphor/IslanderJS | wc -l
       - name: Signing
         env:

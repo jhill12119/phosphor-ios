@@ -55,7 +55,11 @@ enum IslanderJSGame {
         JSCanvas.enable()                              // the minimap and the world map draw
         JSHost.metal = r
         JSHost.allowWrites = false                     // a test build reads from the servers, never writes
-        let q = "?openworld=1"
+        // Van's Islander (his saved project "Open #2", tools/js2swift/islander-project.json), opened as the web opens
+        // it; without it, the Open World the editor makes (?openworld=1)
+        var q = "?openworld=1"
+        if let u = Bundle.main.url(forResource: "islander-project", withExtension: "json"), let d = try? Data(contentsOf: u),
+           let pq = JSHost.seedProject(String(decoding: d, as: UTF8.self)) { q = pq }
         jsGlobal["location"]["search"] = .str(q)
         jsGlobal["location"]["href"] = .str("https://dev.aqua-studios.com/editor/3-world/creator.html" + q)
         guard let u = Bundle.main.url(forResource: "creator-body", withExtension: "html"), let d = try? Data(contentsOf: u) else {
@@ -66,8 +70,6 @@ enum IslanderJSGame {
         game = g
         // the game as the web opens it: its PLAY pressed once the page has run (the touch pad is on by then), so the
         // title page comes up over the world as play starts (build.js ttWatch), and PLAY there puts you in the world
-        // The Islander project on the web has the world map added (PLAYER UI bar, "Add world map": project.ui.worldMap), so
-        // the minimap and MAP show in play; the project ?openworld=1 makes has not, so it is added here
         _ = jsGlobal["setTimeout"].call(JSHost.fn { _ in ensurePlay(); return .undefined }, .num(50))
         return nil
     }
@@ -78,7 +80,6 @@ enum IslanderJSGame {
     static func ensurePlay() {
         guard let g = game, g.mode.s != "play", playTries < 10 else { return }
         playTries += 1
-        let ui = g.project["ui"]; if ui.asObj != nil { ui["worldMap"] = .object([("on", true)]) }
         do { try g.startPlay(); playError = nil } catch { playError = "\(error)"; print("startPlay: \(error)") }
     }
     // what the game is doing, for the screen when the title page never came: mode, ground, title, minimap
