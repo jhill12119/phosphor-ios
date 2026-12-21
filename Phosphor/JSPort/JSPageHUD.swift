@@ -62,8 +62,14 @@ enum JSPageHUD {
         func hidden(_ e: JSObject, _ css: [String: String]) -> Bool {
             css["display"] == "none" || css["visibility"] == "hidden" || e["hidden"].truthy || (css["opacity"].flatMap(Double.init) ?? 1) <= 0.001
         }
+        // pointer-events, which is inherited: none lets touches through to what is under (#uiLayer, a full-screen
+        // canvas with the editor's pointer handlers, is none in play); auto (or any other value) takes them again
+        func events(_ css: [String: String], _ inherited: Bool) -> Bool {
+            guard let v = css["pointer-events"]?.trimmingCharacters(in: .whitespaces), v != "inherit" else { return inherited }
+            return v != "none"
+        }
         // a fixed element and what is inside it
-        func node(_ e: JSObject, _ css: [String: String], key: String, inherit: HUDFont, depth: Int) -> HUDNode {
+        func node(_ e: JSObject, _ css: [String: String], key: String, inherit: HUDFont, depth: Int, events pe: Bool) -> HUDNode {
             count += 1
             refs[key] = .obj(e)
             let tag = e["tagName"].s
@@ -71,7 +77,8 @@ enum JSPageHUD {
             n.css = css.filter { boxKeys.contains($0.key) }
             n.font = font(css, inherit)
             n.text = tag == "INPUT" || tag == "SELECT" ? e["value"].s : e["textContent"].s
-            n.tap = tappable(e, tag)
+            let on = events(css, pe)
+            n.tap = on && tappable(e, tag)
             if tag == "SVG" { n.svg = svg(e); return n }
             if tag == "CANVAS" { n.canvas = 0; return n }
             if depth < 10 {
@@ -79,25 +86,25 @@ enum JSPageHUD {
                     let cc = JSHost.computedStyle(c)
                     if hidden(c, cc) { continue }
                     let id = c["id"].s
-                    n.kids.append(node(c, cc, key: id.isEmpty ? key + "." + String(i) : "#" + id, inherit: n.font, depth: depth + 1))
+                    n.kids.append(node(c, cc, key: id.isEmpty ? key + "." + String(i) : "#" + id, inherit: n.font, depth: depth + 1, events: on))
                 }
             }
             return n
         }
         // through the page to the fixed elements (a box that is not fixed is not drawn, but what it holds may be)
-        func walk(_ e: JSObject, depth: Int) {
+        func walk(_ e: JSObject, depth: Int, events pe: Bool) {
             for (i, c) in kids(e).enumerated() where c["nodeType"].n == 1 && !skipped(c) && count < limit {
                 if c["tagName"].s == "STYLE" || c["tagName"].s == "SCRIPT" { continue }
                 let css = JSHost.computedStyle(c)
                 if hidden(c, css) { continue }
                 if css["position"] == "fixed" {
                     let id = c["id"].s
-                    let n = node(c, css, key: id.isEmpty ? "h\(depth).\(i)." + c["className"].s : "#" + id, inherit: HUDFont(), depth: 0)
+                    let n = node(c, css, key: id.isEmpty ? "h\(depth).\(i)." + c["className"].s : "#" + id, inherit: HUDFont(), depth: 0, events: events(css, pe))
                     roots.append((Double(css["z-index"] ?? "") ?? 0, n))
-                } else if depth < 6 { walk(c, depth: depth + 1) }
+                } else if depth < 6 { walk(c, depth: depth + 1, events: events(css, pe)) }
             }
         }
-        if case .obj(let b) = body { walk(b, depth: 0) }
+        if case .obj(let b) = body { walk(b, depth: 0, events: true) }
         return roots.enumerated().sorted { $0.element.z != $1.element.z ? $0.element.z < $1.element.z : $0.offset < $1.offset }.map { $0.element.n }
     }
 

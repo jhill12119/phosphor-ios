@@ -442,6 +442,13 @@ private struct TitleButtonStyle: ButtonStyle {
 // ---- the page's fixed HUD (JSPageHUD): each element where its CSS puts it, its box (padding, size, background, border,
 // corners) and its text as styled, flex rows and columns as stacks, absolutely placed children over their parent,
 // inline <svg> icons and 2D canvases drawn. Touches on what takes them go back as the browser's events (press).
+// only an element that takes touches itself is a touch area over its whole box; a box that only holds buttons (or a
+// layer the page lets touches through, pointer-events:none) leaves the rest of the screen to what is under it
+struct JSHudTapShape: ViewModifier {
+    let on: Bool, shape: AnyShape
+    func body(content: Content) -> some View { if on { content.contentShape(shape) } else { content } }
+}
+
 struct JSHudView: View {
     @ObservedObject var host: IslanderJSHost
     let size: CGSize
@@ -526,7 +533,7 @@ struct JSHudNode: View {
                 .padding(EdgeInsets(top: pad[0], leading: pad[3], bottom: pad[2], trailing: pad[1]))
                 .frame(width: bw.map { CGFloat($0) }, height: bh.map { CGFloat($0) }, alignment: flexCenter ? .center : .leading)
                 .frame(minWidth: minW.map { CGFloat($0) }, maxWidth: maxW.map { CGFloat($0) }, minHeight: minH.map { CGFloat($0) })
-                .background(bg, in: shape)
+                .background { shape.fill(bg).allowsHitTesting(n.tap) }
                 .overlay { if let bd = border, let col = JSHud.color(bd.1, f.color) { shape.stroke(col, lineWidth: CGFloat(bd.0)) } }
                 .overlay(alignment: .topLeading) {
                     if !abs.isEmpty {
@@ -539,7 +546,7 @@ struct JSHudNode: View {
                 .clipShape(shape)
                 .shadow(color: .black.opacity(shadow ? 0.35 : 0), radius: shadow ? 5 : 0, y: shadow ? 2 : 0)
                 .opacity(Double(c["opacity"] ?? "") ?? 1)
-                .contentShape(shape)
+                .modifier(JSHudTapShape(on: n.tap, shape: shape))
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { _ in if n.tap && !down { down = true; host.press(n.key, true) } }
                     .onEnded { _ in if n.tap { down = false; host.press(n.key, false) } }, including: n.tap ? .all : .subviews)
