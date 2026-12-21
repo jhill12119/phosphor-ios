@@ -122,11 +122,15 @@ protocol PlayInput: ObservableObject {
     func drag(_ d: CGSize)
     var hasLR: Bool { get }                       // the web pad's L and R (the translated game: mouse buttons 0 and 2)
     func lr(_ right: Bool, _ down: Bool)
+    // a finger down and up on the view (not on a control), where it touched: the translated game gets them as pointer
+    // events on its canvas, as a browser on a touch screen sends them (a tap on a cockpit switch is a click there)
+    func canvasPointer(_ type: String, at p: CGPoint, in size: CGSize)
 }
 
 extension PlayInput {
     var hasLR: Bool { false }
     func lr(_ right: Bool, _ down: Bool) {}
+    func canvasPointer(_ type: String, at p: CGPoint, in size: CGSize) {}
 }
 
 struct TouchControls<H: PlayInput>: View {
@@ -134,6 +138,7 @@ struct TouchControls<H: PlayInput>: View {
     @AppStorage("ph_tc_on") private var on = true
     @AppStorage("ph_tc_swap") private var swap = false
     @State private var lastLook: CGSize = .zero
+    @State private var pressing = false
 
     var body: some View {
         GeometryReader { geo in
@@ -141,9 +146,13 @@ struct TouchControls<H: PlayInput>: View {
                 // drag to look: everything that is not a control
                 Color.clear.contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        if !pressing { pressing = true; host.canvasPointer("pointerdown", at: v.startLocation, in: geo.size) }
                         host.drag(CGSize(width: v.translation.width - lastLook.width, height: v.translation.height - lastLook.height))
                         lastLook = v.translation
-                    }.onEnded { _ in lastLook = .zero })
+                    }.onEnded { v in
+                        lastLook = .zero
+                        if pressing { pressing = false; host.canvasPointer("pointerup", at: v.location, in: geo.size) }
+                    })
                 if on {
                     Stick(label: swap ? "LOOK" : "MOVE") { swap ? (host.lookStick = [$0.x, $0.y]) : (host.stick = [$0.x, -$0.y]) }
                         .position(x: 26 + 64, y: geo.size.height - 56 - 64)

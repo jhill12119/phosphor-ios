@@ -177,6 +177,17 @@ final class IslanderJSHost: ObservableObject, PlayInput {
         tc.method("_mouse", .num(right ? 2 : 0), .bool(down))
     }
     func drag(_ d: CGSize) { look.width += d.width; look.height += d.height }
+    // down and up only (no moves: the app turns the view itself, drag above), so the game's own drag-to-look stays still;
+    // its tap test (build.js ubHud: up within 14 px and 500 ms of down) and pickRay take the page's coordinates
+    func canvasPointer(_ type: String, at p: CGPoint, in size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let c = jsGlobal["document"].method("getElementById", "view")
+        guard !c.isNullish else { return }
+        let x = Double(p.x / size.width) * JSHost.viewport.w, y = Double(p.y / size.height) * JSHost.viewport.h
+        JSHost.fire(c, type, [("pointerId", 7), ("pointerType", "touch"), ("isPrimary", true), ("button", 0), ("buttons", .num(type == "pointerup" ? 0 : 1)),
+                              ("clientX", .num(x)), ("clientY", .num(y))])
+        jsReportPending()
+    }
 
     // into the game's TouchControls, as its HTML pad does (phosphor.js makeStick, bindBtn, the canvas drag):
     // state.move (y down) with W A S D past 0.35, state.look as a turn rate, _look as dragged points, Space

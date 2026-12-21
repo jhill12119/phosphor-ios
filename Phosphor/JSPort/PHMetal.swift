@@ -86,7 +86,7 @@ final class PHMetal {
             }
             return d
         }
-        let meshVD = vd([(0, .float3, 12), (1, .float3, 12), (2, .float2, 8)])
+        let meshVD = vd([(0, .float3, 12), (1, .float3, 12), (2, .float2, 8), (3, .float4, 16)])   // 3: the area colors (phosphor.js aCol)
         let terVD = vd([(0, .float3, 12), (1, .float3, 12), (2, .float2, 8), (3, .float4, 16)])
         let floVD = vd([(0, .float3, 12), (1, .float3, 12), (3, .float4, 16)])
         func pipe(_ vs: String, _ fs: String, _ v: MTLVertexDescriptor?, blend: Bool = false) -> MTLRenderPipelineState? {
@@ -315,9 +315,16 @@ final class PHMetal {
                               Float(pm["metallic"].isNullish ? 0 : pm["metallic"].n), unlit ? 1 : toon ? 2 : water ? 3 : 0)
                 D.wave = SIMD4(Float(pm["waveAmp"].isNullish ? 0 : pm["waveAmp"].n), 0, 0, 0)
                 let uvs = PHMetal.floats(pm["uvScale"]); if uvs.count >= 2 { D.uvs = SIMD4(uvs[0], uvs[1], uvs[0], uvs[1]) }
+                // the material's picture (phosphor.js uMap): a canvas the game drew, as a texture while the canvas stays the same
+                let mapTex = pm["map"].isNullish ? nil : texture(pm["map"])
+                if let mapTex {
+                    D.maps.x = 1; enc.setFragmentTexture(mapTex, index: 0)
+                    let ma = pm["mapAlpha"]; D.extra.y = ma.isNullish || !ma.truthy ? 0 : ma.s == "premul" ? 2 : 1
+                    D.extra.z = pm["mapGlow"].isNullish ? 0 : Float(pm["mapGlow"].n)
+                }
                 let blend = opacity < 1
                 enc.setRenderPipelineState(blend ? meshBlendPipe : meshPipe); enc.setDepthStencilState(blend ? depthRead : depthOn)
-                enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.uv, offset: 0, index: 12)
+                enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.uv, offset: 0, index: 12); enc.setVertexBuffer(g.col, offset: 0, index: 13)
                 enc.setVertexBuffer(tileBuf ?? zero, offset: 0, index: 3)
                 enc.setVertexBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2); enc.setFragmentBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2)
                 draw(enc, g, instances: tiled?.count ?? 1)
@@ -359,7 +366,7 @@ final class PHMetal {
             let tiled = PHMetal.tiles(m, eye: eye) ?? [.zero]
             guard let ib = instBuffer(tiled) else { continue }
             enc.setRenderPipelineState(waterPipe); enc.setDepthStencilState(depthRead)
-            enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.uv, offset: 0, index: 12)
+            enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.uv, offset: 0, index: 12); enc.setVertexBuffer(g.col, offset: 0, index: 13)
             enc.setVertexBuffer(ib, offset: 0, index: 3)
             enc.setVertexBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2)
             enc.setVertexBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4); enc.setFragmentBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4)
@@ -506,6 +513,54 @@ final class PHMetal {
         draws += 1
         if g.indexed, let ib = g.idx { enc.drawIndexedPrimitives(type: .triangle, indexCount: g.count, indexType: .uint32, indexBuffer: ib, indexBufferOffset: 0, instanceCount: instances) }
         else { enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: g.count, instanceCount: instances) }
+    }
+
+    // ------------------------------------------------------------------ the materials' pictures (engine.texture: a canvas, kept as _src)
+    // One Metal texture per texture object, made again when its canvas changes (JSCanvas counts each canvas's
+    // drawing: a cockpit screen redrawn, ubTexSet's new livery). As phosphor.js: flipped (UNPACK_FLIP_Y) unless the
+    // texture says flipY false, sRGB for color maps (srgb: true), mipmapped and repeating; straight (not premultiplied)
+    // alpha, as WebGL uploads a canvas. A texture redrawn after it was made is kept without mipmaps: no stall per frame.
+    private final class TexEntry { weak var o: JSObject?; var tex: MTLTexture; var key: (ObjectIdentifier, Int); var updates = 0
+        init(_ o: JSObject, _ t: MTLTexture, _ k: (ObjectIdentifier, Int)) { self.o = o; tex = t; key = k } }
+    private var texs: [ObjectIdentifier: TexEntry] = [:]
+    private lazy var texQueue: MTLCommandQueue? = dev.makeCommandQueue()
+    private func texture(_ t: JS) -> MTLTexture? {
+        guard let o = t.asObj else { return nil }
+        let src = o["_src"]
+        guard let key = JSCanvas.sourceKey(src) else { return nil }
+        let id = ObjectIdentifier(o)
+        if let e = texs[id], e.o === o, e.key == key { return e.tex }
+        guard let img = JSCanvas.cgImage(src) else { return nil }
+        let w = img.width, h = img.height
+        guard w > 0, h > 0, w <= 16384, h <= 16384 else { return nil }
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let flip = !jsStrictEq(o["_flipY"], false)
+        let ok = px.withUnsafeMutableBytes { b -> Bool in
+            guard let ctx = CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            if flip { ctx.translateBy(x: 0, y: CGFloat(h)); ctx.scaleBy(x: 1, y: -1) }   // GL's v = 0 is the picture's bottom row
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return nil }
+        for i in stride(from: 0, to: px.count, by: 4) where px[i + 3] != 255 && px[i + 3] != 0 {   // straight alpha
+            let a = Float(px[i + 3]) / 255
+            for c in 0..<3 { px[i + c] = UInt8(min(255, (Float(px[i + c]) / a).rounded())) }
+        }
+        let old = texs[id], again = old != nil && old!.o === o
+        let mips = !again
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: o["_srgb"].truthy ? .rgba8Unorm_srgb : .rgba8Unorm, width: w, height: h, mipmapped: mips)
+        d.usage = .shaderRead
+        let reuse = again && !mips && old!.tex.width == w && old!.tex.height == h && old!.tex.mipmapLevelCount == 1 && old!.tex.pixelFormat == d.pixelFormat
+        guard let tex = reuse ? old!.tex : dev.makeTexture(descriptor: d) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: px, bytesPerRow: w * 4)
+        if mips, let cmd = texQueue?.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: tex); blit.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
+        }
+        let e = TexEntry(o, tex, key); e.updates = (again ? old!.updates : 0) + (again ? 1 : 0)
+        texs[id] = e
+        if texs.count > 600 { texs = texs.filter { $0.value.o != nil } }
+        return tex
     }
 
     // ------------------------------------------------------------------ the terrain's texture layers (as IslanderRenderer loads them)

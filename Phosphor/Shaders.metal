@@ -29,11 +29,11 @@ struct Draw {
     float4 wave;          // x: wave amplitude
     float4 uvs;           // xy: top and bottom faces' UV scale, zw: the walls' (applyTile)
     float4 maps;          // 1 where the material has: x albedo, y normal, z roughness, w ambient occlusion
-    float4 extra;         // x: normal map green flip (-1 for DirectX maps)
+    float4 extra;         // x: normal map green flip (-1 for DirectX maps), y: the map's alpha (1 cuts, 2 premultiplied), z: mapGlow
 };
 
-struct VIn { float3 pos [[attribute(0)]]; float3 nor [[attribute(1)]]; float2 uv [[attribute(2)]]; };
-struct VOut { float4 clip [[position]]; float3 world; float3 nor; float2 uv; };
+struct VIn { float3 pos [[attribute(0)]]; float3 nor [[attribute(1)]]; float2 uv [[attribute(2)]]; float4 col [[attribute(3)]]; };
+struct VOut { float4 clip [[position]]; float3 world; float3 nor; float2 uv; float4 col; };
 
 vertex VOut meshVS(VIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                    const device float4* inst [[buffer(3)]], uint iid [[instance_id]]) {
@@ -47,6 +47,7 @@ vertex VOut meshVS(VIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant
     o.world = w.xyz;
     o.nor = normalize((D.normalM * float4(v.nor, 0.0)).xyz);
     o.uv = v.uv * (abs(v.nor.y) > 0.5 ? D.uvs.xy : D.uvs.zw);   // tops/bottoms vs walls tile independently
+    o.col = v.col;                                            // the geometry's area colors (white, all map, where it has none)
     o.clip = F.viewProj * w;
     return o;
 }
@@ -145,7 +146,11 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
     if (dot(F.clip.xyz, F.clip.xyz) > 0.5 && dot(i.world, F.clip.xyz) + F.clip.w < 0.0) discard_fragment();   // submerged geometry stays out of reflections
     float3 base = D.color.xyz;
     float2 uv = i.uv;
-    if (D.maps.x > 0.5) base *= tMap.sample(smp, uv).rgb;    // sRGB texture: reads back linear
+    float mapA = 1.0;
+    if (D.maps.x > 0.5) { float4 tx = tMap.sample(smp, uv);   // as phosphor.js: an sRGB texture reads back linear
+        if (D.extra.y == 2.0) { mapA = tx.a; if (mapA < 0.02) discard_fragment(); base *= pow(tx.rgb / mapA, float3(2.2)); }
+        else { base *= tx.rgb; if (D.extra.y == 1.0) { mapA = tx.a; if (mapA < 0.02) discard_fragment(); } } }
+    base = i.col.rgb * mix(D.color.xyz, base, i.col.a);    // phosphor.js: the vertex color's alpha says how much is the map's
     float ao = D.maps.w > 0.5 ? tAo.sample(smp, uv).r : 1.0;
     float mode = D.mat.w;
     float3 color;
@@ -195,8 +200,9 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
         }
         color = lit + D.emissive.xyz;
     }
+    if (D.extra.z > 0.0 && D.maps.x > 0.5) color += base * smoothstep(0.22, 0.6, max(base.r, max(base.g, base.b))) * D.extra.z;   // mapGlow
     color = fogIt(color, i.world, F);
-    return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), D.color.w);
+    return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), D.color.w * mapA);
 }
 
 // ---- the sky: one triangle over the screen, behind everything

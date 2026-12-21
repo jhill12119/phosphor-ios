@@ -568,7 +568,7 @@ enum JSHost {
             e["gl"] = canvas.isNullish ? glStub(element("canvas")) : canvas.method("getContext", "webgl2")
             e["_vaoCache"] = jsNewMap(.undefined, set: false)
             e["texture"] = fn { a in
-                let t = obj("WebGLTexture"); t["_src"] = arg(a, 0); t["_flipY"] = .bool(!jsStrictEq(arg(a, 1)["flipY"], false)); return .obj(t)
+                let t = obj("WebGLTexture"); t["_src"] = arg(a, 0); t["_flipY"] = .bool(!jsStrictEq(arg(a, 1)["flipY"], false)); t["_srgb"] = .bool(arg(a, 1)["srgb"].truthy); return .obj(t)
             }
             e["distanceTexture"] = fn { a in let t = obj("WebGLTexture"); t["_src"] = arg(a, 0); return .obj(t) }
             e["dropGeometry"] = fn { a in metal?.drop(arg(a, 0)); return .undefined }
