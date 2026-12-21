@@ -33,10 +33,19 @@ let jsNS_Object: JS = ns([
     ("fromEntries", { a in let o = JSObject(); for e in jsIter(arg(a, 0)) { o[e[0.0].s] = e[1.0] }; return .obj(o) }),
     ("freeze", { a in arg(a, 0) }),
     ("create", { _ in .object([]) }),
-    // a data property; an accessor (get) is read once, here: there are no live getters on these objects
+    // a data property, or a live accessor: get (and set) are called on every read (and write), as in JS. The game's
+    // vehicles define mesh.matrix this way (bpMk and the others: a getter returning the plane's latest matrix); read
+    // once, every airliner stayed at its first matrix, the identity, at the map's origin: invisible at its gate
     ("defineProperty", { a in
         let o = arg(a, 0), k = arg(a, 1).s, d = arg(a, 2)
-        if let obj = o.asObj { if d["get"].asObj?.call != nil { obj[k] = d["get"].call() } else { obj[k] = d["value"] } }
+        if let obj = o.asObj {
+            let g = d["get"], s = d["set"]
+            if g.asObj?.call != nil || s.asObj?.call != nil {
+                obj.delete(k)                                   // a getter is consulted only for keys the object does not hold
+                if g.asObj?.call != nil { obj.defineGetter(k, g) }
+                if s.asObj?.call != nil { obj.defineSetter(k, s) }
+            } else { obj[k] = d["value"] }
+        }
         return o }),
 ])
 let jsNS_console: JS = ns([
