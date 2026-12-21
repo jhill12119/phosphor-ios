@@ -459,7 +459,7 @@ struct JSHudView: View {
     static let miniZ = 65.0
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ForEach(host.hud.filter { n in over.map { (Double(n.css["z-index"] ?? "") ?? 0) > JSHudView.miniZ == $0 } ?? true }, id: \.key) { n in
+            ForEach(host.hud.filter { n in over.map { ((Double(n.css["z-index"] ?? "") ?? 0) > JSHudView.miniZ) == $0 } ?? true }, id: \.key) { n in
                 JSHud.placed(n, host: host, in: size) }
         }.frame(width: size.width, height: size.height, alignment: .topLeading)
     }
