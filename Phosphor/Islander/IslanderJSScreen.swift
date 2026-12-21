@@ -126,8 +126,22 @@ final class IslanderJSHost: ObservableObject, PlayInput {
         let work = JSHost.workerMs - perfWork, n = Double(perfFrames), threads = JSHost.workerThreads
         let busy = (perfScript + perfDraw + (JSHost.workerMainMs - perfMain)) / (s * 1000) * 100
         perf = String(format: "%.0f fps  script %.0f ms  draw %.0f ms  workers %.0f ms%@  main thread %.0f%%",
-                      n / s, perfScript / n, perfDraw / n, work / n, threads ? " (own threads)" : "", min(busy, 100))
+                      n / s, perfScript / n, perfDraw / n, work / n, threads ? " (own threads)" : "", min(busy, 100)) + "\n" + worldLine()
         perfStart = now; perfFrames = 0; perfScript = 0; perfDraw = 0; perfWork = JSHost.workerMs; perfMain = JSHost.workerMainMs
+    }
+    // Van: under load the world vanishes and only the ocean draws. What the terrain is doing then: its pieces drawn of
+    // those it has, how many are in the scene, the ground and the player's and camera's heights, and the errors thrown
+    private func worldLine() -> String {
+        guard let g = IslanderJSGame.game, g.terr.truthy else { return "terrain: none" }
+        let st = g.terrStats, o = g.terr["origin"]
+        var inScene = 0
+        if case .arr(let ms) = g.scene["meshes"].norm { inScene = ms.a.reduce(0) { $0 + ($1["_ter"].truthy ? 1 : 0) } }
+        let px = g.player["pos"][0].n, py = g.player["pos"][1].n, pz = g.player["pos"][2].n
+        let ground = g.terr.method("surfaceAt", .num(px + o[0].n), .num(pz + o[1].n)).n
+        let seen = jsTablesLock.run { jsThrowOutSeen }
+        let errs = seen.values.reduce(0, +), last = seen.max(by: { $0.value < $1.value })?.key ?? ""
+        return String(format: "terrain %.0f of %.0f drawn, %d in scene  ground %.0f m  you %.0f m  camera %.0f m  errors %d%@",
+                      st["drawn"].n, st["nodes"].n, inScene, ground, py, g.cam["position"][1].n, errs, errs > 0 ? " (\(last.prefix(60)))" : "")
     }
     func frameUI() {
         uiFrame += 1
