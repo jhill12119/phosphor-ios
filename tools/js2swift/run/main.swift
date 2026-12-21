@@ -175,6 +175,12 @@ if let n = parityFrames {
         let roots = JSPageHUD.build(skipIds: JSPageHUD.islanderSkipIds, skipClasses: JSPageHUD.islanderSkipClasses, refs: &refs)
         func words(_ n: HUDNode) -> [String] { (n.text.isEmpty ? [] : [n.text]) + n.kids.flatMap(words) }
         for r in roots { print("hud: \(r.key) \(words(r).joined(separator: " ").prefix(60))") }
+        // what takes touches over the sticks: a root that is a touch area as a whole (it takes them itself) and covers
+        // most of the screen would stop the player moving (0.1 (17) to (20): #uiLayer, pointer-events:none, did)
+        for r in roots where r.tap {
+            let full = ["inset"].contains { r.css[$0] == "0" || r.css[$0] == "0px" } || (r.css["width"] == "100%" && r.css["height"] == "100%") || (r.css["width"] == "100vw" && r.css["height"] == "100vh")
+            print("touch: \(r.key) takes touches\(full ? " OVER THE WHOLE SCREEN (the sticks get none)" : "")")
+        }
         // the minimap in play, then MAP: the world map, and a drag on it (compared with the web's: play-*.png)
         func save(_ c: JS, _ name: String) {
             if let (img, v) = JSCanvas.image(of: c) {
