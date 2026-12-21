@@ -25,6 +25,13 @@ struct IslanderJSScreen: View {
                 if !covered { Crosshair().frame(maxWidth: .infinity, maxHeight: .infinity) }
                 if !host.hasController && !covered { TouchControls(host: host) }
                 IslanderJSOverlay(host: host)
+                // on-device numbers, to set beside the web's in Safari: frames a second, and per frame the ms of
+                // the game's script, of drawing it, and of its workers' jobs; how much of the main thread they take
+                if !host.perf.isEmpty {
+                    Text(host.perf).font(.caption2.monospacedDigit()).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.black.opacity(0.55)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(.trailing, 8).padding(.bottom, 8).allowsHitTesting(false)
+                }
                 if let p = host.problem {
                     Text(p).font(.footnote).foregroundStyle(.white).padding(10).background(.black.opacity(0.7))
                         .padding(.leading, 12).padding(.top, 14)
@@ -107,6 +114,20 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     var hudTouchPrevented = false
     private var uiFrame = 0
     private var titleSeen = false
+    @Published var perf = ""
+    private var perfStart = CACurrentMediaTime(), perfFrames = 0, perfScript = 0.0, perfDraw = 0.0
+    private var perfWork = 0.0
+    // one frame's real times (ms), from the view's draw: shown once a second
+    func countFrame(script: Double, draw: Double) {
+        perfFrames += 1; perfScript += script; perfDraw += draw
+        let now = CACurrentMediaTime(), s = now - perfStart
+        guard s >= 1 else { return }
+        let work = JSHost.workerMs - perfWork, n = Double(perfFrames)
+        let busy = (perfScript + perfDraw + work) / (s * 1000) * 100
+        perf = String(format: "%.0f fps  script %.0f ms  draw %.0f ms  workers %.0f ms  main thread %.0f%%",
+                      n / s, perfScript / n, perfDraw / n, work / n, min(busy, 100))
+        perfStart = now; perfFrames = 0; perfScript = 0; perfDraw = 0; perfWork = JSHost.workerMs
+    }
     func frameUI() {
         uiFrame += 1
         if uiFrame % 2 == 0 { syncUI() }
@@ -191,20 +212,25 @@ final class IslanderJSDelegate: NSObject, MTKViewDelegate {
     init(_ q: MTLCommandQueue, _ h: IslanderJSHost) { queue = q; host = h }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
+        let t0 = CACurrentMediaTime()
         MainActor.assumeIsolated {
             host?.feed()
             JSHost.frame(now: jsNow())                  // the game's requestAnimationFrame callbacks: it renders into the host
             host?.frameUI()
         }
+        let script = (CACurrentMediaTime() - t0) * 1000
         guard let r = MainActor.assumeIsolated({ IslanderJSGame.metal }), !JSHost.lastScene.isNullish,
               let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return }
         inflight.wait()
         let cmd = queue.makeCommandBuffer()!
         cmd.addCompletedHandler { [inflight] _ in inflight.signal() }
+        let t1 = CACurrentMediaTime()
         r.encode(scene: JSHost.lastScene, camera: JSHost.lastCamera, pass: pass, cmd: cmd, size: view.drawableSize,
                  time: Float(CACurrentMediaTime() - started))
         cmd.present(drawable)
         cmd.commit()
+        let draw = (CACurrentMediaTime() - t1) * 1000
+        MainActor.assumeIsolated { host?.countFrame(script: script, draw: draw) }
     }
 }
 
