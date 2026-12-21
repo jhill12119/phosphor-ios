@@ -129,6 +129,27 @@ function patternNames(p, out) {
     return out;
 }
 
+// A named function expression's name is bound inside it alone: (function tick() { requestAnimationFrame(tick); })().
+// When the body uses the name, the expression becomes (() => { const tick = function () { ... }; return tick; })(),
+// which binds it the same way (a const function is a local function here; one with its own this stays a JS value,
+// with let); the node is changed in place.
+function mentions(n, name) {
+    if (!n || typeof n !== 'object') return false;
+    if (n.type === 'Identifier' && n.name === name) return true;
+    return children(n).some(c => mentions(c, name));
+}
+function selfNamed(n) {
+    const loc = n.loc, inner = Object.assign({}, n), id = n.id;
+    inner.id = null; inner._selfName = id.name;
+    for (const k of Object.keys(n)) delete n[k];
+    const ref = () => ({ type: 'Identifier', name: id.name, loc });
+    Object.assign(n, { type: 'CallExpression', optional: false, arguments: [], loc, callee: {
+        type: 'ArrowFunctionExpression', id: null, params: [], async: false, generator: false, expression: false, loc,
+        body: { type: 'BlockStatement', loc, body: [
+            { type: 'VariableDeclaration', kind: usesOwnThis(inner) ? 'let' : 'const', loc, declarations: [{ type: 'VariableDeclarator', loc, id: ref(), init: inner }] },
+            { type: 'ReturnStatement', loc, argument: ref() }] } } });
+}
+
 // pass 1: declare everything, attach scopes and function infos, resolve identifiers
 function analyse(root, rootScope) {
     const fns = [];
@@ -170,7 +191,9 @@ function analyse(root, rootScope) {
         if (!n) return;
         switch (n.type) {
             case 'FunctionDeclaration': fnOf(n, scope, n.id.name); return;
-            case 'FunctionExpression': case 'ArrowFunctionExpression': fnOf(n, scope, n.id ? n.id.name : '(anon)'); return;
+            case 'FunctionExpression': case 'ArrowFunctionExpression':
+                if (n.type === 'FunctionExpression' && n.id && !n._classMethod && mentions(n.body, n.id.name)) { selfNamed(n); visit(n, scope); return; }
+                fnOf(n, scope, n.id ? n.id.name : '(anon)'); return;
             case 'BlockStatement': {
                 if (n._scope) { visitAll(n.body, n._scope); return; }
                 const s = new Scope(scope, scope.fnScope, n); n._scope = s; if (n._loopBody) s.inLoop = true; declareBlock(n.body, s); visitAll(n.body, s); return;

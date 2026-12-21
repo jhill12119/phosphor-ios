@@ -1,0 +1,4 @@
+ticks 4
+again 3
+fact 720 undefined
+step 10
