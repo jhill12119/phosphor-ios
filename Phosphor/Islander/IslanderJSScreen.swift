@@ -136,8 +136,8 @@ final class IslanderJSHost: ObservableObject, PlayInput {
         let st = g.terrStats, o = g.terr["origin"]
         var inScene = 0
         if case .arr(let ms) = g.scene["meshes"].norm { inScene = ms.a.reduce(0) { $0 + ($1["_ter"].truthy ? 1 : 0) } }
-        let px = g.player["pos"][0].n, py = g.player["pos"][1].n, pz = g.player["pos"][2].n
-        let ground = g.terr.method("surfaceAt", .num(px + o[0].n), .num(pz + o[1].n)).n
+        let px = g.player["pos"][0.0].n, py = g.player["pos"][1.0].n, pz = g.player["pos"][2.0].n
+        let ground = g.terr.method("surfaceAt", .num(px + o[0.0].n), .num(pz + o[1.0].n)).n
         let seen = jsTablesLock.run { jsThrowOutSeen }
         let errs = seen.values.reduce(0, +), last = seen.max(by: { $0.value < $1.value })?.key ?? ""
         return String(format: "terrain %.0f of %.0f drawn, %d in scene  ground %.0f m  you %.0f m  camera %.0f m  errors %d%@",
