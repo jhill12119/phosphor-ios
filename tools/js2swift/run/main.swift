@@ -156,7 +156,7 @@ if let n = parityFrames {
         func disp(_ id: String) -> String { let e = d.method("getElementById", .str(id)); return e.isNullish ? "none" : e["style"]["display"].s }
         if game.project["ui"].asObj != nil { game.project["ui"]["worldMap"] = .object([("on", true)]) }   // as the app does (the web Islander has it)
         do { try game.startPlay() } catch { print("play: startPlay threw \(error)") }
-        step(30)
+        step(150)   // the title's buttons slide in for about 1.8 s (tt.busy): PLAY is not taken before
         print("play: mode=\(game.mode.s) title=\(disp("ttPage")) minimap=\(disp("wmMini")) map button=\(disp("wmMiniBtn"))")
         let tt = d.method("getElementById", "ttPage"), pb = tt.isNullish ? JS.null : tt.method("querySelector", "[data-play]")
         if !pb.isNullish { JSHost.fire(pb, "click", [("button", 0)]) } else { print("play: no PLAY on a title page") }
