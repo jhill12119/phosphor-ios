@@ -22,10 +22,22 @@ jobs:
         run: |
           node --max-old-space-size=8000 tools/js2swift/js2swift.js tools/js2swift/program.json prog --report program-report.txt
           wc -l prog/*.swift | tail -1; ls prog | wc -l
+      # The builds are kept between runs (tools/ci): files stamped with dates made from their content, so only the
+      # files whose text changed (and what depends on them) are compiled again. The translator puts each section of
+      # the game in a file of its own (each airliner its own), so a change elsewhere leaves those files alone.
+      - name: Restore the last builds
+        uses: actions/cache/restore@v4
+        with:
+          path: build-cache
+          key: js2swift-build-${{ github.run_id }}
+          restore-keys: js2swift-build-
+      - name: Stamp the inputs by content
+        run: python3 tools/ci/stamp_mtimes.py prog Phosphor/JSPort Phosphor/Water.swift tools/js2swift/run/main.swift
       - name: Compile and run headless
         run: |
           start=$(date +%s)
-          swiftc -Onone -j3 -o islander Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile.txt 2>&1 || true
+          python3 tools/ci/swift_incremental.py build-cache/onone islander -- -Onone -j3 -- Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile.txt 2>&1 || true
+          grep -A3 '^incremental:' compile.txt | head -4
           echo "compile took $(( $(date +%s) - start )) s" | tee -a compile.txt
           grep -E '^[^ ].*: error:' compile.txt | head -30
           # the Open World project: Van's own (tools/js2swift/islander-project.json) is too heavy for this -Onone build
@@ -48,9 +60,20 @@ jobs:
         if: always() && (inputs.optimized || inputs.parity)
         run: |
           start=$(date +%s)
-          swiftc -O ${{ inputs.wmo && '-wmo -num-threads 3' || '-j3' }} -enforce-exclusivity=unchecked -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
+          if [ "${{ inputs.wmo }}" = true ]; then
+            swiftc -O -wmo -num-threads 3 -enforce-exclusivity=unchecked -o islander-o Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
+          else
+            python3 tools/ci/swift_incremental.py build-cache/o islander-o -- -O -j3 -enforce-exclusivity=unchecked -- Phosphor/JSPort/*.swift Phosphor/Water.swift prog/*.swift tools/js2swift/run/main.swift > compile-o.txt 2>&1 || true
+            grep -A3 '^incremental:' compile-o.txt | head -4
+          fi
           echo "optimized compile took $(( $(date +%s) - start )) s" | tee -a compile-o.txt
           grep -E '^[^ ].*: error:' compile-o.txt | head -10
+      - name: Keep the builds for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build-cache
+          key: js2swift-build-${{ github.run_id }}
       # Van's Islander as the app opens it (his project, his high trees), on the -O build, against the web: PLAY, the
       # title page, PLAY on it, the HUD, what takes touches, the minimap, MAP, the world map and a drag on it
       - name: Play check with Van's project

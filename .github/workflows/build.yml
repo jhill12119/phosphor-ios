@@ -40,6 +40,17 @@ jobs:
           cp tools/js2swift/src/creator-body.html Phosphor/IslanderJS/
           cp tools/js2swift/islander-project.json Phosphor/IslanderJS/
           ls Phosphor/IslanderJS | wc -l
+      # The last build's DerivedData, and every source stamped with a date made from its content (tools/ci): Xcode's
+      # Swift build then compiles again only the files whose text changed and what depends on them. The translated
+      # Islander is in one file per section of the game (each airliner its own), so an unchanged airliner stays built.
+      - name: Restore the last build
+        uses: actions/cache/restore@v4
+        with:
+          path: build/dd
+          key: xcode-dd-${{ inputs.store && 'store' || 'adhoc' }}-${{ inputs.translated && 'js' || 'nojs' }}-${{ github.run_id }}
+          restore-keys: xcode-dd-${{ inputs.store && 'store' || 'adhoc' }}-${{ inputs.translated && 'js' || 'nojs' }}-
+      - name: Stamp the sources by content
+        run: python3 tools/ci/stamp_mtimes.py Phosphor
       - name: Signing
         env:
           DIST_P12: ${{ secrets.DIST_P12 }}
@@ -73,12 +84,13 @@ jobs:
           xcodegen generate
           set -o pipefail
           xcodebuild -project Phosphor.xcodeproj -scheme Phosphor -configuration Release \
-            -destination generic/platform=iOS -archivePath build/Phosphor.xcarchive archive \
+            -destination generic/platform=iOS -archivePath build/Phosphor.xcarchive -derivedDataPath build/dd archive \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_SHA" \
             OTHER_CODE_SIGN_FLAGS="--keychain $KC" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             ${{ inputs.translated && 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=ISLANDER_JS SWIFT_COMPILATION_MODE=singlefile' || '' }} > build.log 2>&1 \
             || { echo "---- errors"; grep -E ': error: ' build.log | sort -u | head -80; echo "---- end of the log"; tail -40 build.log; exit 1; }
           tail -20 build.log
+          echo "Swift files compiled this build: $(grep -cE '^SwiftCompile ' build.log)"
           /usr/libexec/PlistBuddy -c "Clear dict" \
             -c "Add :method string $M" -c "Add :teamID string Y25R377MRS" \
             -c "Add :signingStyle string manual" -c "Add :signingCertificate string $SIGN_SHA" \
@@ -86,6 +98,15 @@ jobs:
             -c "Add :thinning string <none>" -c "Add :uploadSymbols bool true" -c "Add :destination string export" build/export.plist
           xcodebuild -exportArchive -archivePath build/Phosphor.xcarchive -exportPath build/out -exportOptionsPlist build/export.plist | tail -20
           ls -la build/out
+      - name: Keep the build for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/dd
+            !build/dd/Index.noindex
+            !build/dd/Logs
+          key: xcode-dd-${{ inputs.store && 'store' || 'adhoc' }}-${{ inputs.translated && 'js' || 'nojs' }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.store && 'Phosphor-store-ipa' || 'Phosphor-ipa' }}
