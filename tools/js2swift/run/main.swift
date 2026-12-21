@@ -96,7 +96,7 @@ if let n = parityFrames {
     func settle() {
         let until = Date().addingTimeInterval(60)
         repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.005)); jsDrainMicrotasks() } while JSHost.inFlight > 0 && Date() < until
-        if JSHost.inFlight > 0 { print("parity: \(JSHost.inFlight) requests still open after 60 s") }
+        if JSHost.inFlight > 0 { print("parity: \(JSHost.inFlight) requests still open after 60 s (\(JSHost.workerOpen) of them worker jobs)") }
     }
     settle()
     for f in 1...n {

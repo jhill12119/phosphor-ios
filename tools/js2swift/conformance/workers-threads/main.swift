@@ -1,12 +1,14 @@
 // Run on Linux under the thread sanitizer, from Phosphor/JSPort:
 //   swiftc -sanitize=thread -g -Onone -o /tmp/wst JS{Runtime,Std,Promise,RegExp,Host,PageHUD}.swift \
-//     ../../tools/js2swift/conformance/linux-stubs.swift ../../tools/js2swift/conformance/workers-threads.swift && /tmp/wst
+//     ../../tools/js2swift/conformance/linux-stubs.swift ../../tools/js2swift/conformance/workers-threads/main.swift && /tmp/wst
 // It prints PASS, and the sanitizer prints nothing.
 import Foundation
 // Workers on threads under the thread sanitizer: 3 workers, 300 messages each, while the main thread keeps making
 // objects with new property names, calling with this, and throwing. Each reply is checked against the same sum
 // made on the main thread.
 JSHost.viewport = (w: 800, h: 600, scale: 1)
+// as the run harness: a virtual clock (timers wait for JSHost.advance), so replies must not wait on a timer
+jsClock = 0
 JSHost.install()
 func work(_ k: Double, _ tag: String) -> (JS, Double) {
     let o = JSObject()

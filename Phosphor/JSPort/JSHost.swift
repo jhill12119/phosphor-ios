@@ -648,6 +648,7 @@ enum JSHost {
     static var workerJobs = 0, workerMs = 0.0, workerMaxMs = 0.0
     // what they cost the main thread: their replies' delivery (all of it with workerThreads off)
     static var workerMainMs = 0.0
+    static var workerOpen = 0                      // worker jobs on their threads not yet done (in inFlight)
     private static func jsNowReal() -> Double { Date().timeIntervalSince1970 * 1000 }
     private static func installWorkers(_ g: JS) {
         g["__workerSource"] = fn { a in
@@ -682,26 +683,30 @@ enum JSHost {
                 let q = DispatchQueue(label: "js.worker", qos: .userInitiated), st = JSThreadState(), src = workerSources[i].f
                 // the worker's own copies; its functions are the translated ones, which keep no state outside their call
                 let wvals = vals.map { v -> JS in if case .obj(let o) = v, o.call != nil { return v }; return jsClone(v) }
-                // on the worker's thread: what it sends, and an exception it left, go to the page as copies
+                // on the worker's thread: what it sends, and an exception it left, go to the page as copies, each in a
+                // main-thread turn of its own (not a timer: on a run's virtual clock a timer would wait for the next frame)
+                func toPage(_ f: @escaping () -> Void) {
+                    DispatchQueue.main.async { let t0 = jsNowReal(); f(); workerMainMs += jsNowReal() - t0 }
+                }
                 let post = fn { b in
                     let d = jsClone(arg(b, 0))
-                    DispatchQueue.main.async { later { if alive { deliver(.object([("data", d), ("type", "message")]), "message") } } }
+                    toPage { if alive { deliver(.object([("data", d), ("type", "message")]), "message") } }
                     return .undefined
                 }
                 func failed() {
                     guard let e = jsPending else { return }
                     jsPending = nil
                     let c = jsClone(e)
-                    DispatchQueue.main.async { later { deliver(.object([("message", c["message"]), ("error", c), ("type", "error")]), "error") } }
+                    toPage { if alive { deliver(.object([("message", c["message"]), ("error", c), ("type", "error")]), "error") } }
                 }
                 // a job on the worker's thread; counted open (inFlight) until it is done and what it sent is queued
                 func job(_ f: @escaping () -> Void) {
-                    inFlight += 1
+                    inFlight += 1; workerOpen += 1
                     q.async {
                         jsSetThreadState(st)
                         let t0 = jsNowReal(); f(); let ms = jsNowReal() - t0
                         jsSetThreadState(nil)
-                        DispatchQueue.main.async { inFlight -= 1; workerJobs += 1; workerMs += ms; workerMaxMs = max(workerMaxMs, ms) }
+                        DispatchQueue.main.async { inFlight -= 1; workerOpen -= 1; workerJobs += 1; workerMs += ms; workerMaxMs = max(workerMaxMs, ms) }
                     }
                 }
                 job { onmsg = src.callArgs([post] + wvals); failed() }
