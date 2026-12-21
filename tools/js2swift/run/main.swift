@@ -210,6 +210,9 @@ if let n = parityFrames {
             ptr("pointerdown", W); for i in 1...10 { ptr("pointermove", W + Double(i) * 20) }; ptr("pointerup", W + 200)
             step(60)
             save(big, "play-map-drag")
+            // the map's own frames, its tiles in: what each costs the main thread (the app's readout calls it script)
+            let tf = Date(); step(30)
+            print(String(format: "map: a frame with the map open: %.1f ms real", Date().timeIntervalSince(tf) * 1000 / 30))
         }
         print(String(format: "workers: %d messages, %.0f ms of work (%.0f ms the longest), %.0f ms of it on the main thread; since MAP: %d, %.0f ms",
                      JSHost.workerJobs, JSHost.workerMs, JSHost.workerMaxMs, JSHost.workerMainMs, JSHost.workerJobs - w0.0, JSHost.workerMs - w0.1))

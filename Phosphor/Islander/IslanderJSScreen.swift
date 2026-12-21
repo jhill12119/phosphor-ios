@@ -29,8 +29,8 @@ struct IslanderJSScreen: View {
                 // the game's script, of drawing it, and of its workers' jobs; how much of the main thread they take
                 if !host.perf.isEmpty {
                     Text(host.perf).font(.caption2.monospacedDigit()).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(.black.opacity(0.55)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                        .padding(.trailing, 8).padding(.bottom, 8).allowsHitTesting(false)
+                        .background(.black.opacity(0.55)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, 4).allowsHitTesting(false)       // top center: clear of the map's hint and buttons
                 }
                 if let p = host.problem {
                     Text(p).font(.footnote).foregroundStyle(.white).padding(10).background(.black.opacity(0.7))
