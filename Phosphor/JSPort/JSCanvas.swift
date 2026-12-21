@@ -81,7 +81,19 @@ enum JSCanvas {
     }
 
     // CSS colors: #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), and a few names
+    // a draw reads its colors from the context's style strings: each string parsed once (the map draws thousands of
+    // shapes in a few colors a frame). The canvas is the main thread's.
+    private static var colors: [String: CGColor?] = [:]
     static func color(_ s: String) -> CGColor? {
+        if let c = colors[s] { return c }
+        if colors.count > 512 { colors.removeAll(keepingCapacity: true) }
+        let c = parseColor(s); colors[s] = c; return c
+    }
+    private static let nFill = JSName("fillStyle"), nStroke = JSName("strokeStyle"), nWidth = JSName("lineWidth"),
+                       nAlpha = JSName("globalAlpha"), nCap = JSName("lineCap"), nJoin = JSName("lineJoin"),
+                       nSmooth = JSName("imageSmoothingEnabled"), nQuality = JSName("imageSmoothingQuality"),
+                       nComp = JSName("globalCompositeOperation")
+    static func parseColor(_ s: String) -> CGColor? {
         let t = s.trimmingCharacters(in: .whitespaces).lowercased()
         func c(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: a) }
         if t.hasPrefix("#") {
@@ -130,21 +142,24 @@ enum JSCanvas {
     static func make(_ canvas: JS) -> JS {
         let c = JSHost.obj("CanvasRenderingContext2D", [("canvas", canvas), ("fillStyle", "#000"), ("strokeStyle", "#000"), ("lineWidth", 1),
                                                          ("font", "10px sans-serif"), ("textAlign", "start"), ("textBaseline", "alphabetic"), ("globalAlpha", 1),
-                                                         ("imageSmoothingEnabled", true), ("lineCap", "butt"), ("lineJoin", "miter"), ("globalCompositeOperation", "source-over")])
+                                                         ("imageSmoothingEnabled", true), ("imageSmoothingQuality", "low"), ("lineCap", "butt"), ("lineJoin", "miter"), ("globalCompositeOperation", "source-over")])
         c.lenient = true
         let fn = JSHost.fn
         func B() -> Backing? { backing(canvas) }
         func n(_ a: [JS], _ i: Int) -> CGFloat { let v = arg(a, i).n; return v.isFinite ? CGFloat(v) : 0 }
         // the context's look from the JS properties, at each draw
         func style(_ g: CGContext) {
-            g.setAlpha(CGFloat(c["globalAlpha"].isNullish ? 1 : c["globalAlpha"].n))
-            g.setFillColor(color(c["fillStyle"].s) ?? CGColor(gray: 0.5, alpha: 1))
-            g.setStrokeColor(color(c["strokeStyle"].s) ?? CGColor(gray: 0.5, alpha: 1))
-            g.setLineWidth(CGFloat(c["lineWidth"].n.isFinite ? c["lineWidth"].n : 1))
-            switch c["lineCap"].s { case "round": g.setLineCap(.round); case "square": g.setLineCap(.square); default: g.setLineCap(.butt) }
-            switch c["lineJoin"].s { case "round": g.setLineJoin(.round); case "bevel": g.setLineJoin(.bevel); default: g.setLineJoin(.miter) }
-            g.interpolationQuality = c["imageSmoothingEnabled"].truthy ? .high : .none
-            switch c["globalCompositeOperation"].s {
+            let a = c[nAlpha], w = c[nWidth]
+            g.setAlpha(CGFloat(a.isNullish ? 1 : a.n))
+            g.setFillColor(color(c[nFill].s) ?? CGColor(gray: 0.5, alpha: 1))
+            g.setStrokeColor(color(c[nStroke].s) ?? CGColor(gray: 0.5, alpha: 1))
+            g.setLineWidth(CGFloat(w.n.isFinite ? w.n : 1))
+            switch c[nCap].s { case "round": g.setLineCap(.round); case "square": g.setLineCap(.square); default: g.setLineCap(.butt) }
+            switch c[nJoin].s { case "round": g.setLineJoin(.round); case "bevel": g.setLineJoin(.bevel); default: g.setLineJoin(.miter) }
+            // as a browser: smoothing on is imageSmoothingQuality, 'low' (bilinear) unless the page asks for more
+            if !c[nSmooth].truthy { g.interpolationQuality = .none }
+            else { switch c[nQuality].s { case "high": g.interpolationQuality = .high; case "medium": g.interpolationQuality = .medium; default: g.interpolationQuality = .low } }
+            switch c[nComp].s {
             case "copy": g.setBlendMode(.copy); case "destination-out": g.setBlendMode(.destinationOut); case "lighter": g.setBlendMode(.plusLighter)
             case "multiply": g.setBlendMode(.multiply); case "destination-over": g.setBlendMode(.destinationOver); case "source-atop": g.setBlendMode(.sourceAtop)
             default: g.setBlendMode(.normal)
