@@ -1022,7 +1022,13 @@ var jsInHost: Int {
 }
 var jsMainInHost = 0
 func jsHostFn(_ f: @escaping ([JS]) -> JS) -> JS { JS.fn { a in jsInHost += 1; defer { jsInHost -= 1 }; return f(a) } }
-func jsTypeError(_ m: String) { if jsInHost == 0, jsPending == nil { jsPending = .object([("name", .str("TypeError")), ("message", .str(m))]) } }
+func jsTypeError(_ m: String) {
+    guard jsInHost == 0, jsPending == nil else { return }
+    jsPending = .object([("name", .str("TypeError")), ("message", .str(m))])
+    // where it was thrown, the first time each message is (an uncaught one is reported with it)
+    if jsTablesLock.run({ jsTypeErrorWhere[m] == nil }) { let w = jsCallerName(); jsTablesLock.run { if jsTypeErrorWhere[m] == nil { jsTypeErrorWhere[m] = w } } }
+}
+var jsTypeErrorWhere: [String: String] = [:]
 // a translated function that throws, as a JS function value
 func jsFnT(_ f: @escaping ([JS]) throws -> JS) -> JS {
     JS.fn { a in do { return try f(a) } catch { jsPending = jsCaught(error); return .undefined } }
@@ -1036,7 +1042,7 @@ func jsUncaught(_ e: Error) { jsUncaught(jsCaught(e)) }
 func jsUncaught(_ v: JS) {
     let t = jsErrorText(v)
     jsTablesLock.run {
-        if jsThrowOutSeen[t] == nil { print("Uncaught \(t)") }
+        if jsThrowOutSeen[t] == nil { print("Uncaught \(t)\(jsTypeErrorWhere.first(where: { t.hasSuffix($0.key) })?.value ?? "")") }
         jsThrowOutSeen[t, default: 0] += 1
     }
 }

@@ -165,7 +165,11 @@ if let n = parityFrames {
     // the app draws it (JSPageHUD; shoot.js prints the web's the same way: "hud:" lines)
     do {
         var f = n + 4
-        func step(_ k: Int) { for _ in 0..<k { f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle() } }
+        // frames where the ground is up but no terrain mesh is in the scene (Van: the world vanishes to ocean)
+        var bare = 0, bareFirst = -1
+        func step(_ k: Int) { for _ in 0..<k { f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle()
+            if game.terr.truthy, game.mode.s == "play", case .arr(let ms) = game.scene["meshes"].norm, !ms.a.contains(where: { $0["_ter"].truthy }) {
+                bare += 1; if bareFirst < 0 { bareFirst = f } } } }
         let d = jsGlobal["document"]
         func disp(_ id: String) -> String { let e = d.method("getElementById", .str(id)); return e.isNullish ? "none" : e["style"]["display"].s }
         do { try game.startPlay() } catch { print("play: startPlay threw \(error)") }
@@ -241,6 +245,8 @@ if let n = parityFrames {
                 prof?.waitUntilExit()
             }
         }
+        print("terrain: \(bare) frames in play with no terrain in the scene\(bareFirst >= 0 ? " (the first at frame \(bareFirst))" : "")")
+        print("uncaught (count): " + jsThrowOutSeen.sorted(by: { $0.value > $1.value }).prefix(10).map { "\($0.key)\(jsTypeErrorWhere.first(where: { k in $0.key.hasSuffix(k.key) })?.value ?? "") x\($0.value)" }.joined(separator: "; "))
         print(String(format: "workers: %d messages, %.0f ms of work (%.0f ms the longest), %.0f ms of it on the main thread; since MAP: %d, %.0f ms",
                      JSHost.workerJobs, JSHost.workerMs, JSHost.workerMaxMs, JSHost.workerMainMs, JSHost.workerJobs - w0.0, JSHost.workerMs - w0.1))
     }
