@@ -633,8 +633,16 @@ enum JSHost {
     private static var workerSources: [(f: JS, vals: [JS])] = []
     private static func later(_ f: @escaping () -> Void) {
         inFlight += 1
-        _ = jsGlobal["setTimeout"].call(JS.fn { _ in inFlight -= 1; f(); return .undefined }, 0)
+        _ = jsGlobal["setTimeout"].call(JS.fn { _ in
+            inFlight -= 1
+            let t0 = jsNowReal(); f(); let ms = jsNowReal() - t0
+            workerJobs += 1; workerMs += ms; workerMaxMs = max(workerMaxMs, ms)
+            return .undefined
+        }, 0)
     }
+    // what the workers' messages cost the main thread (ms, real time): measured for the runs and the app
+    static var workerJobs = 0, workerMs = 0.0, workerMaxMs = 0.0
+    private static func jsNowReal() -> Double { Date().timeIntervalSince1970 * 1000 }
     private static func installWorkers(_ g: JS) {
         g["__workerSource"] = fn { a in
             var vals: [JS] = []

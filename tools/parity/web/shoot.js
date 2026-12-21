@@ -14,7 +14,8 @@ const [out = 'web-shots', frames = '180', shotList = '60,180', seed = '1', query
 // Van's Islander by default (tools/js2swift/islander-project.json): put in the browser's project list as the editor's
 // save does and opened with ?pid=, as main.swift and the app do; "?openworld=1" is the Open World the editor makes
 const islander = query0 === 'islander' ? JSON.parse(fs.readFileSync(path.join(__dirname, '../../js2swift/islander-project.json'), 'utf8')) : null;
-const query = islander ? '?pid=' + islander._pid : query0;
+const det = process.env.ISLANDER_DETAIL || 'medium';   // as main.swift: medium trees unless ISLANDER_DETAIL says ("project": his own)
+const query = islander ? '?pid=' + islander._pid + (det === 'project' ? '' : '&detail=' + det) : query0;
 const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html' + query;
 const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/snap/bin/chromium'].find(p => fs.existsSync(p));
 
@@ -218,6 +219,26 @@ function shim(seed) {
         });
         for (const r of rows) console.log('hud: ' + r);
         await page.screenshot({ path: path.join(out, 'play-hud.png') });
+        // the minimap in play, then MAP: the world map, and a drag on it (as main.swift does)
+        const save = async (sel, name) => {
+            const r = await page.evaluate((s) => { const c = document.querySelector(s); return c && c.width ? [c.toDataURL('image/png'), c.width, c.height] : null; }, sel);
+            if (r) { fs.writeFileSync(path.join(out, name + '.png'), Buffer.from(r[0].split(',')[1], 'base64')); console.log(`map: ${name}.png ${r[1]}x${r[2]}`); }
+            else console.log(`map: ${name}: nothing drawn`);
+        };
+        await save('#wmMini', 'play-minimap');
+        await page.evaluate(() => { const b = document.getElementById('wmMiniBtn'); if (b) b.click(); });
+        await step(120);
+        console.log('map: after MAP display=' + await page.evaluate(() => { const e = document.getElementById('wmMap'); return e ? e.style.display : 'none'; }));
+        await save('#wmMap canvas', 'play-map');
+        await page.evaluate(() => {
+            const big = document.querySelector('#wmMap canvas'); if (!big) return;
+            big.setPointerCapture = () => {};   // a made-up pointer cannot be captured (Chrome throws)
+            const W = innerWidth / 2, H = innerHeight / 2;
+            const ptr = (type, x) => big.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: x, clientY: H, pointerType: 'touch', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true }));
+            ptr('pointerdown', W); for (let i = 1; i <= 10; i++) ptr('pointermove', W + i * 20); ptr('pointerup', W + 200);
+        });
+        await step(60);
+        await save('#wmMap canvas', 'play-map-drag');
     }
     // what the page is: a whole-page shot and a few facts, for when the canvas shot is empty
     await page.screenshot({ path: path.join(out, 'page.png') });

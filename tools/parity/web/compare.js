@@ -7,7 +7,7 @@ const fs = require('fs'), path = require('path'), { PNG } = require('pngjs');
 const [sw, web, out] = process.argv.slice(2);
 fs.mkdirSync(out, { recursive: true });
 const lines = ['image parity (Swift against the web game)'];
-for (const f of fs.readdirSync(web).filter(f => /^(parity-(\d+|dry|wet)|minimap)\.png$/.test(f)).sort()) {
+for (const f of fs.readdirSync(web).filter(f => /^(parity-(\d+|dry|wet)|minimap|play-minimap|play-map|play-map-drag)\.png$/.test(f)).sort()) {
     if (!fs.existsSync(path.join(sw, f))) { lines.push(`${f}: no Swift shot`); continue; }
     const a = PNG.sync.read(fs.readFileSync(path.join(sw, f))), b = PNG.sync.read(fs.readFileSync(path.join(web, f)));
     if (a.width !== b.width || a.height !== b.height) { lines.push(`${f}: sizes differ, Swift ${a.width}x${a.height}, web ${b.width}x${b.height}`); continue; }

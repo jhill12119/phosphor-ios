@@ -35,9 +35,9 @@ jobs:
         if: always() && inputs.parity
         run: |
           test -x islander || exit 0
-          PARITY_FRAMES=180 PARITY_SHOTS=60,180 perl -e 'alarm shift; exec @ARGV' 900 ./islander > parity-swift.txt 2>&1; echo "exit $?" >> parity-swift.txt; tail -30 parity-swift.txt; echo '---- swift play'; grep -E '^(play|hud):' parity-swift.txt || true
+          PARITY_FRAMES=180 PARITY_SHOTS=60,180 perl -e 'alarm shift; exec @ARGV' 900 ./islander > parity-swift.txt 2>&1; echo "exit $?" >> parity-swift.txt; tail -30 parity-swift.txt; echo '---- swift play'; grep -E '^(play|hud|map|workers):' parity-swift.txt || true
           (mkdir -p ptools && cd ptools && npm i -s --no-audit --no-fund puppeteer-core@23 pngjs@7 > /dev/null)
-          NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 900 node tools/parity/web/shoot.js web-shots 180 60,180 1 > parity-web.txt 2>&1; echo "exit $?" >> parity-web.txt; tail -20 parity-web.txt; echo '---- web play'; grep -E '^(play|hud):' parity-web.txt || true
+          NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 900 node tools/parity/web/shoot.js web-shots 180 60,180 1 > parity-web.txt 2>&1; echo "exit $?" >> parity-web.txt; tail -20 parity-web.txt; echo '---- web play'; grep -E '^(play|hud|map):' parity-web.txt || true
           NODE_PATH=ptools/node_modules node tools/parity/web/compare.js shots web-shots parity-out | tee parity.txt
       # File by file by default: each generated file carries its own copies of the runtime helpers it calls, so they
       # inline without a whole-module build (wmo: 44 min; 64 ms a frame in run 50604305187).

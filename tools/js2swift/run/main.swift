@@ -24,7 +24,11 @@ JSCanvas.enable()              // the 2D canvas draws (the minimap, the world ma
 // list and opened with ?pid=, as the app does); "?openworld=1" is the Open World the editor makes
 var query = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "islander"
 if query == "islander" {
-    if let d = FileManager.default.contents(atPath: "tools/js2swift/islander-project.json"), let q = JSHost.seedProject(String(decoding: d, as: UTF8.self)) { query = q }
+    // the trees at medium (creator.html ?detail=, as the web takes it) unless ISLANDER_DETAIL says: his project has them at
+    // high, which this -Onone build (about 20 times slower than the app's) cannot run within the CI step's time
+    if let d = FileManager.default.contents(atPath: "tools/js2swift/islander-project.json"), let q = JSHost.seedProject(String(decoding: d, as: UTF8.self)) {
+        let det = env["ISLANDER_DETAIL"] ?? "medium"; query = det == "project" ? q : q + "&detail=" + det
+    }
     else { print("no islander-project.json"); query = "?openworld=1" }
 }
 print("query: \(query)")
@@ -171,6 +175,31 @@ if let n = parityFrames {
         let roots = JSPageHUD.build(skipIds: JSPageHUD.islanderSkipIds, skipClasses: JSPageHUD.islanderSkipClasses, refs: &refs)
         func words(_ n: HUDNode) -> [String] { (n.text.isEmpty ? [] : [n.text]) + n.kids.flatMap(words) }
         for r in roots { print("hud: \(r.key) \(words(r).joined(separator: " ").prefix(60))") }
+        // the minimap in play, then MAP: the world map, and a drag on it (compared with the web's: play-*.png)
+        func save(_ c: JS, _ name: String) {
+            if let (img, v) = JSCanvas.image(of: c) {
+                let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: "shots/\(name).png") as CFURL, UTType.png.identifier as CFString, 1, nil)!
+                CGImageDestinationAddImage(dst, img, nil); CGImageDestinationFinalize(dst)
+                print("map: \(name).png \(img.width)x\(img.height), \(v) draws")
+            } else { print("map: \(name): nothing drawn") }
+        }
+        let w0 = (JSHost.workerJobs, JSHost.workerMs)
+        save(d.method("getElementById", "wmMini"), "play-minimap")
+        let mb = d.method("getElementById", "wmMiniBtn")
+        if !mb.isNullish { JSHost.fire(mb, "click", [("button", 0)]) }
+        step(120)
+        let box = d.method("getElementById", "wmMap"), big = box.isNullish ? JS.null : box.method("querySelector", "canvas")
+        print("map: after MAP display=\(disp("wmMap"))")
+        save(big, "play-map")
+        if !big.isNullish {
+            let W = JSHost.viewport.w / 2, H = JSHost.viewport.h / 2
+            func ptr(_ type: String, _ x: Double) { JSHost.fire(big, type, [("pointerId", 1), ("clientX", .num(x)), ("clientY", .num(H)), ("pointerType", "touch"), ("isPrimary", true), ("button", 0), ("buttons", .num(type == "pointerup" ? 0 : 1))]) }
+            ptr("pointerdown", W); for i in 1...10 { ptr("pointermove", W + Double(i) * 20) }; ptr("pointerup", W + 200)
+            step(60)
+            save(big, "play-map-drag")
+        }
+        print(String(format: "workers: %d messages, %.0f ms on the main thread (%.0f ms the longest); since MAP: %d, %.0f ms",
+                     JSHost.workerJobs, JSHost.workerMs, JSHost.workerMaxMs, JSHost.workerJobs - w0.0, JSHost.workerMs - w0.1))
     }
     print("missing from the host (count):")
     for (k, c) in jsHostMissingSeen.sorted(by: { $0.value > $1.value }).prefix(40) { print("  \(k) \(c)") }
