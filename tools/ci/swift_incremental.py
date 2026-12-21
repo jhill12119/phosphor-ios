@@ -28,10 +28,20 @@ def main(argv):
         json.dump(ofm, fh, indent=1)
     cmd = ['swiftc', '-incremental', '-driver-show-incremental', '-output-file-map', os.path.join(build, 'ofm.json'),
            *flags, '-o', out, *files]
+    # which inputs were compiled: those whose object file is new or newer after the build
+    def obj_times():
+        t = {}
+        for f in files:
+            try:
+                t[f] = os.stat(ofm[f]['object']).st_mtime_ns
+            except OSError:
+                t[f] = None
+        return t
+    before = obj_times()
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     text = p.stdout
-    # the driver's decisions: which inputs it compiled
-    compiled = set(re.findall(r'(?:Queuing|Compiling|compiling)[^\n]*?([\w.+-]+\.swift)', text))
+    after = obj_times()
+    compiled = {os.path.basename(f) for f in files if after[f] is not None and after[f] != before[f]}
     shown = [l for l in text.splitlines() if not l.startswith(('Incremental compilation:', 'remark: Incremental', 'remark: Found', 'remark: Queuing', 'remark: Skipping', 'remark: Starting', 'remark: Finished', 'remark: Scheduling', 'remark: Enabling', 'remark: Fingerprint', 'remark: Following'))]
     print('\n'.join(shown))
     print(f'incremental: {len(compiled)} of {len(files)} inputs compiled')
