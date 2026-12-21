@@ -53,7 +53,7 @@ struct ProjectsView: View {
     @State private var playing: Playing?
     @State private var opening: String?
     @State private var islander = false
-    @AppStorage("islander_js") private var islanderJS = false   // the translated web game instead of the hand port
+    @AppStorage("islander_translated") private var islanderJS = true   // in a translated build, the web game translated to Swift; off: the hand port
 
     var body: some View {
         NavigationStack {

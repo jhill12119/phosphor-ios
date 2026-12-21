@@ -120,6 +120,13 @@ protocol PlayInput: ObservableObject {
     var lookStick: SIMD2<Float> { get set }      // look as a turn rate, -1...1, y down
     var touchJump: Bool { get set }
     func drag(_ d: CGSize)
+    var hasLR: Bool { get }                       // the web pad's L and R (the translated game: mouse buttons 0 and 2)
+    func lr(_ right: Bool, _ down: Bool)
+}
+
+extension PlayInput {
+    var hasLR: Bool { false }
+    func lr(_ right: Bool, _ down: Bool) {}
 }
 
 struct TouchControls<H: PlayInput>: View {
@@ -144,6 +151,10 @@ struct TouchControls<H: PlayInput>: View {
                         .position(x: geo.size.width - 26 - 64, y: geo.size.height - 56 - 64)
                     PadButton(label: "SPACE", size: 84) { host.touchJump = $0 }
                         .position(x: geo.size.width - 172 - 42, y: geo.size.height - 60 - 42)
+                    if host.hasLR {                       // .ph-l right 196 bottom 162, .ph-r right 128 bottom 196, 58 across
+                        PadButton(label: "L", size: 58) { host.lr(false, $0) }.position(x: geo.size.width - 196 - 29, y: geo.size.height - 162 - 29)
+                        PadButton(label: "R", size: 58) { host.lr(true, $0) }.position(x: geo.size.width - 128 - 29, y: geo.size.height - 196 - 29)
+                    }
                 }
                 Chip(text: (on ? "☑ " : "☐ ") + "TOUCH CONTROLS") { on.toggle(); host.stick = .zero; host.lookStick = .zero; host.touchJump = false }
                     .padding(.leading, 14).padding(.bottom, 12)

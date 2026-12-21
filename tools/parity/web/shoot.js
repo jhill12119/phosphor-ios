@@ -176,6 +176,39 @@ function shim(seed) {
         else console.log('minimap: none');
         console.log('minimap: ' + await page.evaluate(() => { try { return 'worldMap=' + JSON.stringify(project.ui && project.ui.worldMap) + ' mode=' + mode + ' terr=' + !!terr + ' stage=' + !!terrStage() + ' bayMapOn=' + !!window.bayMapOn + ' display=' + document.getElementById('wmMini').style.display; } catch (e) { return String(e); } }));
     }
+    // play as the app opens it: PLAY pressed, the title page, PLAY on it; then what the page shows at fixed places
+    // ("hud:" lines, as main.swift prints the app's; the same elements left out: what the app draws itself)
+    {
+        let f = +frames + 4;
+        const step = async (k) => { for (let i = 0; i < k; i++) { f++; await page.evaluate(t => window.__parity.step(t), f * 1000 / 60); await settle(); } };
+        const disp = () => page.evaluate(() => ['ttPage', 'wmMini', 'wmMiniBtn'].map(id => { const e = document.getElementById(id); return e ? e.style.display : 'none'; }));
+        await page.evaluate(() => { try { startPlay(); } catch (e) { console.error('startPlay', e); } });
+        await step(30);
+        let d = await disp();
+        console.log(`play: mode=${await page.evaluate(() => mode)} title=${d[0]} minimap=${d[1]} map button=${d[2]}`);
+        await page.screenshot({ path: path.join(out, 'play-title.png') });
+        await page.evaluate(() => { const b = document.querySelector('#ttPage [data-play]'); if (b) b.click(); else console.log('play: no PLAY on a title page'); });
+        await step(240);
+        d = await disp();
+        console.log(`play: after PLAY title=${d[0]} minimap=${d[1]} map button=${d[2]}`);
+        const rows = await page.evaluate(() => {
+            const skipIds = new Set(['wmMini', 'wmMiniBtn', 'wmMap', 'ttPage', 'ttBlack', 'view', 'editorUI', 'cross', 'stop']), skipCls = ['ph-tc', 'ph-tc-chip', 'ph-tc-swap'];
+            const out = [];
+            const walk = (e, depth) => {
+                for (const [i, c] of [...e.children].entries()) {
+                    if (skipIds.has(c.id) || skipCls.some(k => c.classList.contains(k)) || c.tagName === 'STYLE' || c.tagName === 'SCRIPT') continue;
+                    const cs = getComputedStyle(c);
+                    if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity <= 0.001 || c.hidden) continue;
+                    if (cs.position === 'fixed') out.push([+cs.zIndex || 0, out.length, (c.id ? '#' + c.id : 'h' + depth + '.' + i + '.' + c.className) + ' ' + (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60)]);
+                    else if (depth < 6) walk(c, depth + 1);
+                }
+            };
+            walk(document.body, 0);
+            return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(r => r[2]);
+        });
+        for (const r of rows) console.log('hud: ' + r);
+        await page.screenshot({ path: path.join(out, 'play-hud.png') });
+    }
     // what the page is: a whole-page shot and a few facts, for when the canvas shot is empty
     await page.screenshot({ path: path.join(out, 'page.png') });
     const facts = await page.evaluate(() => {

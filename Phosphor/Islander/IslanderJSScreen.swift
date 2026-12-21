@@ -5,12 +5,13 @@ import SwiftUI
 
 // The translated Islander: the web game's own JavaScript, turned into Swift by tools/js2swift (IslanderJS, made by
 // the build: .github/workflows/build.yml, input translated) and run on the host in Phosphor/JSPort, drawn by PHMetal.
-// A test of the translation next to the hand port (IslanderScreen), which stays the default: the Islander tile's
-// long-press menu switches between them (ProjectsView, "islander_js").
+// In a translated build it is what the Islander tile opens; the tile's long-press menu switches to the hand port
+// (IslanderScreen) and back (ProjectsView, "islander_translated"). It opens as the web does: PLAY pressed, the title page.
 //
 // Of the web page's HTML, the minimap, the world map and the title page with its options are drawn by the app from
-// what the game put in its page (IslanderJSOverlay); the rest (its clock, other menus) is not drawn yet. The app's own
-// touch sticks drive the game's own TouchControls (phosphor.js), as its HTML pad would.
+// what the game put in its page (IslanderJSOverlay); every other element it shows at a fixed place (its buttons, clock,
+// build bar, a plane's controls) is drawn from the page's own CSS (JSPageHUD, JSHudView). The app's own touch sticks
+// (with L and R) drive the game's own TouchControls (phosphor.js), as its HTML pad would.
 struct IslanderJSScreen: View {
     let close: () -> Void
     @StateObject private var host = IslanderJSHost()
@@ -61,7 +62,11 @@ enum IslanderJSGame {
             return "The page's HTML is missing from the app."
         }
         JSHost.loadBody(String(decoding: d, as: UTF8.self))
-        game = IslanderJS()
+        let g = IslanderJS()
+        game = g
+        // the game as the web opens it: its PLAY pressed once the page has run (the touch pad is on by then), so the
+        // title page comes up over the world as play starts (build.js ttWatch), and PLAY there puts you in the world
+        _ = jsGlobal["setTimeout"].call(JSHost.fn { _ in do { try g.startPlay() } catch { print("startPlay: \(error)") }; return .undefined }, .num(50))
         return nil
     }
 }
@@ -74,6 +79,12 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     @Published var miniImage: CGImage?
     @Published var mapImage: CGImage?
     var uiRefs: [String: JS] = [:]
+    @Published var hud: [HUDNode] = []               // the rest of the page's fixed HUD (JSPageHUD), drawn by JSHudView
+    var hudRefs: [String: JS] = [:]
+    var hudImages: [String: CGImage] = [:]           // its 2D canvases' pictures
+    var hudSync = 0
+    var hudVersions: [String: Int] = [:]
+    var hudTouchPrevented = false
     private var uiFrame = 0
     func frameUI() { uiFrame += 1; if uiFrame % 2 == 0 { syncUI() } }
     var stick: SIMD2<Float> = .zero, lookStick: SIMD2<Float> = .zero
@@ -91,6 +102,13 @@ final class IslanderJSHost: ObservableObject, PlayInput {
         }
     }
     deinit { watchers.forEach(NotificationCenter.default.removeObserver) }
+    // the web pad's L and R: touch.state.l and r, and mouse buttons 0 and 2 on the canvas (phosphor.js bindBtn)
+    var hasLR: Bool { true }
+    func lr(_ right: Bool, _ down: Bool) {
+        guard let tc = IslanderJSGame.game?.touch, tc.truthy, tc["enabled"].truthy else { return }
+        tc["state"][right ? "r" : "l"] = .bool(down)
+        tc.method("_mouse", .num(right ? 2 : 0), .bool(down))
+    }
     func drag(_ d: CGSize) { look.width += d.width; look.height += d.height }
 
     // into the game's TouchControls, as its HTML pad does (phosphor.js makeStick, bindBtn, the canvas drag):

@@ -147,6 +147,25 @@ if let n = parityFrames {
             print("water: \(line)" + (dm.isNullish ? "" : " depthMap=\(dm["x0"].s),\(dm["z0"].s),\(dm["span"].s)"))
         }
     }
+    // play as the app opens it: PLAY pressed, the title page, PLAY on it; then what the page shows at fixed places, as
+    // the app draws it (JSPageHUD; shoot.js prints the web's the same way: "hud:" lines)
+    do {
+        var f = n + 4
+        func step(_ k: Int) { for _ in 0..<k { f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle() } }
+        let d = jsGlobal["document"]
+        func disp(_ id: String) -> String { let e = d.method("getElementById", .str(id)); return e.isNullish ? "none" : e["style"]["display"].s }
+        do { try game.startPlay() } catch { print("play: startPlay threw \(error)") }
+        step(30)
+        print("play: mode=\(game.mode.s) title=\(disp("ttPage")) minimap=\(disp("wmMini")) map button=\(disp("wmMiniBtn"))")
+        let tt = d.method("getElementById", "ttPage"), pb = tt.isNullish ? JS.null : tt.method("querySelector", "[data-play]")
+        if !pb.isNullish { JSHost.fire(pb, "click", [("button", 0)]) } else { print("play: no PLAY on a title page") }
+        step(240)
+        print("play: after PLAY title=\(disp("ttPage")) minimap=\(disp("wmMini")) map button=\(disp("wmMiniBtn"))")
+        var refs: [String: JS] = [:]
+        let roots = JSPageHUD.build(skipIds: JSPageHUD.islanderSkipIds, skipClasses: JSPageHUD.islanderSkipClasses, refs: &refs)
+        func words(_ n: HUDNode) -> [String] { (n.text.isEmpty ? [] : [n.text]) + n.kids.flatMap(words) }
+        for r in roots { print("hud: \(r.key) \(words(r).joined(separator: " ").prefix(60))") }
+    }
     print("missing from the host (count):")
     for (k, c) in jsHostMissingSeen.sorted(by: { $0.value > $1.value }).prefix(40) { print("  \(k) \(c)") }
     withExtendedLifetime(game) {}

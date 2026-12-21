@@ -142,6 +142,65 @@ enum JSHost {
         return out
     }
 
+    // ---- an element's style as the page's CSS and its inline style make it (the app draws the page's HUD from it):
+    // the rules whose selector matches (tag, #id, .class, [attr], descendants; a selector with a state such as :hover or
+    // a ::before part never matches), by specificity and then order, the inline style over them, !important over all.
+    // Names are CSS's (background-color); values as written. Not inherited (the caller passes inheritance down).
+    struct StyleRule { let chain: [SelPart]; let spec: Int; let order: Int; let decls: [(String, String, Bool)] }
+    private static var styleRuleCache: (key: Int, byId: [String: [StyleRule]], byClass: [String: [StyleRule]], byTag: [String: [StyleRule]], any: [StyleRule])?
+    static func declarations(_ decl: String) -> [(String, String, Bool)] {
+        var out: [(String, String, Bool)] = [], depth = 0, cur = ""
+        func flush() {
+            let kv = cur.split(separator: ":", maxSplits: 1); cur = ""
+            guard kv.count == 2 else { return }
+            var v = kv[1].trimmingCharacters(in: .whitespacesAndNewlines), imp = false
+            if let r = v.range(of: "!important") { imp = true; v = v[..<r.lowerBound].trimmingCharacters(in: .whitespaces) }
+            out.append((kv[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), v, imp))
+        }
+        for ch in decl { if ch == "(" { depth += 1 } else if ch == ")" { depth -= 1 }; if ch == ";" && depth <= 0 { flush() } else { cur.append(ch) } }
+        flush()
+        return out
+    }
+    static func kebab(_ s: String) -> String {
+        if s.hasPrefix("--") { return s }
+        var o = ""; for c in s { if c.isUppercase { o.append("-"); o.append(Character(c.lowercased())) } else { o.append(c) } }
+        return o
+    }
+    static func computedStyle(_ o: JSObject) -> [String: String] {
+        let rules = cssRules()
+        let key = rules.count &* 31 &+ (cssCache?.key.hashValue ?? 0)
+        if styleRuleCache?.key != key {
+            var byId: [String: [StyleRule]] = [:], byClass: [String: [StyleRule]] = [:], byTag: [String: [StyleRule]] = [:], any: [StyleRule] = []
+            for (i, r) in rules.enumerated() {
+                var sel = r.sel
+                // :not(...) is dropped (it only narrows); any other state or part leaves the selector out
+                while let a = sel.range(of: ":not("), let b = sel[a.upperBound...].firstIndex(of: ")") { sel.removeSubrange(a.lowerBound...b) }
+                if sel.replacingOccurrences(of: ":checked", with: "").contains(":") || sel.contains("*") { continue }
+                guard let chain = parseSelector(sel).first, let last = chain.last else { continue }
+                let spec = chain.reduce(0) { $0 + ($1.id != nil ? 100 : 0) + 10 * ($1.classes.count + $1.attrs.count + ($1.checked ? 1 : 0)) + ($1.tag != nil ? 1 : 0) }
+                let sr = StyleRule(chain: chain, spec: spec, order: i, decls: declarations(r.decl))
+                if let id = last.id { byId[id, default: []].append(sr) }
+                else if let c = last.classes.first { byClass[c, default: []].append(sr) }
+                else if let t = last.tag { byTag[t, default: []].append(sr) }
+                else { any.append(sr) }
+            }
+            styleRuleCache = (key, byId, byClass, byTag, any)
+        }
+        guard let c = styleRuleCache else { return [:] }
+        var cand: [StyleRule] = c.any
+        let id = o["id"].s; if !id.isEmpty { cand += c.byId[id] ?? [] }
+        for cl in o["className"].s.split(separator: " ") { cand += c.byClass[String(cl)] ?? [] }
+        cand += c.byTag[o["tagName"].s] ?? []
+        let hit = cand.filter { matches(o, $0.chain) }.sorted { $0.spec != $1.spec ? $0.spec < $1.spec : $0.order < $1.order }
+        var out: [String: String] = [:]
+        for r in hit { for (k, v, imp) in r.decls where !imp { out[k] = v } }
+        if case .obj(let st) = o["style"] {
+            for k in st.keys { if case .str(let v) = st[k], !v.isEmpty { out[kebab(k)] = v } else if case .num(let n) = st[k] { out[kebab(k)] = JS.num(n).s } }
+        }
+        for r in hit { for (k, v, imp) in r.decls where imp { out[k] = v } }
+        return out
+    }
+
     static func element(_ tag: String, id: String = "") -> JS {
         let o = obj("Element", [("tagName", .str(tag.uppercased())), ("nodeName", .str(tag.uppercased())),
                                 ("className", ""), ("textContent", ""), ("innerText", ""), ("value", ""),
@@ -160,9 +219,21 @@ enum JSHost {
             return .undefined
         })
         let style = obj("Style")
-        style["setProperty"] = fn { a in style[arg(a, 0).s] = arg(a, 1); return .undefined }
-        style["getPropertyValue"] = fn { a in let v = style[arg(a, 0).s]; return v.isNullish ? "" : v }
-        style["removeProperty"] = fn { a in style.delete(arg(a, 0).s); return "" }
+        // a property by its CSS name (background-color) is the camelCase one a script reads (backgroundColor); --custom stays
+        func pn(_ s: String) -> String { s.hasPrefix("--") ? s : jsCamel(s) }
+        style["setProperty"] = fn { a in style[pn(arg(a, 0).s)] = arg(a, 1); return .undefined }
+        style["getPropertyValue"] = fn { a in let v = style[pn(arg(a, 0).s)]; return v.isNullish ? "" : v }
+        style["removeProperty"] = fn { a in style.delete(pn(arg(a, 0).s)); return "" }
+        // cssText: its declarations become the style's properties
+        style.defineGetter("cssText", fn { _ in "" })
+        style.defineSetter("cssText", fn { a in
+            for k in style.keys { switch style[k] { case .str, .num: style.delete(k); default: break } }   // it replaces the inline style
+            for part in arg(a, 0).s.split(separator: ";") {
+                let kv = part.split(separator: ":", maxSplits: 1)
+                if kv.count == 2 { style[pn(kv[0].trimmingCharacters(in: .whitespaces))] = .str(kv[1].trimmingCharacters(in: .whitespaces)) }
+            }
+            return .undefined
+        })
         o["style"] = .obj(style)
         // Web Animations: nothing moves on the host; an animation ends after its duration, with fill forwards its last
         // keyframe's styles staying on the element, and finished resolving then (the title page waits on it)
@@ -191,15 +262,18 @@ enum JSHost {
         }
         o["getAnimations"] = fn { _ in .array([]) }
         o["dataset"] = .obj(obj("DOMStringMap"))
-        var classes: [String] = []
+        // the classes are className's words, read each time: a script that sets className (b.className = 'owBtn') and
+        // then toggles a class keeps both, as in a browser
+        func classes() -> [String] { o["className"].s.split(separator: " ").map(String.init) }
+        func setClasses(_ c: [String]) { o["className"] = .str(c.joined(separator: " ")) }
         let cl = obj("ClassList")
-        cl["add"] = fn { a in for c in a where !classes.contains(c.s) { classes.append(c.s) }; o["className"] = .str(classes.joined(separator: " ")); return .undefined }
-        cl["remove"] = fn { a in classes.removeAll { c in a.contains { $0.s == c } }; o["className"] = .str(classes.joined(separator: " ")); return .undefined }
-        cl["contains"] = fn { a in .bool(classes.contains(arg(a, 0).s)) }
+        cl["add"] = fn { a in var c = classes(); for x in a where !c.contains(x.s) { c.append(x.s) }; setClasses(c); return .undefined }
+        cl["remove"] = fn { a in var c = classes(); c.removeAll { k in a.contains { $0.s == k } }; setClasses(c); return .undefined }
+        cl["contains"] = fn { a in .bool(classes().contains(arg(a, 0).s)) }
         cl["toggle"] = fn { a in
-            let c = arg(a, 0).s, on = a.count > 1 ? arg(a, 1).truthy : !classes.contains(c)
-            classes.removeAll { $0 == c }; if on { classes.append(c) }
-            o["className"] = .str(classes.joined(separator: " ")); return .bool(on)
+            var c = classes(); let k = arg(a, 0).s, on = a.count > 1 ? arg(a, 1).truthy : !c.contains(k)
+            c.removeAll { $0 == k }; if on { c.append(k) }
+            setClasses(c); return .bool(on)
         }
         o["classList"] = .obj(cl)
         let kids = JSArray()

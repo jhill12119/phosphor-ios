@@ -115,6 +115,49 @@ extension IslanderJSHost {
         if u.black { let o = bl["style"]["opacity"]; u.blackOpacity = o.isNullish || o.s.isEmpty ? 1 : o.n; u.blackText = text(bl) }
         uiRefs = refs
         if u != ui { ui = u }
+        syncHUD(covered: u.title || u.map)
+    }
+
+    // the page's other fixed elements (JSPageHUD), five times a second and right after a tap; not under the title or the map
+    func syncHUD(covered: Bool) {
+        if covered { if !hud.isEmpty { hud = [] }; return }
+        hudSync += 1
+        if hudSync % 6 != 1 { return }
+        var refs: [String: JS] = [:]
+        var roots = JSPageHUD.build(skipIds: JSPageHUD.islanderSkipIds, skipClasses: JSPageHUD.islanderSkipClasses, refs: &refs)
+        // the canvases: their pictures when they changed
+        var seen: Set<String> = []
+        func canv(_ n: inout HUDNode) {
+            if n.canvas >= 0, let e = refs[n.key], let v = JSCanvas.version(of: e) {
+                seen.insert(n.key)
+                if v != (hudVersions[n.key] ?? -1) { hudImages[n.key] = JSCanvas.image(of: e)?.0; hudVersions[n.key] = v }
+                n.canvas = v
+            }
+            for i in n.kids.indices { canv(&n.kids[i]) }
+        }
+        for i in roots.indices { canv(&roots[i]) }
+        for k in hudImages.keys where !seen.contains(k) { hudImages[k] = nil; hudVersions[k] = nil }
+        hudRefs = refs
+        if roots != hud { hud = roots }
+    }
+    // a touch on one of them, as a browser on a touch screen sends it: pointer and touch events down and up, then
+    // (unless a touch handler prevented it) mouse down and up and a click
+    func press(_ key: String, _ down: Bool) {
+        guard let e = hudRefs[key], !e.isNullish else { return }
+        let p: [(String, JS)] = [("pointerId", 1), ("pointerType", "touch"), ("isPrimary", true), ("button", 0), ("buttons", .num(down ? 1 : 0)),
+                                 ("clientX", 0), ("clientY", 0), ("touches", .array([])), ("changedTouches", .array([]))]
+        if down {
+            JSHost.fire(e, "pointerdown", p)
+            hudTouchPrevented = JSHost.fire(e, "touchstart", p)["defaultPrevented"].truthy
+        } else {
+            JSHost.fire(e, "pointerup", p)
+            let prevented = JSHost.fire(e, "touchend", p)["defaultPrevented"].truthy || hudTouchPrevented
+            if !prevented && !e["disabled"].truthy {
+                JSHost.fire(e, "mousedown", p); JSHost.fire(e, "mouseup", p); JSHost.fire(e, "click", p)
+            }
+        }
+        hudSync = 0
+        syncUI()
     }
     static func cssURL(_ s: String) -> String? {
         guard let a = s.range(of: "url("), let b = s.range(of: ")", range: a.upperBound..<s.endIndex) else { return nil }
@@ -144,6 +187,7 @@ struct IslanderJSOverlay: View {
         GeometryReader { geo in
             let narrow = geo.size.width <= 500, R: CGFloat = narrow ? 116 : 150
             ZStack(alignment: .topLeading) {
+                if !host.hud.isEmpty { JSHudView(host: host, size: geo.size) }
                 if u.mini {
                     Group {
                         if let im = host.miniImage { Image(decorative: im, scale: 1).resizable().interpolation(.high) } else { Color(red: 0.106, green: 0.165, blue: 0.133) }
@@ -248,6 +292,7 @@ private struct IslanderJSTitle: View {
     @ObservedObject var host: IslanderJSHost
     let u: IslanderJSUI, size: CGSize
     @Environment(\.openURL) private var openURL
+    @State private var drift = false
     private let green = Color(red: 0.435, green: 0.949, blue: 0.627)
     private let light = Color(red: 0.902, green: 0.933, blue: 0.953)
     var body: some View {
@@ -255,7 +300,15 @@ private struct IslanderJSTitle: View {
         ZStack(alignment: .topLeading) {
             Color(red: 0.043, green: 0.102, blue: 0.141)
             if let s = u.bg, let url = IslanderJSHost.url(s) {
-                AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { Color.clear }
+                // .ttBg: inset -3%, cover at 68% 50%, faded in, drifting (ttDrift: scale 1 to 1.06 and 1.5% left, 40 s each way)
+                let bw = size.width * 1.06, bh = size.height * 1.06, k = max(bw / 1920, bh / 1080), iw = 1920 * k, ih = 1080 * k
+                AsyncImage(url: url) { img in
+                    img.resizable().frame(width: iw, height: ih).offset(x: (bw - iw) * 0.18, y: 0)
+                        .frame(width: bw, height: bh).clipped()
+                        .scaleEffect(drift ? 1.06 : 1).offset(x: drift ? -size.width * 1.06 * 0.015 : 0)
+                        .transition(.opacity.animation(.easeOut(duration: 1.2)))
+                        .onAppear { withAnimation(.easeInOut(duration: 40).repeatForever(autoreverses: true)) { drift = true } }
+                } placeholder: { Color.clear }
                     .frame(width: size.width, height: size.height).clipped()
             }
             LinearGradient(stops: [.init(color: Color(red: 0.008, green: 0.039, blue: 0.063).opacity(0.62), location: 0),
@@ -384,6 +437,178 @@ private struct TitleButtonStyle: ButtonStyle {
     let green: Color
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.colorMultiply(configuration.isPressed ? green : .white)
+    }
+}
+// ---- the page's fixed HUD (JSPageHUD): each element where its CSS puts it, its box (padding, size, background, border,
+// corners) and its text as styled, flex rows and columns as stacks, absolutely placed children over their parent,
+// inline <svg> icons and 2D canvases drawn. Touches on what takes them go back as the browser's events (press).
+struct JSHudView: View {
+    @ObservedObject var host: IslanderJSHost
+    let size: CGSize
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(host.hud, id: \.key) { n in JSHud.placed(n, host: host, in: size) }
+        }.frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+}
+
+@MainActor
+enum JSHud {
+    static func color(_ s: String?, _ current: String = "#fff") -> Color? {
+        guard var t = s?.trimmingCharacters(in: .whitespaces), !t.isEmpty else { return nil }
+        if t.lowercased() == "currentcolor" { t = current }
+        guard let c = JSCanvas.color(t) else { return nil }
+        return Color(cgColor: c)
+    }
+    static func weight(_ w: Double) -> Font.Weight {
+        switch w { case ..<250: return .thin; case ..<350: return .light; case ..<450: return .regular; case ..<550: return .medium
+        case ..<650: return .semibold; case ..<750: return .bold; case ..<850: return .heavy; default: return .black }
+    }
+    static func hasTap(_ n: HUDNode) -> Bool { n.tap || n.kids.contains(where: hasTap) }
+    static func isAbs(_ n: HUDNode) -> Bool { n.css["position"] == "absolute" || n.css["position"] == "fixed" }
+
+    // an element at its CSS place (left, right, top, bottom, inset; translate(-50%) centers it) in a box of that size
+    static func placed(_ n: HUDNode, host: IslanderJSHost, in size: CGSize) -> some View {
+        let c = n.css, W = Double(size.width), H = Double(size.height), em = n.font.size
+        let inset = JSPageHUD.px(c["inset"]?.split(separator: " ").first.map(String.init), basis: W, em: em)
+        let L = JSPageHUD.px(c["left"], basis: W, em: em) ?? inset, R = JSPageHUD.px(c["right"], basis: W, em: em) ?? inset
+        let T = JSPageHUD.px(c["top"], basis: H, em: em) ?? inset, B = JSPageHUD.px(c["bottom"], basis: H, em: em) ?? inset
+        let tf = (c["transform"] ?? "").replacingOccurrences(of: " ", with: "")
+        let cx = tf.contains("translateX(-50%)") || tf.hasPrefix("translate(-50%"), cy = tf.contains("translateY(-50%)") || tf.contains("translate(-50%,-50%)")
+        var w = JSPageHUD.px(c["width"], basis: W, em: em), h = JSPageHUD.px(c["height"], basis: H, em: em)
+        if w == nil, let L, let R, c["width"] == nil { w = W - L - R }
+        if h == nil, let T, let B, c["height"] == nil { h = H - T - B }
+        let m = JSPageHUD.sides(c, "margin", em: em)
+        return JSHudNode(n: n, host: host, w: w, h: h, screen: size)
+            .alignmentGuide(HorizontalAlignment.leading) { d in
+                if let L { return CGFloat(-(L + m[3])) + (cx ? d.width / 2 : 0) }
+                if let R { return CGFloat(-(W - R - m[1])) + d.width }
+                return 0
+            }
+            .alignmentGuide(VerticalAlignment.top) { d in
+                if let T { return CGFloat(-(T + m[0])) + (cy ? d.height / 2 : 0) }
+                if let B { return CGFloat(-(H - B - m[2])) + d.height }
+                return 0
+            }
+    }
+}
+
+private enum HudItem: Identifiable {
+    case text(String), node(HUDNode)
+    var id: String { switch self { case .text: return "text"; case .node(let n): return n.key } }
+}
+
+struct JSHudNode: View {
+    let n: HUDNode
+    @ObservedObject var host: IslanderJSHost
+    var w: Double? = nil, h: Double? = nil
+    let screen: CGSize
+    @State private var down = false
+
+    var body: some View {
+        let c = n.css, f = n.font, em = f.size
+        let pad = JSPageHUD.sides(c, "padding", em: em)
+        let bw = w ?? JSPageHUD.px(c["width"], basis: Double(screen.width), em: em)
+        let bh = h ?? JSPageHUD.px(c["height"], basis: Double(screen.height), em: em)
+        let minW = JSPageHUD.px(c["min-width"], basis: Double(screen.width), em: em)
+        let maxW = JSPageHUD.px(c["max-width"], basis: Double(screen.width), em: em)
+        let minH = JSPageHUD.px(c["min-height"], basis: Double(screen.height), em: em)
+        let r = c["border-radius"] ?? "0"
+        let shape: AnyShape = r.contains("%") ? AnyShape(Capsule()) : AnyShape(RoundedRectangle(cornerRadius: CGFloat(JSPageHUD.px(r.split(separator: " ").first.map(String.init), em: em) ?? 0)))
+        let bg = JSHud.color(JSPageHUD.backgroundColor(c), f.color) ?? .clear
+        let border = JSPageHUD.border(c)
+        let flexCenter = c["justify-content"] == "center" || (c["display"] != "flex" && f.align == "center")
+        let shadow = (c["box-shadow"] ?? "none") != "none"
+        let tappable = JSHud.hasTap(n)
+        let abs = n.kids.filter(JSHud.isAbs)
+        return AnyView(
+            content
+                .padding(EdgeInsets(top: pad[0], leading: pad[3], bottom: pad[2], trailing: pad[1]))
+                .frame(width: bw.map { CGFloat($0) }, height: bh.map { CGFloat($0) }, alignment: flexCenter ? .center : .leading)
+                .frame(minWidth: minW.map { CGFloat($0) }, maxWidth: maxW.map { CGFloat($0) }, minHeight: minH.map { CGFloat($0) })
+                .background(bg, in: shape)
+                .overlay { if let bd = border, let col = JSHud.color(bd.1, f.color) { shape.stroke(col, lineWidth: CGFloat(bd.0)) } }
+                .overlay(alignment: .topLeading) {
+                    if !abs.isEmpty {
+                        GeometryReader { g in
+                            ZStack(alignment: .topLeading) { ForEach(abs, id: \.key) { k in JSHud.placed(k, host: host, in: g.size) } }
+                                .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+                        }
+                    }
+                }
+                .clipShape(shape)
+                .shadow(color: .black.opacity(shadow ? 0.35 : 0), radius: shadow ? 5 : 0, y: shadow ? 2 : 0)
+                .opacity(Double(c["opacity"] ?? "") ?? 1)
+                .contentShape(shape)
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { _ in if n.tap && !down { down = true; host.press(n.key, true) } }
+                    .onEnded { _ in if n.tap { down = false; host.press(n.key, false) } }, including: n.tap ? .all : .subviews)
+                .allowsHitTesting(tappable)
+        )
+    }
+
+    @ViewBuilder private var content: some View {
+        if let s = n.svg {
+            Canvas { ctx, sz in
+                let sx = sz.width / CGFloat(max(1e-6, s.view[2])), sy = sz.height / CGFloat(max(1e-6, s.view[3]))
+                let k = min(sx, sy)
+                ctx.translateBy(x: (sz.width - CGFloat(s.view[2]) * k) / 2 - CGFloat(s.view[0]) * k, y: (sz.height - CGFloat(s.view[3]) * k) / 2 - CGFloat(s.view[1]) * k)
+                ctx.scaleBy(x: k, y: k)
+                for sh in s.shapes {
+                    var p = Path()
+                    for g in sh.segs {
+                        switch g {
+                        case .move(let x, let y): p.move(to: CGPoint(x: x, y: y))
+                        case .line(let x, let y): p.addLine(to: CGPoint(x: x, y: y))
+                        case .cubic(let a, let b, let c2, let d, let x, let y): p.addCurve(to: CGPoint(x: x, y: y), control1: CGPoint(x: a, y: b), control2: CGPoint(x: c2, y: d))
+                        case .quad(let a, let b, let x, let y): p.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: a, y: b))
+                        case .close: p.closeSubpath()
+                        }
+                    }
+                    ctx.opacity = sh.opacity
+                    if let fc = JSHud.color(sh.fill, n.font.color) { ctx.fill(p, with: .color(fc)) }
+                    if let sc = JSHud.color(sh.stroke, n.font.color) {
+                        ctx.stroke(p, with: .color(sc), style: StrokeStyle(lineWidth: CGFloat(sh.width), lineCap: sh.round ? .round : .butt, lineJoin: sh.round ? .round : .miter))
+                    }
+                }
+            }.frame(width: CGFloat(s.w), height: CGFloat(s.h))
+        } else if n.canvas >= 0 {
+            if let im = host.hudImages[n.key] { Image(decorative: im, scale: 1).resizable() } else { Color.clear }
+        } else {
+            let flow = n.kids.filter { !JSHud.isAbs($0) }
+            let items: [HudItem] = (n.text.isEmpty ? [] : [.text(n.text)]) + flow.map { .node($0) }
+            let c = n.css, em = n.font.size
+            let gap = CGFloat(JSPageHUD.px(c["gap"]?.split(separator: " ").first.map(String.init), em: em) ?? 0)
+            let layout: AnyLayout = {
+                if c["display"] == "flex" || c["display"] == "inline-flex" {
+                    let col = (c["flex-direction"] ?? "row").hasPrefix("column")
+                    let ai = c["align-items"] ?? "stretch"
+                    if col { return AnyLayout(VStackLayout(alignment: ai == "center" ? .center : ai == "flex-end" || ai == "end" ? .trailing : .leading, spacing: gap)) }
+                    return AnyLayout(HStackLayout(alignment: ai == "flex-start" || ai == "start" ? .top : ai == "flex-end" || ai == "end" ? .bottom : .center, spacing: gap))
+                }
+                let inline = flow.allSatisfy { JSPageHUD.inlineTags.contains($0.tag) && !["block", "flex"].contains($0.css["display"] ?? "") }
+                if inline { return AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 0)) }
+                return AnyLayout(VStackLayout(alignment: n.font.align == "center" ? .center : n.font.align == "right" ? .trailing : .leading, spacing: 0))
+            }()
+            layout {
+                ForEach(items) { it in
+                    switch it {
+                    case .text(let t): text(t)
+                    case .node(let k): JSHudNode(n: k, host: host, screen: screen)
+                    }
+                }
+            }
+        }
+    }
+
+    private func text(_ t: String) -> some View {
+        let f = n.font
+        return Text(f.upper ? t.uppercased() : t)
+            .font(.system(size: CGFloat(f.size), weight: JSHud.weight(f.weight), design: f.mono ? .monospaced : .default))
+            .tracking(CGFloat(f.tracking))
+            .foregroundStyle(JSHud.color(f.color) ?? .white)
+            .multilineTextAlignment(f.align == "center" ? .center : f.align == "right" ? .trailing : .leading)
+            .shadow(color: .black.opacity(f.shadow ? 0.6 : 0), radius: f.shadow ? 2 : 0, y: f.shadow ? 1 : 0)
     }
 }
 #endif
