@@ -322,6 +322,7 @@ function infer(n) {                          // returns a type
         }
         case 'SequenceExpression': { let t = T.js; for (const e of n.expressions) t = infer(e); return t; }
         case 'MemberExpression': {
+            if (n._constNum !== undefined) return T.num;
             const o = infer(n.object);
             if (n.computed) infer(n.property);
             const prop = !n.computed ? n.property.name : null;
@@ -760,6 +761,7 @@ function nsObj(n) { return n.type === 'Identifier' && !n._b && NAMESPACES.has(n.
 function memberKey(m) { return m.computed ? conv(ex(m.property), T.js) : str(m.property.name); }
 
 function member(n) {
+    if (n._constNum !== undefined) return { code: num(n._constNum), t: T.num };
     if (n.optional) {
         const o = conv(ex(n.object), T.js), t = tmp();
         const rest = member({ ...n, optional: false, object: { type: '_Code', code: t, t: T.js } });
@@ -1481,6 +1483,58 @@ function countAssigns(root) {
     })(root);
 }
 
+// A const table of numbers read only by name (const RWY = { A: 1030, B0: 538 }; ... RWY.A ...): each read is the number.
+// Only when every use of the name is a plain read of one of its keys: not assigned, not passed, not read by a computed
+// key, never written to, so the object cannot change or be seen whole.
+function foldConstTables(root, top) {
+    const tables = new Map(), uses = [];
+    const numOf = v => v && v.type === 'Literal' && typeof v.value === 'number' ? v.value
+        : v && v.type === 'UnaryExpression' && v.operator === '-' && v.argument.type === 'Literal' && typeof v.argument.value === 'number' ? -v.argument.value : null;
+    (function walk(n, parent, key) {
+        if (!n || typeof n !== 'object') return;
+        if (n.type === 'VariableDeclaration' && n.kind === 'const') for (const d of n.declarations) {
+            if (d.id.type !== 'Identifier' || !d.id._b || d.id._b.scope === top || !d.init || d.init.type !== 'ObjectExpression') continue;
+            const vals = new Map(); let ok = d.init.properties.length > 0;
+            for (const p of d.init.properties) {
+                const k = p.type === 'Property' && !p.computed && !p.method && p.kind === 'init' ? (p.key.type === 'Identifier' ? p.key.name : typeof p.key.value === 'string' ? p.key.value : null) : null;
+                const v = k != null ? numOf(p.value) : null;
+                if (k == null || v == null || k === '__proto__') { ok = false; break; }
+                vals.set(k, v);
+            }
+            if (ok) { tables.set(d.id._b, vals); d.id._tableDecl = true; }
+        }
+        if (n.type === 'Identifier' && n._b && !n._tableDecl) uses.push({ n, parent, key });
+        for (const k in n) {
+            if (k === 'loc' || k === 'start' || k === 'end' || k === '_scope' || k === '_fn' || k === '_b' || k === 'range') continue;
+            const v = n[k];
+            if (Array.isArray(v)) { for (const x of v) if (x && typeof x.type === 'string') walk(x, n, k); }
+            else if (v && typeof v.type === 'string') walk(v, n, k);
+        }
+    })(root, null, null);
+    const bad = new Set(), reads = [];
+    for (const u of uses) {
+        const vals = tables.get(u.n._b); if (!vals) continue;
+        const m = u.parent;
+        if (!m || m.type !== 'MemberExpression' || u.key !== 'object' || m.computed || !vals.has(m.property.name)) { bad.add(u.n._b); continue; }
+        reads.push({ m, b: u.n._b });
+    }
+    // a read that is written to, updated, deleted or called is not a plain read
+    (function walk(n) {
+        if (!n || typeof n !== 'object') return;
+        const hit = x => x && x.type === 'MemberExpression' && !x.computed && x.object.type === 'Identifier' && tables.has(x.object._b) ? x.object._b : null;
+        let b = null;
+        if (n.type === 'AssignmentExpression') b = hit(n.left);
+        else if (n.type === 'UpdateExpression' || (n.type === 'UnaryExpression' && n.operator === 'delete')) b = hit(n.argument);
+        else if (n.type === 'CallExpression' || n.type === 'NewExpression') b = hit(n.callee);
+        else if (n.type === 'ForInStatement' || n.type === 'ForOfStatement') b = hit(n.left);
+        if (b) bad.add(b);
+        children(n).forEach(walk);
+    })(root);
+    let folded = 0;
+    for (const r of reads) if (!bad.has(r.b)) { r.m._constNum = tables.get(r.b).get(r.m.property.name); folded++; }
+    return folded;
+}
+
 function findFactory(ast, name) {
     let found = null;
     (function walk(n) {
@@ -1722,6 +1776,7 @@ function main() {
         // the factory's parameters that hold other units
         (u.params || []).forEach((un, i) => { if (un && F.params[i]) F.params[i].unit = un; });
         countAssigns(fn.body);
+        foldConstTables(fn.body, F.scope);
         indexScopes(F.node, top);
         UNITS.push({ name: u.name, file: u.file, factory: u.factory, F, scope: F.scope, fns, ast, path: curFile, params: u.params || [], split: u.split || 0 });
     }

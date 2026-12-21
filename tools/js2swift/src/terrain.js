@@ -136,11 +136,19 @@ function core() {
     }
     // 0 far out at sea .. 1 well inland: the nearest island's distance / its radius, bent by noise (a city's coast less).
     // near (optional) gets the nearest island's cell and its plain distance / radius
+    // the 3 x 3 cells round the last cell islandD was asked about: the samples come in runs over one cell (a map tile,
+    // a terrain node), and working the nine out again for each was most of their cost
+    const idK = { gx: NaN, gz: NaN, s: NaN, isl: null, ix: NaN, iz: NaN, M: null }, idC = [];
     function islandD(x, z, s, isl, near) {
-        const gx = Math.floor(x / ISL_CELL), gz = Math.floor(z / ISL_CELL);
+        const gx = Math.floor(x / ISL_CELL), gz = Math.floor(z / ISL_CELL), M = isl && isl.map ? mapOf(isl) : null;
+        if (idK.gx !== gx || idK.gz !== gz || idK.s !== s || idK.isl !== isl || idK.M !== M || (isl && (idK.ix !== isl.x || idK.iz !== isl.z))) {
+            idC.length = 0;
+            for (let j = gz - 1; j <= gz + 1; j++) for (let i = gx - 1; i <= gx + 1; i++) idC.push(islandCell(i, j, s, isl));
+            idK.gx = gx; idK.gz = gz; idK.s = s; idK.isl = isl; idK.M = M; idK.ix = isl ? isl.x : NaN; idK.iz = isl ? isl.z : NaN;
+        }
         let d = 9, nc = null;
-        for (let j = gz - 1; j <= gz + 1; j++) for (let i = gx - 1; i <= gx + 1; i++) {
-            const c = islandCell(i, j, s, isl); if (!c) continue;
+        for (let n = 0; n < 9; n++) {
+            const c = idC[n]; if (!c) continue;
             const e = Math.hypot(x - c.x, z - c.z) / c.r; if (e < d) { d = e; nc = c; }
         }
         if (near) { near.c = nc; near.e = d; }
