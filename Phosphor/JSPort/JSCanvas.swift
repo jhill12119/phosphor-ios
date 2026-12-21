@@ -40,10 +40,13 @@ enum JSCanvas {
     private final class Weak { weak var o: JSObject?; let b: Backing; init(_ o: JSObject, _ b: Backing) { self.o = o; self.b = b } }
     private static var backings: [ObjectIdentifier: Weak] = [:]
     // the canvas's bitmap, made again (cleared) when its width or height changed, as a canvas's is
+    private static let nCW = JSName("width"), nCH = JSName("height")
+    private static var lastBacking: Weak?
     static func backing(_ canvas: JS) -> Backing? {
         guard case .obj(let o) = canvas else { return nil }
-        let w = max(0, jsInt(o["width"].n)), h = max(0, jsInt(o["height"].n)), k = ObjectIdentifier(o)
-        if let e = backings[k], e.o === o, e.b.w == w, e.b.h == h { return e.b }
+        let w = max(0, jsInt(o[nCW].n)), h = max(0, jsInt(o[nCH].n)), k = ObjectIdentifier(o)
+        if let l = lastBacking, l.o === o, l.b.w == w, l.b.h == h { return l.b }      // the one drawn on last (each draw asks)
+        if let e = backings[k], e.o === o, e.b.w == w, e.b.h == h { lastBacking = e; return e.b }
         guard let b = Backing(w, h) else { return nil }
         backings[k] = Weak(o, b)
         if backings.count > 64 { backings = backings.filter { $0.value.o != nil } }
@@ -189,11 +192,15 @@ enum JSCanvas {
         func B() -> Backing? { backing(canvas) }
         func n(_ a: [JS], _ i: Int) -> CGFloat { let v = arg(a, i).n; return v.isFinite ? CGFloat(v) : 0 }
         // the context's look from the JS properties, at each draw
+        // the last colors' strings and what they parsed to: most draws reuse them (a string compare, not a hash)
+        var lastFill = "", lastFillC = CGColor(gray: 0, alpha: 1), lastStroke = "", lastStrokeC = CGColor(gray: 0, alpha: 1)
         func style(_ g: CGContext) {
-            let a = c[nAlpha], w = c[nWidth]
+            let a = c[nAlpha], w = c[nWidth], fs = c[nFill].s, ss = c[nStroke].s
             g.setAlpha(CGFloat(a.isNullish ? 1 : a.n))
-            g.setFillColor(color(c[nFill].s) ?? CGColor(gray: 0.5, alpha: 1))
-            g.setStrokeColor(color(c[nStroke].s) ?? CGColor(gray: 0.5, alpha: 1))
+            if fs != lastFill { lastFill = fs; lastFillC = color(fs) ?? CGColor(gray: 0.5, alpha: 1) }
+            if ss != lastStroke { lastStroke = ss; lastStrokeC = color(ss) ?? CGColor(gray: 0.5, alpha: 1) }
+            g.setFillColor(lastFillC)
+            g.setStrokeColor(lastStrokeC)
             g.setLineWidth(CGFloat(w.n.isFinite ? w.n : 1))
             switch c[nCap].s { case "round": g.setLineCap(.round); case "square": g.setLineCap(.square); default: g.setLineCap(.butt) }
             switch c[nJoin].s { case "round": g.setLineJoin(.round); case "bevel": g.setLineJoin(.bevel); default: g.setLineJoin(.miter) }
