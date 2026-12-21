@@ -1,0 +1,31 @@
+name: phos
+# The Phos language (tools/phos): the compiler's tests, the web output in a real browser with the game's engine
+# (shaders compile, models draw, a boat is boarded and rowed), and the Swift output on a Mac (it compiles, its
+# Metal compiles, and it gives the web's numbers).
+on:
+  workflow_dispatch:
+  push:
+    paths: ['tools/phos/**', '.github/workflows/phos.yml']
+jobs:
+  compiler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: node tools/phos/test/run.js
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch phosphor.js
+        run: node tools/js2swift/fetch.js tools/js2swift/program.json
+      - name: Phos in Chrome with the engine
+        run: node tools/phos/test/web.js google-chrome
+  swift:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift and Metal output, against the web's numbers
+        run: sh tools/phos/test/swift-check.sh

@@ -1,0 +1,67 @@
+// World generation, a map drawn from it, a shader, a thing placed in the world, and the threads they run on.
+
+// threads: where work runs. "worker" kinds get their own threads (web workers on the web, dispatch queues in
+// Swift); what runs there can only call pure functions and the world's fields.
+thread Ground {
+  workers: 2
+}
+
+world Isle {
+  seed: 1234
+  size: 4km
+  sea: 0m
+
+  // the ground's height at a point: islands from a few octaves of noise, falling off toward the edge
+  @pure fn height(x: num, z: num) -> num {
+    let d = length([x, z]) / (size * 0.5)
+    let n = fbm(x * 0.002, z * 0.002, 5, seed)
+    return (n * 0.8 + 0.35 - d * d) * 120
+  }
+
+  @pure fn biome(x: num, z: num) -> text {
+    let h = height(x, z)
+    if h < 2 { return "sand" }
+    if h > 70 { return "rock" }
+    return "grass"
+  }
+}
+
+map IsleMap {
+  world: Isle
+  size: 512
+  runs: Ground
+  @pure fn color(x: num, z: num) -> color {
+    let h = Isle.height(x, z)
+    if h < sea() { return mix(#0b3d66, #38b6f5, clamp(1 + h / 40, 0, 1)) }
+    if h < 2 { return #e8d9a8 }
+    if h > 70 { return #8c8c8c }
+    return mix(#4c8a3a, #2f5a26, h / 70)
+  }
+  fn sea() -> num { return Isle.sea }
+}
+
+shader Shimmer {
+  // custom: the material's 4 numbers the game sets per mesh
+  uniform custom: vec4
+  fn shade(base: vec3, n: vec3, v: vec3, l: vec3, lit: vec3, uv: vec2, time: num) -> vec3 {
+    let wave = 0.5 + 0.5 * sin(time * 3.0 + uv.x * 12.0)
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0)
+    return lit + base * rim * wave * custom.x
+  }
+}
+
+object Beacon {
+  model {
+    part post: cylinder(r: 0.15, h: 4, color: #f2f2f2, at: [0, 2, 0])
+    part lamp: sphere(r: 0.35, color: #38b6f5, at: [0, 4.2, 0], glow: 1.5, shader: Shimmer, custom: [1, 0, 0, 0])
+  }
+  place {
+    near: [120, 0, -40]
+    on: ground
+  }
+  var lit = true
+  interact {
+    toggle: key("KeyE") | button("LIGHT")
+  }
+  on toggle { lit = !lit; part.lamp.glow = lit ? 1.5 : 0 }
+}

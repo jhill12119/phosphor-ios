@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Phos in the real web engine (phosphor.js), headless: node tools/phos/test/web.js runs it.
+     The generated shaders compile in the engine's custom-shader hook, the models draw, and the boat rows. -->
+<html><head><meta charset="utf-8"><title>Phos web test</title></head>
+<body style="margin:0;background:#000">
+<canvas id="c" width="320" height="240"></canvas>
+<div id="uiLayer"></div>
+<pre id="out"></pre>
+<script src="phosphor.js"></script>
+<script src="phos-rt.js"></script>
+<script src="phos-out.js"></script>
+<script>
+const lines = [];
+const say = (s) => lines.push(s);
+try {
+  const engine = new PH.Engine(document.getElementById('c'));
+  const scene = new PH.Scene(), cam = new PH.Camera();
+  cam.position = [6, 4, 8]; if (cam.lookAt) cam.lookAt([0, 0, 0]);
+  const keys = {}, player = { pos: [0, 0, 0], vel: [0, 0, 0], yaw: 0 };
+  phos.attach({ PH, keys, player, ground: () => -2, origin: () => [0, 0], uiLayer: document.getElementById('uiLayer') });
+  let meshes = phos.frame(1 / 60);
+  scene.meshes = meshes.slice();
+  engine.render(scene, cam);
+  const errs = Object.values(engine.shaderErrors || {});
+  say('meshes ' + meshes.length);
+  say('shader errors ' + errs.length + (errs.length ? ': ' + errs.join(' | ') : ''));
+  say('custom programs ' + [...engine._customProgs.values()].filter(Boolean).length);
+  // board and row, in the browser
+  const boat = phos.instances.find(i => i.name === 'Rowboat');
+  player.pos = [boat.pos[0] + 1, 0, boat.pos[2]];
+  keys.KeyE = true; phos.frame(1 / 60); keys.KeyE = false; phos.frame(1 / 60);
+  keys.KeyW = true; for (let i = 0; i < 60; i++) { phos.frame(1 / 60); phos.rideTick(1 / 60); } keys.KeyW = false;
+  engine.render(scene, cam);
+  say('riding ' + !!phos.riding() + ' speed ' + boat.speed.toFixed(2));
+  say('hud ' + (document.querySelector('[data-name=speed]') || {}).textContent);
+  say('gl error ' + engine.gl.getError());
+  say('phos errors ' + phos.errors.length + (phos.errors.length ? ': ' + phos.errors.join(' | ') : ''));
+} catch (e) { say('threw ' + (e && e.stack || e)); }
+document.getElementById('out').textContent = 'PHOS-RESULT\n' + lines.join('\n') + '\nPHOS-END';
+</script>
+</body></html>
