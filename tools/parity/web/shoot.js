@@ -5,7 +5,8 @@
 // Both sides: Math.random is mulberry32 from the seed, the clock is virtual (0 at load, 1/60 s a frame, Date.now is
 // 1800000000000 + it), timers run on that clock, a frame runs only once every request has its answer (its body
 // read), requests other than GET are not sent (a 204 answer), the page is 1280x800 at scale 1, and there are no
-// Workers (the translated game cannot run worker source; the game's no-worker paths run on both).
+// Workers for the parity frames (the game's no-worker paths run on both). The play check (PLAY_ONLY) keeps them: the
+// world map draws only with Workers, and the app runs the game's worker source in its host.
 // Chrome: CHROME names it, else the usual places. Needs puppeteer-core (npm i puppeteer-core).
 'use strict';
 const fs = require('fs'), path = require('path');
@@ -19,7 +20,7 @@ const query = islander ? '?pid=' + islander._pid + (det === 'project' ? '' : '&d
 const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html' + query;
 const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/snap/bin/chromium'].find(p => fs.existsSync(p));
 
-function shim(seed) {
+function shim(seed, workers) {
     let s = seed >>> 0, clock = 0;
     const EPOCH = 1800000000000;
     Math.random = function () {
@@ -40,7 +41,8 @@ function shim(seed) {
     window.clearTimeout = window.clearInterval = id => { timers = timers.filter(t => t.id !== id); };
     window.requestAnimationFrame = f => { const id = nextId++; rafs.push({ id, f }); return id; };
     window.cancelAnimationFrame = id => { rafs = rafs.filter(r => r.id !== id); };
-    delete window.Worker; window.Worker = undefined;
+    if (!workers) { delete window.Worker; window.Worker = undefined; }
+    else { window.__wmsg = 0; const W = window.Worker; window.Worker = class extends W { constructor(...a) { super(...a); this.addEventListener('message', () => window.__wmsg++); } }; }
     // requests: counted until their body is read; writes are not sent
     let inFlight = 0;
     const realFetch = window.fetch.bind(window);
@@ -90,7 +92,8 @@ function shim(seed) {
     // the device the Swift host says it is (JSHost navigator): an iPad, so the game takes its touch-device paths on both
     await page.setUserAgent('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) PhosphorApp');
     await page.evaluateOnNewDocument(() => { for (const [k, v] of [['platform', 'iPad'], ['maxTouchPoints', 5], ['hardwareConcurrency', 6], ['language', 'en-US']]) Object.defineProperty(Navigator.prototype, k, { get: () => v }); });
-    await page.evaluateOnNewDocument(shim, +seed);
+    // the play check (PLAY_ONLY) keeps Workers: the world map draws only with them, and the app runs its workers
+    await page.evaluateOnNewDocument(shim, +seed, !!process.env.PLAY_ONLY);
     if (islander) await page.evaluateOnNewDocument((p) => {
         let reg = null; try { reg = JSON.parse(localStorage.getItem('ph_projects') || 'null'); } catch (_) {}
         if (!reg || typeof reg !== 'object') reg = {};
@@ -195,6 +198,17 @@ function shim(seed) {
     {
         let f = +frames + 4;
         const step = async (k) => { for (let i = 0; i < k; i++) { f++; await page.evaluate(t => window.__parity.step(t), f * 1000 / 60); await settle(); } };
+        // real Workers answer in real time, not on the virtual clock: up to 30 s of frames, until a second passes with no
+        // message (worldmap.js's FAIL means none run); the Swift side's workers run in its timers, settled each frame
+        const workersIn = async () => {
+            if (!process.env.PLAY_ONLY) return;
+            let last = -1, quiet = 0;
+            for (let i = 0; i < 120 && quiet < 4; i++) {
+                await new Promise(r => setTimeout(r, 250)); await step(2);
+                const n = await page.evaluate(() => window.__wmsg); quiet = n === last ? quiet + 1 : 0; last = n;
+            }
+            console.log('workers: web, ' + last + ' messages counted');
+        };
         const disp = () => page.evaluate(() => ['ttPage', 'wmMini', 'wmMiniBtn'].map(id => { const e = document.getElementById(id); return e ? e.style.display : 'none'; }));
         await page.evaluate(() => { try { startPlay(); } catch (e) { console.error('startPlay', e); } });
         await step(150);   // as main.swift: the title's buttons slide in first
@@ -228,9 +242,11 @@ function shim(seed) {
             if (r) { fs.writeFileSync(path.join(out, name + '.png'), Buffer.from(r[0].split(',')[1], 'base64')); console.log(`map: ${name}.png ${r[1]}x${r[2]}`); }
             else console.log(`map: ${name}: nothing drawn`);
         };
+        await workersIn();
         await save('#wmMini', 'play-minimap');
         await page.evaluate(() => { const b = document.getElementById('wmMiniBtn'); if (b) b.click(); });
         await step(120);
+        await workersIn();
         console.log('map: after MAP display=' + await page.evaluate(() => { const e = document.getElementById('wmMap'); return e ? e.style.display : 'none'; }));
         await save('#wmMap canvas', 'play-map');
         await page.evaluate(() => {
