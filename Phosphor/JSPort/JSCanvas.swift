@@ -302,7 +302,9 @@ enum JSCanvas {
             // scaled, smoothed, with a plain scale-and-move transform: the picture scaled once, then put at whole pixels
             let t = b.transform, dev = dst.applying(t)
             let w = Int(dev.width.rounded()), h = Int(dev.height.rounded())
-            if t.b == 0, t.c == 0, t.a > 0, t.d > 0, g.interpolationQuality != .none, w > 0, h > 0,
+            // only on a big canvas (the full map), where resampling costs most: on a small one (the minimap) the half
+            // pixel shows
+            if b.w * b.h >= 500_000, t.b == 0, t.c == 0, t.a > 0, t.d > 0, g.interpolationQuality != .none, w > 0, h > 0,
                abs(CGFloat(w) - CGFloat(part.width)) > 0.5 || abs(CGFloat(h) - CGFloat(part.height)) > 0.5,
                let id = sourceKey(arg(a, 0)) {
                 let k = ScaledKey(src: id.0, ver: id.1, sx: Int(src.minX), sy: Int(src.minY), sw: Int(src.width), sh: Int(src.height), w: w, h: h)
