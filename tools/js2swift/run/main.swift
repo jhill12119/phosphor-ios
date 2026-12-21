@@ -246,7 +246,7 @@ if let n = parityFrames {
             }
         }
         print("terrain: \(bare) frames in play with no terrain in the scene\(bareFirst >= 0 ? " (the first at frame \(bareFirst))" : "")")
-        print("uncaught (count): " + jsThrowOutSeen.sorted(by: { $0.value > $1.value }).prefix(10).map { "\($0.key)\(jsTypeErrorWhere.first(where: { k in $0.key.hasSuffix(k.key) })?.value ?? "") x\($0.value)" }.joined(separator: "; "))
+        print("uncaught (count): " + jsThrowOutSeen.sorted(by: { $0.value > $1.value }).prefix(10).map { e in "\(e.key)\(jsTypeErrorWhere.first(where: { k in e.key.hasSuffix(k.key) })?.value ?? "") x\(e.value)" }.joined(separator: "; "))
         print(String(format: "workers: %d messages, %.0f ms of work (%.0f ms the longest), %.0f ms of it on the main thread; since MAP: %d, %.0f ms",
                      JSHost.workerJobs, JSHost.workerMs, JSHost.workerMaxMs, JSHost.workerMainMs, JSHost.workerJobs - w0.0, JSHost.workerMs - w0.1))
     }
