@@ -196,6 +196,15 @@ if let n = parityFrames {
         let w0 = (JSHost.workerJobs, JSHost.workerMs)
         save(d.method("getElementById", "wmMini"), "play-minimap")
         let mb = d.method("getElementById", "wmMiniBtn")
+        // with MAP_PROFILE, the first 8 s of the fill sampled (the workers' threads among them) into map-fill-profile-raw.txt
+        #if os(macOS)
+        if env["MAP_PROFILE"] != nil {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+            p.arguments = [String(ProcessInfo.processInfo.processIdentifier), "8", "-mayDie", "-file", "map-fill-profile-raw.txt"]
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try? p.run(); Thread.sleep(forTimeInterval: 0.3)
+        }
+        #endif
         let tMap = Date()
         if !mb.isNullish { JSHost.fire(mb, "click", [("button", 0)]) }
         step(120)                                   // each frame waits for the workers' jobs it started (settle)
