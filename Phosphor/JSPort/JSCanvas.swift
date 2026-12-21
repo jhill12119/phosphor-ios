@@ -59,9 +59,39 @@ enum JSCanvas {
         return e.b.version
     }
 
+    // a picture drawn scaled, at the same size again and again (the map's tiles, at each step of a drag and at each tile
+    // that arrives): scaled once (bilinear, as a browser's), then copied at a whole-pixel place, which CoreGraphics does
+    // without resampling. A browser scales on the GPU; resampling the whole screen on the CPU at each redraw was most of
+    // the map's redraw on the iPad. A size seen once is only remembered: a pinch, whose sizes change at each frame, is
+    // drawn as before.
+    private struct ScaledKey: Hashable { let src: ObjectIdentifier, ver: Int, sx: Int, sy: Int, sw: Int, sh: Int, w: Int, h: Int }
+    private static var scaled: [ScaledKey: CGImage] = [:], scaledBytes = 0, scaledSeen = Set<ScaledKey>()
+    private static func scaledImage(_ k: ScaledKey, _ part: CGImage) -> CGImage? {
+        if let s = scaled[k] { return s }
+        guard scaledSeen.contains(k) else {
+            if scaledSeen.count > 4096 { scaledSeen.removeAll(keepingCapacity: true) }
+            scaledSeen.insert(k); return nil
+        }
+        guard k.w > 0, k.h > 0, k.w * k.h <= 4_000_000,
+              let c = CGContext(data: nil, width: k.w, height: k.h, bitsPerComponent: 8, bytesPerRow: k.w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        c.interpolationQuality = .low
+        c.draw(part, in: CGRect(x: 0, y: 0, width: k.w, height: k.h))
+        guard let img = c.makeImage() else { return nil }
+        if scaledBytes > 96_000_000 { scaled.removeAll(keepingCapacity: true); scaledBytes = 0 }
+        scaled[k] = img; scaledBytes += k.w * k.h * 4
+        return img
+    }
+
     // ImageData and bitmaps made from it: their picture, made once (the data of a worker's tile does not change)
     private static var pics: [ObjectIdentifier: (o: Weak2, img: CGImage)] = [:]
     private final class Weak2 { weak var n: JSNums?; init(_ n: JSNums) { self.n = n } }
+    // what a drawImage source's picture is, while it stays the same: a canvas and its version, or an ImageData's data
+    static func sourceKey(_ src: JS) -> (ObjectIdentifier, Int)? {
+        if src.asObj?["getContext"].asObj?.call != nil { guard let b = backing(src) else { return nil }; return (ObjectIdentifier(b), b.version) }
+        if case .nums(let d) = src["data"] { return (ObjectIdentifier(d), 0) }
+        return nil
+    }
     static func cgImage(_ src: JS) -> CGImage? {
         if src.asObj?["getContext"].asObj?.call != nil { return backing(src)?.ctx.makeImage() }    // a canvas
         guard case .nums(let d) = src["data"] else { return nil }
@@ -269,6 +299,22 @@ enum JSCanvas {
             let part = src == CGRect(x: 0, y: 0, width: iw, height: ih) ? img : img.cropping(to: src.integral)
             guard let part else { return .undefined }
             let g = b.ctx; style(g); g.saveGState()
+            // scaled, smoothed, with a plain scale-and-move transform: the picture scaled once, then put at whole pixels
+            let t = b.transform, dev = dst.applying(t)
+            let w = Int(dev.width.rounded()), h = Int(dev.height.rounded())
+            if t.b == 0, t.c == 0, t.a > 0, t.d > 0, g.interpolationQuality != .none, w > 0, h > 0,
+               abs(CGFloat(w) - CGFloat(part.width)) > 0.5 || abs(CGFloat(h) - CGFloat(part.height)) > 0.5,
+               let id = sourceKey(arg(a, 0)) {
+                let k = ScaledKey(src: id.0, ver: id.1, sx: Int(src.minX), sy: Int(src.minY), sw: Int(src.width), sh: Int(src.height), w: w, h: h)
+                if let s = scaledImage(k, part) {
+                    let x = (dev.minX.rounded() - t.tx) / t.a, y = (dev.minY.rounded() - t.ty) / t.d
+                    g.interpolationQuality = .none
+                    g.translateBy(x: x, y: y + CGFloat(h) / t.d); g.scaleBy(x: 1, y: -1)
+                    g.draw(s, in: CGRect(x: 0, y: 0, width: CGFloat(w) / t.a, height: CGFloat(h) / t.d))
+                    g.restoreGState(); changed(b)
+                    return .undefined
+                }
+            }
             g.translateBy(x: dst.minX, y: dst.maxY); g.scaleBy(x: 1, y: -1)     // an image's rows run down
             g.draw(part, in: CGRect(x: 0, y: 0, width: dst.width, height: dst.height))
             g.restoreGState(); changed(b)
