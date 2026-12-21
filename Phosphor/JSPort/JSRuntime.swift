@@ -660,21 +660,23 @@ extension JS: ExpressibleByFloatLiteral, ExpressibleByIntegerLiteral, Expressibl
 
 func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil) -> JS {
     let f = args.first ?? .undefined
+    // a callback's third argument: the array itself (filter((v, i, A) => ... A[i - 1] ...))
+    let me: JS = typed.map { .nums($0) } ?? .arr(a)
     switch m {
     case "push": if let t = typed { for x in args { t.push(x.n) }; return .num(t.length) }; a.a += args; return .num(Double(a.a.count))
     case "pop": if let t = typed { return .num(t.pop()) }; return a.a.popLast() ?? .undefined
-    case "map": return .array(a.a.enumerated().map { f.call($1, .num(Double($0))) })
-    case "forEach": for (i, v) in a.a.enumerated() { f.call(v, .num(Double(i))) }; return .undefined
-    case "filter": return .array(a.a.enumerated().filter { f.call($1, .num(Double($0))).truthy }.map { $1 })
-    case "some": return .bool(a.a.enumerated().contains { f.call($1, .num(Double($0))).truthy })
-    case "every": return .bool(a.a.enumerated().allSatisfy { f.call($1, .num(Double($0))).truthy })
-    case "find": return a.a.enumerated().first { f.call($1, .num(Double($0))).truthy }?.element ?? .undefined
-    case "findIndex": return .num(Double(a.a.enumerated().first { f.call($1, .num(Double($0))).truthy }?.offset ?? -1))
+    case "map": return .array(a.a.enumerated().map { f.call($1, .num(Double($0)), me) })
+    case "forEach": for (i, v) in a.a.enumerated() { f.call(v, .num(Double(i)), me) }; return .undefined
+    case "filter": return .array(a.a.enumerated().filter { f.call($1, .num(Double($0)), me).truthy }.map { $1 })
+    case "some": return .bool(a.a.enumerated().contains { f.call($1, .num(Double($0)), me).truthy })
+    case "every": return .bool(a.a.enumerated().allSatisfy { f.call($1, .num(Double($0)), me).truthy })
+    case "find": return a.a.enumerated().first { f.call($1, .num(Double($0)), me).truthy }?.element ?? .undefined
+    case "findIndex": return .num(Double(a.a.enumerated().first { f.call($1, .num(Double($0)), me).truthy }?.offset ?? -1))
     case "indexOf": return .num(Double(a.a.firstIndex { jsStrictEq($0, f) } ?? -1))
     case "includes": return .bool(a.a.contains { jsSameValueZero($0, f) })
     case "reduce":
         var acc = args.count > 1 ? args[1] : (a.a.first ?? .undefined)
-        for (i, v) in a.a.enumerated().dropFirst(args.count > 1 ? 0 : 1) { acc = f.call(acc, v, .num(Double(i))) }
+        for (i, v) in a.a.enumerated().dropFirst(args.count > 1 ? 0 : 1) { acc = f.call(acc, v, .num(Double(i)), me) }
         return acc
     case "join": return .str(a.a.map { $0.isNullish ? "" : $0.s }.joined(separator: args.isEmpty ? "," : f.s))
     case "slice":
@@ -694,13 +696,13 @@ func jsArrayMethod(_ a: JSArray, _ m: String, _ args: [JS], typed: JSNums? = nil
     case "flatMap", "flat":
         var out: [JS] = []
         func add(_ v: JS, _ depth: Int) { if depth > 0, case .arr(let b) = v.norm { for x in b.a { add(x, depth - 1) } } else if depth > 0, case .nums(let b) = v { out += b.a.map { .num($0) } } else { out.append(v) } }
-        if m == "flatMap" { for (i, v) in a.a.enumerated() { add(f.call(v, .num(Double(i))), 1) } }
+        if m == "flatMap" { for (i, v) in a.a.enumerated() { add(f.call(v, .num(Double(i)), me), 1) } }
         else { let d = args.isEmpty ? 1 : jsInt(f.n.isInfinite ? 1000 : f.n); for v in a.a { add(v, d) } }
         return .array(out)
     case "at": let n = a.a.count, i0 = jsInt(f.n.isNaN ? 0 : f.n), i = i0 < 0 ? n + i0 : i0; return i >= 0 && i < n ? a.a[i] : .undefined
     case "lastIndexOf": return .num(Double(a.a.lastIndex { jsStrictEq($0, f) } ?? -1))
-    case "findLast": return a.a.enumerated().reversed().first { f.call($1, .num(Double($0))).truthy }?.element ?? .undefined
-    case "findLastIndex": return .num(Double(a.a.enumerated().reversed().first { f.call($1, .num(Double($0))).truthy }?.offset ?? -1))
+    case "findLast": return a.a.enumerated().reversed().first { f.call($1, .num(Double($0)), me).truthy }?.element ?? .undefined
+    case "findLastIndex": return .num(Double(a.a.enumerated().reversed().first { f.call($1, .num(Double($0)), me).truthy }?.offset ?? -1))
     case "shift": if let t = typed { return t.a.isEmpty ? .undefined : .num(t.a.removeFirst()) }; return a.a.isEmpty ? .undefined : a.a.removeFirst()
     case "unshift": if let t = typed { t.a.insert(contentsOf: args.map { $0.n }, at: 0); return .num(t.length) }; a.a.insert(contentsOf: args, at: 0); return .num(Double(a.a.count))
     case "splice":
