@@ -86,15 +86,21 @@ jobs:
         run: |
           if [ "${{ inputs.store }}" = true ]; then sed -i '' 's/ Ad Hoc"/ App Store"/' project.yml; M=app-store-connect; else M=release-testing; fi
           xcodegen generate
+          # what the kept build holds (Restore the last build): without its Swift records every file is compiled
+          echo "kept build: $(du -sh build/dd 2>/dev/null | cut -f1); intermediates: $(ls build/dd/Build/Intermediates.noindex 2>/dev/null | tr '\n' ' ')"
+          echo "kept Swift records: $(find build/dd -name '*.priors' -o -name '*.swiftdeps' 2>/dev/null | wc -l | tr -d ' ')"
           set -o pipefail
           xcodebuild -project Phosphor.xcodeproj -scheme Phosphor -configuration Release \
             -destination generic/platform=iOS -archivePath build/Phosphor.xcarchive -derivedDataPath build/dd archive \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_SHA" \
             OTHER_CODE_SIGN_FLAGS="--keychain $KC" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            OTHER_SWIFT_FLAGS='$(inherited) -driver-show-incremental' \
             ${{ inputs.translated && 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=ISLANDER_JS SWIFT_COMPILATION_MODE=singlefile' || '' }} > build.log 2>&1 \
             || { echo "---- errors"; grep -E ': error: ' build.log | sort -u | head -80; echo "---- end of the log"; tail -40 build.log; exit 1; }
           tail -20 build.log
           echo "Swift files compiled this build: $(grep -cE '^SwiftCompile ' build.log)"
+          # the Swift driver's reasons (-driver-show-incremental): why it compiled what it did
+          grep -hoE 'remark: (Incremental compilation|Disabling incremental|Queuing|Scheduling|Skipping|Found)[^[]{0,160}' build.log | sed -E 's#/[^ ]*/##g' | sort | uniq -c | sort -rn | head -25 || true
           /usr/libexec/PlistBuddy -c "Clear dict" \
             -c "Add :method string $M" -c "Add :teamID string Y25R377MRS" \
             -c "Add :signingStyle string manual" -c "Add :signingCertificate string $SIGN_SHA" \
