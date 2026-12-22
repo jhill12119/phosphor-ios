@@ -87,10 +87,10 @@ jobs:
           test -f map-fill-profile.txt && grep -A40 "Sort by top of stack" map-fill-profile.txt
           PLAY_ONLY=1 ISLANDER_DETAIL=project NODE_PATH=ptools/node_modules perl -e 'alarm shift; exec @ARGV' 600 node tools/parity/web/shoot.js web-shots 60 0 1 > play-web.txt 2>&1; echo "exit $?" >> play-web.txt
           # each airliner's model: what it costs in memory here (Van: 5 GB on taking a KLM 747)
-          LOAD_PROFILE=40 PLANE_PROFILE=20 WATER_ALT=1 MEM_PLANES=1 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 600 ./islander-o 0 > mem-swift.txt 2>&1; echo "exit $?" >> mem-swift.txt
-          grep -E '^(mem|water):|^exit' mem-swift.txt || tail -20 mem-swift.txt
+          TT_FLY=60 LOAD_PROFILE=40 PLANE_PROFILE=20 WATER_ALT=1 MEM_PLANES=1 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 600 ./islander-o 0 > mem-swift.txt 2>&1; echo "exit $?" >> mem-swift.txt
+          grep -E '^(mem|water|fly):|^Uncaught|^exit' mem-swift.txt || tail -20 mem-swift.txt
           # where the load's and the 747's time goes (macOS's sampler, LOAD_PROFILE and PLANE_PROFILE)
-          for k in load plane; do
+          for k in load fly plane; do
             test -f $k-profile-raw.txt && xcrun swift-demangle --simplified < $k-profile-raw.txt > $k-profile.txt && rm $k-profile-raw.txt
             test -f $k-profile.txt && { echo "---- $k profile"; grep -A45 "Sort by top of stack" $k-profile.txt | cut -c1-200; }
           done

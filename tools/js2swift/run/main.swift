@@ -277,6 +277,32 @@ if let n = parityFrames {
         func line(_ what: String) { let m = mb(); print(String(format: "mem: %@: %.0f MB (+%.0f)  gpu: %@", what, m, m - last, JSHost.metal?.stats() ?? "none")); last = m }
         line(String(format: "in play (%.1f s from the start)", Date().timeIntervalSince(t0)))
         loadProf?.waitUntilExit()
+        // TT_FLY: JUST FLY's start as the title page runs it (ttFly: the A330 at the airport nearest the spawn), each
+        // second of the game's clock with what it cost here and the errors so far, until it is done (Van: loading in
+        // takes almost two minutes, first a wait at 60 fps, then 0 to 1 fps with the main thread full)
+        if env["TT_FLY"] != nil {
+            var done = false
+            let lv = game.LV_FOR["a330"][0.0]
+            let pr = game.ttFly(.str("a330"), lv)
+            _ = pr.method("then", JS.fn { _ in done = true; return .undefined }, JS.fn { a in print("fly: failed: \(jsErrorText(a.first ?? .undefined))"); done = true; return .undefined })
+            let prof = startSample(Int(env["TT_FLY"]!) ?? 60, "fly-profile-raw.txt")
+            var f = 1000, sec = 0.0, real = Date(), realAll = Date()
+            func errs() -> Int { jsTablesLock.run { jsThrowOutSeen.values.reduce(0, +) } }
+            let e0 = errs()
+            while !done && f < 1000 + 60 * 180 {
+                f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001)); jsDrainMicrotasks()
+                if f % 60 == 0 {
+                    sec += 1
+                    let city = game.CITIES["size"].n
+                    print(String(format: "fly: game second %.0f: %.0f ms real, cities %.0f, errors %d", sec, Date().timeIntervalSince(real) * 1000, city, errs() - e0))
+                    real = Date()
+                }
+            }
+            print(String(format: "fly: %@ after %.0f game seconds, %.1f s real, %d errors", done ? "done" : "NOT done", sec, Date().timeIntervalSince(realAll), errs() - e0))
+            for (k, v) in jsTablesLock.run({ jsThrowOutSeen }).sorted(by: { $0.value > $1.value }).prefix(6) { print("fly: error x\(v): \(k.prefix(140))\(jsTypeErrorWhere.first(where: { k.hasSuffix($0.key) })?.value ?? "")") }
+            prof?.waitUntilExit()
+        }
         // the KLM livery for the 747, as the app's choice would leave it (LV_FOR.b744 index of 'kl')
         game.lvCur["b744"] = .num(6)
         let builds: [(String, () throws -> JS)] = [("747 (jbShared)", game.jbShared), ("747 KLM airframe (jbAirOf)", game.jbAirOf),
