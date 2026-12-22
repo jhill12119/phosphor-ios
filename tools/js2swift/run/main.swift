@@ -88,6 +88,19 @@ if let dev = MTLCreateSystemDefaultDevice(), let src = try? String(contentsOfFil
         }
     } catch { print("Shaders.metal: \(error)") }
 } else { print("no Metal device") }
+// LOAD_PROFILE / PLANE_PROFILE: macOS's sampler over the load (from here into play) or over the 747's model, into
+// load-profile-raw.txt / plane-profile-raw.txt (Van: "loading in in any way takes almost two minutes and a lot of
+// it shows as on the main thread")
+func startSample(_ secs: Int, _ file: String) -> Process? {
+    #if os(macOS)
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+    p.arguments = [String(ProcessInfo.processInfo.processIdentifier), String(secs), "-mayDie", "-file", file]
+    do { try p.run(); Thread.sleep(forTimeInterval: 0.3); return p } catch { print("sample did not run: \(error)"); return nil }
+    #else
+    return nil
+    #endif
+}
+let loadProf = env["LOAD_PROFILE"] != nil ? startSample(Int(env["LOAD_PROFILE"]!) ?? 40, "load-profile-raw.txt") : nil
 let t0 = Date()
 let game = IslanderJS()
 print("loaded: \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
@@ -262,12 +275,15 @@ if let n = parityFrames {
         }
         var last = mb()
         func line(_ what: String) { let m = mb(); print(String(format: "mem: %@: %.0f MB (+%.0f)  gpu: %@", what, m, m - last, JSHost.metal?.stats() ?? "none")); last = m }
-        line("in play")
+        line(String(format: "in play (%.1f s from the start)", Date().timeIntervalSince(t0)))
+        loadProf?.waitUntilExit()
         // the KLM livery for the 747, as the app's choice would leave it (LV_FOR.b744 index of 'kl')
         game.lvCur["b744"] = .num(6)
         let builds: [(String, () throws -> JS)] = [("747 (jbShared)", game.jbShared), ("747 KLM airframe (jbAirOf)", game.jbAirOf),
             ("A321", game.apShared), ("A350", game.bpShared), ("A380", game.xsShared), ("MD-11", game.mdShared), ("777", game.svShared)]
         for (name, f) in builds {
+            let prof = env["PLANE_PROFILE"] != nil && name.hasPrefix("747 (") ? startSample(Int(env["PLANE_PROFILE"]!) ?? 20, "plane-profile-raw.txt") : nil
+            defer { prof?.waitUntilExit() }
             let t0 = Date()
             do { _ = try f() } catch { print("mem: \(name) threw \(error)") }
             line(name + String(format: " %.1f s", Date().timeIntervalSince(t0)))
