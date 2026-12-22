@@ -569,7 +569,15 @@ enum JS {
         get { if case .obj(let o) = self { return o[k] }; return self[.str(k)] }
         nonmutating set { if case .obj(let o) = self { o[k] = newValue } else { self[.str(k)] = newValue } }
     }
-    subscript(_ k: Double) -> JS { get { self[.num(k)] } nonmutating set { self[.num(k)] = newValue } }
+    // a[i] with a number: a plain array's element straight off (the commonest read in translated code, per pixel and
+    // per vertex), else as above
+    subscript(_ k: Double) -> JS {
+        @inline(__always) get {
+            if case .arr(let a) = self { if let j = jsIndex(k), j < a.a.count { return a.a[j] }; return .undefined }
+            return self[.num(k)]
+        }
+        nonmutating set { self[.num(k)] = newValue }
+    }
     subscript(_ n: JSName) -> JS {
         @inline(__always) get { if case .obj(let o) = self { return o[n] }; return self[.str(n.s)] }
         nonmutating set { if case .obj(let o) = self { o[n] = newValue } else { self[.str(n.s)] = newValue } }
