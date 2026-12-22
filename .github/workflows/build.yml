@@ -100,7 +100,9 @@ jobs:
           tail -20 build.log
           echo "Swift files compiled this build: $(grep -cE '^SwiftCompile ' build.log)"
           # the Swift driver's reasons (-driver-show-incremental): why it compiled what it did
-          grep -hoE 'remark: (Incremental compilation|Disabling incremental|Queuing|Scheduling|Skipping|Found)[^[]{0,160}' build.log | sed -E 's#/[^ ]*/##g' | sort | uniq -c | sort -rn | head -25 || true
+          # each kind of remark once with its count (file names left out), then the lines that give a reason
+          grep -hoE 'remark: [^/]*' build.log | sed -E 's/[A-Za-z0-9_+.-]+\.(swift|o|swiftdeps|priors).*//' | sort | uniq -c | sort -rn | head -30 || true
+          grep -hE 'remark: .*(disabled|because|changed|newer|missing|Scheduling|Queuing)' build.log | sed -E 's#/Users/runner/work/[^ ]*/##g' | head -20 || true
           /usr/libexec/PlistBuddy -c "Clear dict" \
             -c "Add :method string $M" -c "Add :teamID string Y25R377MRS" \
             -c "Add :signingStyle string manual" -c "Add :signingCertificate string $SIGN_SHA" \
