@@ -100,6 +100,8 @@ jobs:
           test -f leaks.txt && python3 tools/ci/leaks_summary.py leaks.txt || true
           echo '---- swift play'; grep -E '^(query|app play|play|hud|map|workers|touch):|^exit' play-swift.txt || true
           echo '---- web play'; grep -E '^(play|hud|map):|^exit' play-web.txt || true
+          # the plane load must finish: a failed or unfinished fly fails the check (it once passed with the fly failed)
+          if grep -qE '^fly: (failed|NOT done)' mem-swift.txt 2>/dev/null; then echo "::error::fly check: $(grep -m1 -E '^fly: (failed|NOT done)' mem-swift.txt)"; exit 1; fi
       - name: Compare
         if: always() && inputs.parity
         run: NODE_PATH=ptools/node_modules node tools/parity/web/compare.js shots web-shots parity-out | tee parity.txt

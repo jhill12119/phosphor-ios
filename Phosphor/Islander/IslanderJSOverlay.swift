@@ -126,7 +126,7 @@ extension IslanderJSHost {
             let bar = byId("ttBar"), step = byId("ttStep")
             if !bar.isNullish && !step.isNullish {
                 u.blackStep = text(step)
-                let w = bar["firstChild"].isNullish ? "" : bar["firstChild"]["style"]["width"].s
+                let fill = byId("ttFill"), w = fill.isNullish ? "" : fill["style"]["width"].s
                 u.blackBar = Double(w.replacingOccurrences(of: "%", with: "")).map { max(0, min(1, $0 / 100)) } ?? 0
             }
         }
