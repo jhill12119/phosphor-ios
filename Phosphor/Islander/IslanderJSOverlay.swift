@@ -215,7 +215,7 @@ struct IslanderJSOverlay: View {
                     }.buttonStyle(.plain).offset(x: 12, y: narrow ? 186 : 220)
                 }
                 if !host.hud.isEmpty { JSHudView(host: host, size: geo.size, over: true) }
-                if u.title { IslanderJSTitle(host: host, u: u, size: geo.size) }
+                if u.title { IslanderJSTitle(host: host, u: u, size: geo.size, tick: host.animTick) }
                 if u.black {
                     let _ = host.animTick
                     ZStack(alignment: .bottom) {
@@ -304,13 +304,14 @@ private struct JSPointerView: UIViewRepresentable {
 private struct IslanderJSTitle: View {
     @ObservedObject var host: IslanderJSHost
     let u: IslanderJSUI, size: CGSize
+    let tick: Int                // host.animTick: a new value each game frame while an animation runs, so this redraws
     @Environment(\.openURL) private var openURL
     @State private var drift = false
     private let green = Color(red: 0.435, green: 0.949, blue: 0.627)
     private let light = Color(red: 0.902, green: 0.933, blue: 0.953)
     // redrawn each frame only while one of the page's animations runs (each redraw is the whole page, on the main
     // thread the game also runs on: redrawing it all the time left little for the game and for touches)
-    var body: some View { let _ = host.animTick; page }
+    var body: some View { page }
     // the game's animation of one of the page's elements, now
     func anim(_ key: String) -> JSAnimated { JSAnimated(el: host.uiRefs[key], screen: size) }
     @ViewBuilder var page: some View {
@@ -453,14 +454,20 @@ private struct IslanderJSTitle: View {
 
 // an element as the game's animation of it has it now (JSAnim: web animations on the host): its opacity, and its
 // transform (CSS order: translate, then rotate and scale about its middle); px in the page's viewport, vw and vh
-struct JSAnimated: ViewModifier {
-    let el: JS?, screen: CGSize
-    func body(content: Content) -> some View {
+// an element's look now, as numbers: SwiftUI redraws a modifier only when its values change, so the look is worked
+// out where the page is built (each game frame while an animation runs), not in body(content:) from the element,
+// which stays the same object and so was never asked again (the page stuck on an animation's first frame)
+struct JSAnimated: ViewModifier, Equatable {
+    var dx: CGFloat = 0, dy: CGFloat = 0, sx: CGFloat = 1, sy: CGFloat = 1, rot: Double = 0, opacity: Double = 1
+    init(el: JS?, screen: CGSize) {
         let l = el.map { JSAnim.look($0) } ?? JSAnimLook(), t = l.transform ?? .none
         let px = screen.width / CGFloat(max(1, JSHost.viewport.w)), vw = screen.width / 100, vh = screen.height / 100
-        let dx = CGFloat(t.tx) * px + CGFloat(t.txVW) * vw + CGFloat(t.txVH) * vh
-        let dy = CGFloat(t.ty) * px + CGFloat(t.tyVW) * vw + CGFloat(t.tyVH) * vh
-        return content.scaleEffect(x: CGFloat(t.sx), y: CGFloat(t.sy)).rotationEffect(.degrees(t.rot)).offset(x: dx, y: dy).opacity(l.opacity ?? 1)
+        dx = CGFloat(t.tx) * px + CGFloat(t.txVW) * vw + CGFloat(t.txVH) * vh
+        dy = CGFloat(t.ty) * px + CGFloat(t.tyVW) * vw + CGFloat(t.tyVH) * vh
+        sx = CGFloat(t.sx); sy = CGFloat(t.sy); rot = t.rot; opacity = l.opacity ?? 1
+    }
+    func body(content: Content) -> some View {
+        content.scaleEffect(x: sx, y: sy).rotationEffect(.degrees(rot)).offset(x: dx, y: dy).opacity(opacity)
     }
 }
 
