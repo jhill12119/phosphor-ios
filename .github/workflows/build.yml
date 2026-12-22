@@ -89,6 +89,10 @@ jobs:
           # what the kept build holds (Restore the last build): without its Swift records every file is compiled
           echo "kept build: $(du -sh build/dd 2>/dev/null | cut -f1); intermediates: $(ls build/dd/Build/Intermediates.noindex 2>/dev/null | tr '\n' ' ')"
           echo "kept Swift records: $(find build/dd -name '*.priors' -o -name '*.swiftdeps' 2>/dev/null | wc -l | tr -d ' ')"
+          # the Swift build record the driver decides from (inputs and the times it saw them), before this build:
+          # where it is and its head, and the time of one source now, to compare
+          python3 tools/ci/build_record.py build/dd Phosphor/Islander/IslanderJSScreen.swift > record-before.txt 2>&1 || true
+          cat record-before.txt
           set -o pipefail
           xcodebuild -project Phosphor.xcodeproj -scheme Phosphor -configuration Release \
             -destination generic/platform=iOS -archivePath build/Phosphor.xcarchive -derivedDataPath build/dd archive \
@@ -124,10 +128,11 @@ jobs:
       - name: Swift driver remarks
         if: always()
         run: |
+          python3 tools/ci/build_record.py build/dd Phosphor/Islander/IslanderJSScreen.swift > record-after.txt 2>&1 || true
           grep -E 'remark: |^SwiftCompile |^SwiftDriver ' build.log 2>/dev/null | sed -E 's#/Users/runner/work/[^ ]*/##g' > driver-remarks.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: driver-remarks, path: driver-remarks.txt, retention-days: 3 }
+        with: { name: driver-remarks, path: "driver-remarks.txt\nrecord-before.txt\nrecord-after.txt", retention-days: 3 }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.store && 'Phosphor-store-ipa' || 'Phosphor-ipa' }}
