@@ -180,6 +180,14 @@ final class PHMetal {
     }
     func drop(_ geo: JS) { if case .obj(let o) = geo { geos[ObjectIdentifier(o)] = nil } }
     private var geoMade = 0
+    // what it holds on the GPU: geometries and their buffers' bytes, textures and theirs (with mips, about 4/3)
+    func stats() -> String {
+        var gb = 0
+        for g in geos.values { for b in [g.pos, g.nor, g.uv, g.col, g.idx, g.inst] { gb += b?.length ?? 0 } }
+        let tb = texs.values.reduce(0) { $0 + $1.tex.width * $1.tex.height * 4 * ($1.tex.mipmapLevelCount > 1 ? 4 : 3) / 3 }
+        return String(format: "%d geometries %.0f MB (%d gone), %d textures %.0f MB", geos.count, Double(gb) / 1_048_576,
+                      geos.values.filter { $0.owner == nil }.count, texs.count, Double(tb) / 1_048_576)
+    }
     func purge() {
         geos = geos.filter { $0.value.owner != nil }
         texs = texs.filter { $0.value.o != nil }

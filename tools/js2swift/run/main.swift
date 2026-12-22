@@ -262,6 +262,33 @@ _ = jsGlobal["setTimeout"].call(JSHost.fn { _ in
     print("app play: right after PLAY mode=\(game.mode.s) ground=\(game.terr.truthy && game.terrStage().truthy)")
     return .undefined
 }, .num(50))
+// MEM_PLANES: what each airliner's model costs here (Van: the app reached 5 GB and was ended on taking a KLM 747);
+// the app's memory (phys_footprint) after play, then after each plane's shared model is built, then a few frames on
+if env["MEM_PLANES"] != nil {
+    func mb() -> Double {
+        var info = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let r = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+        return r == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+    var last = mb()
+    func line(_ what: String) { let m = mb(); print(String(format: "mem: %@: %.0f MB (+%.0f)  gpu: %@", what, m, m - last, JSHost.metal?.stats() ?? "none")); last = m }
+    line("in play")
+    // the KLM livery for the 747, as the app's choice would leave it (LV_FOR.b744 index of 'kl')
+    game.lvCur["b744"] = .num(6)
+    let builds: [(String, () throws -> JS)] = [("747 (jbShared)", game.jbShared), ("747 KLM airframe (jbAirOf)", game.jbAirOf),
+        ("A321", game.apShared), ("A350", game.bpShared), ("A380", game.xsShared), ("MD-11", game.mdShared), ("777", game.svShared)]
+    for (name, f) in builds {
+        let t0 = Date()
+        do { _ = try f() } catch { print("mem: \(name) threw \(error)") }
+        line(name + String(format: " %.1f s", Date().timeIntervalSince(t0)))
+    }
+    var f = 2000
+    for _ in 0..<120 { f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t)
+        let until = Date().addingTimeInterval(20)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.005)); jsDrainMicrotasks() } while JSHost.inFlight > 0 && Date() < until }
+    line("120 frames later")
+    shot?("mem-after"); line("one frame drawn")
+}
 let seconds = Double(CommandLine.arguments.dropFirst().first ?? "15") ?? 15
 let end = Date().addingTimeInterval(seconds)
 var frames = 0, busy = 0.0, worst = 0.0, each: [Double] = []
