@@ -246,6 +246,15 @@ enum JSHost {
             let keep = ["forwards", "both"].contains(opt["fill"].s)
             let an = obj("Animation", [("playState", "running"), ("currentTime", 0)])
             var cancelled = false
+            // what it is, for the app's views to show as it runs (JSAnim)
+            var frames: [JS] = []
+            if case .arr(let l) = kf { frames = l.a }
+            else if case .obj(let k) = kf {          // { opacity: [0, 1], transform: [..] }: a frame per item
+                let n = k.keys.compactMap { key -> Int? in if case .arr(let l) = k[key] { return l.a.count }; return nil }.max() ?? 1
+                frames = (0..<n).map { i in let f = obj("Keyframe"); for key in k.keys { if case .arr(let l) = k[key] { if i < l.a.count { f[key] = l.a[i] } } else { f[key] = k[key] } }; return .obj(f) }
+            }
+            let rec = JSAnim(el: o, frames: frames, opt: opt, now: jsNow()); JSAnim.add(rec)
+            rec.obj = .obj(an)
             let (done, st) = jsNewPromise()
             an["finished"] = done
             _ = jsGlobal["setTimeout"].call(fn { _ in
@@ -255,12 +264,16 @@ enum JSHost {
                     let f = an["onfinish"]; if f.asObj?.call != nil { f.call() }
                     st.resolve(.obj(an)); return .undefined
                 }, .num(ms.isFinite ? max(0, ms) : 0))
-            an["cancel"] = fn { _ in cancelled = true; an["playState"] = "idle"; return .undefined }
+            an["cancel"] = fn { [weak rec, weak an] _ in cancelled = true; rec?.cancelled = true; an?["playState"] = "idle"; return .undefined }
             an["finish"] = fn { _ in .undefined }; an["pause"] = fn { _ in .undefined }; an["play"] = fn { _ in .undefined }
             an["commitStyles"] = fn { _ in if case .obj(let k) = last { for key in k.keys where key != "offset" { style[key] = k[key] } }; return .undefined }
             return .obj(an)
         }
-        o["getAnimations"] = fn { _ in .array([]) }
+        // its animations running or holding their end (fill forwards), as a browser's
+        o["getAnimations"] = fn { _ in
+            let now = jsNow()
+            return .array(JSAnim.of(o).filter { $0.running(now) || ["forwards", "both"].contains($0.fill) }.map(\.obj))
+        }
         o["dataset"] = .obj(obj("DOMStringMap"))
         // the classes are className's words, read each time: a script that sets className (b.className = 'owBtn') and
         // then toggles a class keeps both, as in a browser

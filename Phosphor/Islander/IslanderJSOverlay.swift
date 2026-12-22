@@ -80,6 +80,8 @@ extension IslanderJSHost {
             let pk = q(tt, ".ttPick"); u.pick = disp(pk) != "none" && !disp(pk).isEmpty
             u.dim = q(tt, ".ttDim")["classList"].method("contains", "on").truthy
             u.h1 = q(tt, "h1")["textContent"].s
+            // what the game animates (ttOpen, ttIn, ttOut, ttToOpts, the pick pages): JSAnimated shows it
+            refs["tt"] = tt; refs["h1"] = q(tt, "h1"); refs["opt"] = q(tt, ".ttOpt"); refs["pick"] = q(tt, ".ttPick"); refs["pickH"] = q(tt, ".ttPick h2")
             u.menuBtns = qa(tt, ".ttCol button").enumerated().map { btn("m\($0.offset)", $0.element) }
             let by = q(tt, ".ttBy a"); u.by = by["textContent"].s
             u.bg = Self.cssURL(q(tt, ".ttBg")["style"]["backgroundImage"].s) ?? "/editor/3-world/title/islander-bg.jpg"
@@ -102,6 +104,7 @@ extension IslanderJSHost {
                 if shown(g) { u.cards = kids(g).enumerated().map { btn("c\($0.offset)", $0.element, label: $0.element["textContent"].s) } }
                 if disp(dd) == "block" {
                     u.det = qa(dd, "figure").enumerated().map { i, f in
+                        refs["f\(i)"] = f
                         var b = JSBtn(id: "f\(i)", label: q(f, "figcaption")["textContent"].s, small: text(q(f, "small")))
                         b.image = Self.cssURL(q(f, ".ttImg")["style"]["backgroundImage"].s); return b
                     }
@@ -110,7 +113,7 @@ extension IslanderJSHost {
                 let pp = q(tt, "[data-pplay]"); u.pplay = shown(pp); refs["pplay"] = pp; refs["pback"] = q(tt, "[data-pback]")
             }
         }
-        let bl = byId("ttBlack")
+        let bl = byId("ttBlack"); refs["black"] = bl
         u.black = disp(bl) == "block"
         if u.black { let o = bl["style"]["opacity"]; u.blackOpacity = o.isNullish || o.s.isEmpty ? 1 : o.n; u.blackText = text(bl) }
         uiRefs = refs
@@ -214,10 +217,12 @@ struct IslanderJSOverlay: View {
                 if !host.hud.isEmpty { JSHudView(host: host, size: geo.size, over: true) }
                 if u.title { IslanderJSTitle(host: host, u: u, size: geo.size) }
                 if u.black {
+                    TimelineView(.animation) { _ in
                     ZStack(alignment: .bottom) {
                         Color.black
                         if !u.blackText.isEmpty { Text(u.blackText).font(.system(size: 14, weight: .bold)).tracking(2.8).foregroundStyle(.white.opacity(0.75)).padding(.bottom, geo.size.height * 0.12) }
-                    }.opacity(u.blackOpacity).animation(.easeInOut(duration: 1.2), value: u.blackOpacity).allowsHitTesting(false)
+                    }.opacity(JSAnim.look(host.uiRefs["black"] ?? .null).opacity ?? u.blackOpacity).allowsHitTesting(false)
+                    }
                 }
                 if u.map { IslanderJSMap(host: host, u: u, size: geo.size) }
             }
@@ -304,7 +309,10 @@ private struct IslanderJSTitle: View {
     @State private var drift = false
     private let green = Color(red: 0.435, green: 0.949, blue: 0.627)
     private let light = Color(red: 0.902, green: 0.933, blue: 0.953)
-    var body: some View {
+    var body: some View { TimelineView(.animation) { _ in page } }
+    // the game's animation of one of the page's elements, now
+    func anim(_ key: String) -> JSAnimated { JSAnimated(el: host.uiRefs[key], screen: size) }
+    var page: some View {
         let pad = min(110, max(24, size.width * 0.07))
         ZStack(alignment: .topLeading) {
             Color(red: 0.043, green: 0.102, blue: 0.141)
@@ -327,20 +335,20 @@ private struct IslanderJSTitle: View {
             if u.menu {
                 VStack(alignment: .leading, spacing: min(44, max(22, size.height * 0.05))) {
                     Text(u.h1).font(.system(size: min(104, max(46, size.width * 0.085)), weight: .black)).tracking(min(104, max(46, size.width * 0.085)) * 0.12)
-                        .foregroundStyle(.white).shadow(color: .black.opacity(0.55), radius: 14, y: 4).lineLimit(1).minimumScaleFactor(0.5)
+                        .foregroundStyle(.white).shadow(color: .black.opacity(0.55), radius: 14, y: 4).lineLimit(1).minimumScaleFactor(0.5).modifier(anim("h1"))
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(u.menuBtns) { b in big(b) }
+                        ForEach(u.menuBtns) { b in big(b).modifier(anim(b.id)) }
                     }
                 }.padding(.horizontal, pad).frame(maxHeight: .infinity, alignment: .center)
             }
-            if u.opts { options(pad) }
-            if u.pick { pickPage(pad) }
+            if u.opts { options(pad).modifier(anim("opt")) }
+            if u.pick { pickPage(pad).modifier(anim("pick")) }
             if !u.by.isEmpty {
                 Button { if let url = URL(string: "https://vhproduct.com/van-hill/") { openURL(url) } } label: {
                     Text(u.by).font(.system(size: 12)).tracking(0.7).foregroundStyle(light).shadow(color: .black.opacity(0.7), radius: 3)
                 }.buttonStyle(.plain).padding(.leading, pad).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 16)
             }
-        }.frame(width: size.width, height: size.height)
+        }.frame(width: size.width, height: size.height).modifier(anim("tt"))
     }
     func big(_ b: JSBtn) -> some View {
         let fs = min(38, max(26, size.width * 0.036))
@@ -397,7 +405,7 @@ private struct IslanderJSTitle: View {
     }
     func pickPage(_ pad: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(u.pickH).font(.system(size: min(44, max(28, size.width * 0.042)), weight: .black)).tracking(4).foregroundStyle(.white)
+            Text(u.pickH).font(.system(size: min(44, max(28, size.width * 0.042)), weight: .black)).tracking(4).foregroundStyle(.white).modifier(anim("pickH"))
             Text(u.pickP).font(.system(size: 15)).foregroundStyle(light).padding(.top, 6).padding(.bottom, 18)
             ScrollView {
                 if !u.cards.isEmpty {
@@ -409,7 +417,7 @@ private struct IslanderJSTitle: View {
                                     Text(c.label.uppercased()).font(.system(size: 14, weight: .heavy)).tracking(1.4).foregroundStyle(.white)
                                     if !c.small.isEmpty { Text(c.small).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.7)) }
                                 }
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.plain).modifier(anim(c.id))
                         }
                     }
                 }
@@ -420,7 +428,7 @@ private struct IslanderJSTitle: View {
                                 picture(f.image).aspectRatio(16 / 9, contentMode: .fit)
                                 Text(f.label).font(.system(size: 13, weight: .heavy)).tracking(1.8).foregroundStyle(.white)
                                 if !f.small.isEmpty { Text(f.small).font(.system(size: 12)).foregroundStyle(.white.opacity(0.8)) }
-                            }
+                            }.modifier(anim(f.id))
                         }
                         if !u.detText.isEmpty { Text(u.detText).font(.system(size: 16)).lineSpacing(6).foregroundStyle(light).frame(maxWidth: 760, alignment: .leading) }
                     }
@@ -433,12 +441,25 @@ private struct IslanderJSTitle: View {
         }.padding(.horizontal, pad).padding(.top, min(48, max(20, size.height * 0.05))).padding(.bottom, 44)
          .shadow(color: .black.opacity(0.7), radius: 6)
     }
-    func bigKey(_ key: String, _ label: String) -> some View { big(JSBtn(id: key, label: label)) }
+    func bigKey(_ key: String, _ label: String) -> some View { big(JSBtn(id: key, label: label)).modifier(anim(key)) }
     func picture(_ s: String?) -> some View {
         ZStack {
             Color.white.opacity(0.08)
             if let s, let url = IslanderJSHost.url(s) { AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { Color.clear } }
         }.clipped()
+    }
+}
+
+// an element as the game's animation of it has it now (JSAnim: web animations on the host): its opacity, and its
+// transform (CSS order: translate, then rotate and scale about its middle); px in the page's viewport, vw and vh
+struct JSAnimated: ViewModifier {
+    let el: JS?, screen: CGSize
+    func body(content: Content) -> some View {
+        let l = el.map { JSAnim.look($0) } ?? JSAnimLook(), t = l.transform ?? .none
+        let px = screen.width / CGFloat(max(1, JSHost.viewport.w)), vw = screen.width / 100, vh = screen.height / 100
+        let dx = CGFloat(t.tx) * px + CGFloat(t.txVW) * vw + CGFloat(t.txVH) * vh
+        let dy = CGFloat(t.ty) * px + CGFloat(t.tyVW) * vw + CGFloat(t.tyVH) * vh
+        return content.scaleEffect(x: CGFloat(t.sx), y: CGFloat(t.sy)).rotationEffect(.degrees(t.rot)).offset(x: dx, y: dy).opacity(l.opacity ?? 1)
     }
 }
 

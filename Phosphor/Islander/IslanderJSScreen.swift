@@ -197,7 +197,10 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     private func memLine() -> String {
         let mb = IslanderJSHost.footprintMB(); memPeak = max(memPeak, mb)
         let d = UserDefaults.standard; d.set(mb, forKey: "ijs_mem"); d.set(memPeak, forKey: "ijs_mem_peak")
-        return String(format: "memory %.0f MB (peak %.0f), %d memory warnings", mb, memPeak, IslanderJSHost.memWarnings) + (lastEnd.isEmpty ? "" : "\n" + lastEnd)
+        // what the game waits on (Van: "when loading planes, there is a long period of time where the processor is
+        // doing nothing"): downloads and worker jobs not back yet
+        return String(format: "memory %.0f MB (peak %.0f), %d memory warnings  waiting on %d (%d worker jobs)", mb, memPeak, IslanderJSHost.memWarnings,
+                      JSHost.inFlight - JSHost.workerOpen, JSHost.workerOpen) + (lastEnd.isEmpty ? "" : "\n" + lastEnd)
     }
     deinit { watchers.forEach(NotificationCenter.default.removeObserver) }
     // the web pad's L and R: touch.state.l and r, and mouse buttons 0 and 2 on the canvas (phosphor.js bindBtn)

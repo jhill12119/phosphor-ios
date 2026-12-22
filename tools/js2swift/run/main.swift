@@ -290,6 +290,35 @@ if let n = parityFrames {
             line("after leaks")
         }
         #endif
+        // WATER_ALT: the water seen from above, as in flight (Van: "the ocean doesn't render in the section under you.
+        // Too transparent"): the player held at a height looking down, the frames the depth map needs, then a shot and
+        // what the water's depth map (waterdepth.js) holds
+        if env["WATER_ALT"] != nil {
+            let pos = game.player["pos"], x0 = pos[0.0].n, z0 = pos[2.0].n
+            for alt in [80.0, 400.0] {
+                for _ in 0..<48 {
+                    pos[0.0] = .num(x0); pos[1.0] = .num(alt); pos[2.0] = .num(z0); game.player["vel"] = .array([.num(0), .num(0), .num(0)])
+                    game.player["pitch"] = .num(-1.1)
+                    f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t)
+                    let until = Date().addingTimeInterval(20)
+                    repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.005)); jsDrainMicrotasks() } while JSHost.inFlight > 0 && Date() < until
+                }
+                shot?("alt-\(Int(alt))")
+                let o = game.terr["origin"], level = game.terrWater().n
+                print(String(format: "water: at %.0f m: ground under %.1f m, player y %.1f, water level %.2f", alt,
+                             game.terr.method("height", .num(x0 + o[0.0].n), .num(z0 + o[1.0].n)).n, pos[1.0].n, level))
+                if case .arr(let ms) = JSHost.lastScene["meshes"] {
+                    let wm = ms.a.filter { $0["material"]["waveAmp"].n > 0 }
+                    print("water: \(wm.count) water meshes, \(wm.filter { !$0["material"]["depthMap"].isNullish }.count) with a depth map; opacity \(wm.map { $0["material"]["opacity"].s }.joined(separator: ",")) refract2 \(wm.map { $0["material"]["refract2"].s }.joined(separator: ","))")
+                    if let dm = wm.lazy.map({ $0["material"]["depthMap"] }).first(where: { !$0.isNullish }), case .nums(let d) = dm["tex"]["_data"].norm {
+                        let v = d.a, n = Double(max(1, v.count))
+                        print(String(format: "water: depth map x0 %.0f z0 %.0f span %.0f (player %.0f, %.0f): %d values, min %.1f max %.1f mean %.1f, under 1 m %.0f%%, over 4 m %.0f%%",
+                                     dm["x0"].n, dm["z0"].n, dm["span"].n, x0, z0, v.count, v.min() ?? 0, v.max() ?? 0, v.reduce(0, +) / n,
+                                     Double(v.filter { $0 < 1 }.count) / n * 100, Double(v.filter { $0 > 4 }.count) / n * 100))
+                    }
+                }
+            }
+        }
     }
     withExtendedLifetime(game) {}
     exit(0)
