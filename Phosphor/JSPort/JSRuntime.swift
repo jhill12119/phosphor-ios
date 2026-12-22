@@ -403,6 +403,9 @@ final class JSObject {
     }
 }
 final class JSArray { var a: [JS]; init(_ a: [JS] = []) { self.a = a } }
+// an object its own functions reach weakly (js2swift markWeakSelf: const g = { f() { g... } } in a function), so the
+// object and what it holds are freed once its function's callers let it go
+final class JSWeakBox { weak var o: JSObject?; var v: JS { o.map { .obj($0) } ?? .undefined }; func set(_ x: JS) { o = x.asObj } }
 final class JSMap {
     var d: [JSKey: JS] = [:], order: [JSKey] = []
     var isSet = false

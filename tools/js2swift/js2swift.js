@@ -243,6 +243,47 @@ function analyse(root, rootScope) {
 let UNITS = [];                     // { name, F (the factory Fn), scope, members: Map name -> Binding }
 const unitByName = n => UNITS.find(u => u.name === n);
 
+// const g = { v(..) { ... }, box(..) { g.v(..) } } in a function: the object holds its functions and they hold g, a
+// loop Swift's reference counting never frees (JS's collector does). The 747's model builder kept every number it
+// gathered that way, about 200 MB a plane (Van: 5 GB and ended, on taking a KLM 747). Its functions reach g through
+// a weak reference (g_wk.v) instead: whoever calls g.v(..) holds g. Only where nothing takes one of its functions off
+// it without calling it (const f = g.v), which could outlive g; and not for a unit's own top-level constants.
+function markWeakSelf(root, unitScope) {
+    const isFn = (v) => v && (v.type === 'FunctionExpression' || v.type === 'ArrowFunctionExpression');
+    const cands = [];
+    (function walk(n) {
+        if (!n || typeof n !== 'object') return;
+        if (n.type === 'VariableDeclaration' && n.kind === 'const') for (const d of n.declarations) {
+            const b = d.id.type === 'Identifier' && d.id._b;
+            if (!b || !d.init || d.init.type !== 'ObjectExpression' || b.scope.fnScope === unitScope || b.assigns > 0) continue;
+            const keys = new Set(d.init.properties.filter(p => p.type === 'Property' && !p.computed && isFn(p.value)).map(p => p.key.name || p.key.value));
+            if (keys.size) cands.push({ b, d, keys });
+        }
+        children(n).forEach(walk);
+    })(root);
+    for (const { b, d, keys } of cands) {
+        const inner = [];
+        (function walk(n, inFn) {
+            if (!n || typeof n !== 'object') return;
+            if (n.type === 'Identifier' && n._b === b && inFn) inner.push(n);
+            children(n).forEach(c => walk(c, inFn || isFn(n)));
+        })(d.init, false);
+        if (!inner.length) continue;
+        // every use of g in its function: g.f for one of its functions only as a call's callee
+        let safe = true;
+        (function walk(n, parent, gp) {
+            if (!safe || !n || typeof n !== 'object') return;
+            if (n.type === 'Identifier' && n._b === b && parent && parent.type === 'MemberExpression' && parent.object === n) {
+                const k = parent.computed ? null : parent.property.name;
+                if ((k === null || keys.has(k)) && !(gp && gp.type === 'CallExpression' && gp.callee === parent)) safe = false;
+            }
+            children(n).forEach(c => walk(c, n, parent));
+        })(b.scope.fnScope.node, null, null);
+        if (process.env.WEAK_DEBUG) console.error('weakself', safe ? 'yes' : 'NO', b.name, b.scope.fnScope.node.id ? b.scope.fnScope.node.id.name : '(anon)', d.loc && d.loc.start.line);
+        if (!safe) continue;
+        b.weakSelf = true; for (const id of inner) id._weakOf = b;
+    }
+}
 function bindingFn(b) { return b && b.fnNode && b.assigns === 0 ? b.fnNode._fn : null; }
 // the function a callee expression names: a local function, or a member of another unit (C.hash)
 function calleeFn(c) {
@@ -618,6 +659,7 @@ function ex(n) {                             // -> { code, t }
         }
         case 'Identifier': {
             const b = n._b;
+            if (n._weakOf) return { code: `${bindingName(n._weakOf)}_wk.v`, t: T.js };     // markWeakSelf
             if (!b) {
                 if (n.name === 'undefined') return { code: 'JS.undefined', t: T.js };
                 if (n.name === 'NaN') return { code: 'Double.nan', t: T.num };
@@ -1355,7 +1397,10 @@ function stmt(s, ind, F) {
                     const b = d.id._b;
                     const Fb = bindingFn(b);
                     if (Fb) { if (b.propSet) out.push(`${ind}${bindingName(b)}_v = ${wrapFn(Fb, bindingName(b))}`); continue; }
-                    if (d.init) out.push(`${ind}${bindingName(b)} = ${conv(ex(d.init), fin(b.tv.t))}`);
+                    if (d.init && b.weakSelf) {                                                 // markWeakSelf
+                        out.push(`${ind}let ${bindingName(b)}_wk = JSWeakBox()`, `${ind}${bindingName(b)} = ${conv(ex(d.init), fin(b.tv.t))}`,
+                                 `${ind}${bindingName(b)}_wk.set(${conv({ code: bindingName(b), t: fin(b.tv.t) }, T.js)})`);
+                    } else if (d.init) out.push(`${ind}${bindingName(b)} = ${conv(ex(d.init), fin(b.tv.t))}`);
                     else if (s.kind !== 'var') out.push(`${ind}${bindingName(b)} = ${defaultFor(b.tv.t) === null ? 'nil' : (fin(b.tv.t).k === 'num' ? 'Double.nan' : defaultFor(b.tv.t))}`);
                 } else if (d.init) {
                     const t = tmp(), r = ex(d.init);
@@ -1839,6 +1884,7 @@ function main() {
         // the factory's parameters that hold other units
         (u.params || []).forEach((un, i) => { if (un && F.params[i]) F.params[i].unit = un; });
         countAssigns(fn.body);
+        markWeakSelf(fn.body, F.scope);
         foldConstTables(fn.body, F.scope);
         indexScopes(F.node, top);
         UNITS.push({ name: u.name, file: u.file, factory: u.factory, F, scope: F.scope, fns, ast, path: curFile, params: u.params || [], split: u.split || 0 });
