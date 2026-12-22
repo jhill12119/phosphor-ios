@@ -12,14 +12,14 @@ name = os.path.basename(src)
 found = 0
 for root, _, files in os.walk(dd):
     for f in files:
-        if f.endswith('-master.swiftdeps') or f.endswith('.priors') and 'master' in f or f == 'build-record.yml':
+        if f.endswith(('-master.swiftdeps', '-primary.swiftdeps', 'build-record.yml', 'buildrecord.yml')) or (f.endswith('.swiftdeps') and 'Phosphor' in f and '+' not in f):
             p = os.path.join(root, f); found += 1
             st = os.stat(p)
             print(f'== {p}  ({st.st_size} bytes, modified {time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(st.st_mtime))} UTC)')
             if f.endswith('.priors'):
                 continue
             text = open(p, errors='replace').read()
-            print('\n'.join(text.split('\n')[:8]))
+            print('\n'.join(text.split('\n')[:14]))
             for line in text.split('\n'):
                 if name in line:
                     print('record:', line.strip()); break
@@ -28,6 +28,8 @@ for root, _, files in os.walk(dd):
     for f in files:
         if f.endswith('.priors'):
             print('priors:', os.path.join(root, f))
+            # the folder's other files that are not one per source: where the record may be
+            print('beside it:', ' '.join(sorted(x for x in os.listdir(root) if not x.startswith(('IslanderJS+',)) and not x.endswith(('.o', '.d', '.dia', '.swiftdeps', '.swiftconstvalues', '.bc')))[:60]))
 if os.path.exists(src):
     st = os.stat(src)
     print(f'{src} now: mtime {st.st_mtime:.0f} ({time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(st.st_mtime))} UTC)')
