@@ -1319,7 +1319,7 @@ function closureValue2(F, dyn) {
     if (dyn) lines.push(`${IND}let jsThisD = jsTakeThis()`);
     // a class's method holds its object weakly (the object holds the method: held strongly, neither is ever freed;
     // the leak check found every Mesh kept so). Called after the object is gone it does nothing.
-    if (F.node._classMethod && !F.node._classCtor) lines.push(`${IND}guard let jsThis = jsThisWk else { return JS.undefined }`);
+    if (F.node._classInst) lines.push(`${IND}guard let jsThis = jsThisWk else { return JS.undefined }`);
     const own = declaredBindings(F).filter(b => !F.params.includes(b));
     const taken = new Set();
     F.params.forEach((p, i) => { if (p) { let nm = swiftName(p.name); let k = 2; while (taken.has(nm)) nm = swiftName(p.name).replace(/`/g, '') + '_' + k++; taken.add(nm); p.swift = nm; } });
@@ -1358,7 +1358,7 @@ function classValue(c) {
     if (unsup) return unsupported(c, `class ${c.id.name}: ${unsup === 'extends' ? 'extends' : (unsup.static ? 'static ' : '') + (unsup.kind || unsup.type)}`).code;
     thisDepth++;
     const saveDyn = thisDyn; thisDyn = false;
-    for (const m of c.body.body) if (m.value) { m.value._classMethod = true; if (m.kind === 'constructor') m.value._classCtor = true; }
+    for (const m of c.body.body) if (m.value) { m.value._classMethod = true; if (!m.static && m.kind !== 'constructor') m.value._classInst = true; }
     const lines = [`${IND}let jsThis = JSObject()`, `${IND}jsThis.cls = ${swiftStrLit(c.id.name)}`];
     if (c.body.body.some(m => !m.static && m.kind !== 'constructor')) lines.push(`${IND}weak var jsThisWk: JSObject? = jsThis`);
     let ctor = null;
