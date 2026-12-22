@@ -37,7 +37,8 @@ var jsImagesLoading = 0
 //   start on the main thread. Once painted with its logos in (e.ok), both canvases' pixels are written to the
 //   folder; the next time the same plane and airline are asked for, the canvases are filled from the file.
 // - the skin and fin painters (akSkinTex(cv), apTailTex(cv), ...) paint the plane's own livery (lvId of its kind)
-//   onto cv, or a new canvas: about 11 s again for the A330. Kept by painter and livery, when no image was loading.
+//   onto cv, or a new canvas: about 11 s again for the A330. Kept by painter and livery, when no image was loading
+//   and the canvas was new.
 // Each painting is the same every time for a build: the file name carries the build (CFBundleVersion), so a new build
 // paints afresh, and an older build's files are removed.
 enum JSLiveryCache {
@@ -124,14 +125,16 @@ enum JSLiveryCache {
         write(f, [e["skC"], e["tlC"]])
     }
 
-    // a skin or fin painter: args (cv, the livery's id)
+    // a skin or fin painter: args (cv, the livery's id). Only a painting onto a new canvas (cv not given): one onto a
+    // canvas painted before (a repaint, lvTexPaint's scratch) starts from what the last painting left set on its
+    // context, so it may differ (the A330's titles did)
     private static func paintLoad(_ name: String, _ a: [JS]) -> JS? {
-        guard a.count >= 2, let f = file(["p", name, a[1].s]), let cs = read(f, into: [a[0]]) else { return nil }
+        guard a.count >= 2, a[0].isNullish, let f = file(["p", name, a[1].s]), let cs = read(f, into: [a[0]]) else { return nil }
         hits += 1
         return cs[0]
     }
     private static func paintSave(_ name: String, _ a: [JS], _ r: JS) {
-        guard a.count >= 2, jsImagesLoading == 0, r.asObj != nil, let f = file(["p", name, a[1].s]) else { return }
+        guard a.count >= 2, a[0].isNullish, jsImagesLoading == 0, r.asObj != nil, let f = file(["p", name, a[1].s]) else { return }
         write(f, [r])
     }
 }
