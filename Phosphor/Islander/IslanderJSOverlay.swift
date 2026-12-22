@@ -118,6 +118,7 @@ extension IslanderJSHost {
         if u.black { let o = bl["style"]["opacity"]; u.blackOpacity = o.isNullish || o.s.isEmpty ? 1 : o.n; u.blackText = text(bl) }
         uiRefs = refs
         if u != ui { ui = u }
+        let moving = JSAnim.moving(); if moving != animOn { animOn = moving }
         syncHUD(covered: u.title || u.map)
     }
 
@@ -217,7 +218,7 @@ struct IslanderJSOverlay: View {
                 if !host.hud.isEmpty { JSHudView(host: host, size: geo.size, over: true) }
                 if u.title { IslanderJSTitle(host: host, u: u, size: geo.size) }
                 if u.black {
-                    TimelineView(.animation) { _ in
+                    TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !host.animOn)) { _ in
                     ZStack(alignment: .bottom) {
                         Color.black
                         if !u.blackText.isEmpty { Text(u.blackText).font(.system(size: 14, weight: .bold)).tracking(2.8).foregroundStyle(.white.opacity(0.75)).padding(.bottom, geo.size.height * 0.12) }
@@ -309,7 +310,9 @@ private struct IslanderJSTitle: View {
     @State private var drift = false
     private let green = Color(red: 0.435, green: 0.949, blue: 0.627)
     private let light = Color(red: 0.902, green: 0.933, blue: 0.953)
-    var body: some View { TimelineView(.animation) { _ in page } }
+    // redrawn each frame only while one of the page's animations runs (each redraw is the whole page, on the main
+    // thread the game also runs on: redrawing it all the time left little for the game and for touches)
+    var body: some View { TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !host.animOn)) { _ in page } }
     // the game's animation of one of the page's elements, now
     func anim(_ key: String) -> JSAnimated { JSAnimated(el: host.uiRefs[key], screen: size) }
     @ViewBuilder var page: some View {

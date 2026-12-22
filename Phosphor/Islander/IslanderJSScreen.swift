@@ -107,6 +107,7 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     @Published var miniImage: CGImage?
     @Published var mapImage: CGImage?
     var uiRefs: [String: JS] = [:]
+    @Published var animOn = false                      // a page animation is running: the title page redraws each frame (else not)
     @Published var hud: [HUDNode] = []               // the rest of the page's fixed HUD (JSPageHUD), drawn by JSHudView
     var hudRefs: [String: JS] = [:]
     var hudImages: [String: CGImage] = [:]           // its 2D canvases' pictures
