@@ -30,6 +30,21 @@ for root, _, files in os.walk(dd):
             print('priors:', os.path.join(root, f))
             # the folder's other files that are not one per source: where the record may be
             print('beside it:', ' '.join(sorted(x for x in os.listdir(root) if not x.startswith(('IslanderJS+',)) and not x.endswith(('.o', '.d', '.dia', '.swiftdeps', '.swiftconstvalues', '.bc')))[:60]))
+# the output file map: its "" entry names the module's own outputs, the build record among them (swift-dependencies
+# there is the record the driver reads to know what the last build saw); is each there?
+import json
+for root, _, files in os.walk(dd):
+    for f in files:
+        if f.endswith('-OutputFileMap.json'):
+            m = json.load(open(os.path.join(root, f)))
+            print('output file map:', os.path.join(root, f), len(m), 'entries')
+            for k, v in m.get('', {}).items():
+                print(f'  module {k}: {v}  exists={os.path.exists(v)}')
+                if os.path.exists(v) and k == 'swift-dependencies':
+                    print('   ', '\n    '.join(open(v, errors='replace').read().split('\n')[:10]))
+            for k, v in m.items():
+                if k.endswith(name):
+                    print(f'  {name}:', {a: (b, os.path.exists(b)) for a, b in v.items()})
 if os.path.exists(src):
     st = os.stat(src)
     print(f'{src} now: mtime {st.st_mtime:.0f} ({time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(st.st_mtime))} UTC)')

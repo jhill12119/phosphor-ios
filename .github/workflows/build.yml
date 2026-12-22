@@ -129,7 +129,7 @@ jobs:
         if: always()
         run: |
           python3 tools/ci/build_record.py build/dd Phosphor/Islander/IslanderJSScreen.swift > record-after.txt 2>&1 || true
-          grep -E 'remark: |^SwiftCompile |^SwiftDriver ' build.log 2>/dev/null | sed -E 's#/Users/runner/work/[^ ]*/##g' > driver-remarks.txt || true
+          grep -aiE 'remark: |^SwiftCompile |^SwiftDriver |incremental|build record|priors' build.log 2>/dev/null | sed -E 's#/Users/runner/work/[^ ]*/##g' > driver-remarks.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: driver-remarks, path: "driver-remarks.txt\nrecord-before.txt\nrecord-after.txt", retention-days: 3 }
