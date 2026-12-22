@@ -16,6 +16,7 @@ enum JSHost {
     private static var timers: [Int: DispatchWorkItem] = [:]
     private static var nextTimer = 1
     private static var rafs: [(Int, JS)] = []
+    static var rafCount: Int { rafs.count }
     private static var nextRaf = 1
     static var renderHook: ((JS, JS) -> Void)?
     static var metal: PHMetal?                    // the Metal engine, when there is one: it is told what geometry is dropped

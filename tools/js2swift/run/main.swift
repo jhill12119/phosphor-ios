@@ -301,6 +301,10 @@ if let n = parityFrames {
                     print(String(format: "fly: game second %.0f: %.0f ms real, cities %.0f (cache %.0f), errors %d, CITY_H %@, islands %@, genAt %.0f, now %.0f, player %.0f %.0f", sec, Date().timeIntervalSince(real) * 1000, city,
                                  game.cityCache["size"].n, errs() - e0, ph["core"]["CITY_H"].s, game.terr["islands"].isNullish ? "none" : "set", game.genAt, jsNow(),
                                  game.player["pos"][0.0].n, game.player["pos"][2.0].n))
+                    // the build frame's gates (frame(): live() = on() && terr && terrStage(); the engine tick stops while
+                    // the world map is open), and the frames queued: which one keeps genSync from running
+                    let wm = jsGlobal["wmapOpen"]
+                    print("fly:   mode \(game.mode.s), lastOn \(game.lastOn), terrStage \(game.terrStage().truthy), wmapOpen \(wm.asObj?.call != nil ? wm.call().truthy.description : "none"), rafs \(JSHost.rafCount)")
                     real = Date()
                 }
             }
