@@ -144,7 +144,13 @@ final class JSNums {
         out.isBuffer = isBuffer
         return out
     }
-    func set(_ src: JSNums, _ off: Double = 0) { for (i, v) in src.a.enumerated() { self[off + Double(i)] = v } }
+    // the offset as JS takes it (ToIntegerOrInfinity): left out it arrives as NaN, which is 0. Taken as NaN, every
+    // value went to no index, and the water's depth map (waterdepth.js: buf.set(job.out)) stayed all 0 m: the sea
+    // drawn as clear as at the beach everywhere
+    func set(_ src: JSNums, _ off: Double = 0) {
+        let o = off.isNaN ? 0 : off.rounded(.towardZero)
+        for (i, v) in src.a.enumerated() { self[o + Double(i)] = v }
+    }
 }
 
 // ---------------------------------------------------------------- this in plain functions
