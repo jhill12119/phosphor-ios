@@ -344,6 +344,16 @@ if let n = parityFrames {
             print(String(format: "fly: skin again: %.0f ms, %@ (painted fresh: %.0f ms), images loading %d, %d pixels, largest difference %.0f, sizes %@",
                          msA, fromDisk ? "from the disk" : "painted", msB, jsImagesLoading, pb.count / 4,
                          zip(pa, pb).reduce(0.0) { max($0, abs($1.0 - $1.1)) }, pa.count == pb.count && !pa.isEmpty ? "same" : "DIFFER"))
+            // where they differ (pixels over 24 apart and their box), and whether painting itself gives the same twice
+            func box(_ x: [Double], _ y: [Double], _ w: Int) -> String {
+                var n = 0, x0 = Int.max, y0 = Int.max, x1 = -1, y1 = -1
+                for i in stride(from: 0, to: min(x.count, y.count), by: 4) where (0..<4).contains(where: { abs(x[i + $0] - y[i + $0]) > 24 }) {
+                    n += 1; let px = (i / 4) % w, py = (i / 4) / w; x0 = min(x0, px); x1 = max(x1, px); y0 = min(y0, py); y1 = max(y1, py)
+                }
+                return n == 0 ? "none" : "\(n) pixels in x \(x0)-\(x1), y \(y0)-\(y1)"
+            }
+            let skC = (try? game.akSkinTex_hostBody(.undefined)) ?? .undefined, pc = pixels(skC), wB = jsInt(skB["width"].n)
+            print("fly: skin cached vs fresh: \(box(pa, pb, wB)); fresh vs fresh again: \(box(pb, pc, wB)); livery \(game.lvId(.str("a330")).s), badge \(game.AK_BADGE["complete"].truthy)")
         }
         // the KLM livery for the 747, as the app's choice would leave it (LV_FOR.b744 index of 'kl')
         game.lvCur["b744"] = .num(6)
