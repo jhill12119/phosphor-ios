@@ -19,6 +19,10 @@ on:
         description: Build a second time with nothing changed (a test of incremental builds; no cache in between)
         type: boolean
         default: false
+      plain:
+        description: With twice, both builds are xcodebuild build, not archive (a test; no .ipa comes out)
+        type: boolean
+        default: false
 jobs:
   ipa:
     runs-on: macos-15
@@ -99,7 +103,7 @@ jobs:
           cat record-before.txt
           set -o pipefail
           arch() { xcodebuild -project Phosphor.xcodeproj -scheme Phosphor -configuration Release \
-            -destination generic/platform=iOS -archivePath build/Phosphor.xcarchive -derivedDataPath build/dd archive \
+            -destination generic/platform=iOS -derivedDataPath build/dd ${{ (inputs.twice && inputs.plain) && 'build' || '-archivePath build/Phosphor.xcarchive archive' }} \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_SHA" \
             OTHER_CODE_SIGN_FLAGS="--keychain $KC" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             OTHER_SWIFT_FLAGS='$(inherited) -driver-show-incremental -driver-show-job-lifecycle' SWIFT_ENABLE_EXPLICIT_MODULES=NO \
@@ -120,6 +124,7 @@ jobs:
           # each kind of remark once with its count (file names left out), then the lines that give a reason
           grep -hoE 'remark: [^/]*' build.log | sed -E 's/[A-Za-z0-9_+.-]+\.(swift|o|swiftdeps|priors).*//' | sort | uniq -c | sort -rn | head -30 || true
           grep -hE 'remark: .*(disabled|because|changed|newer|missing|Scheduling|Queuing|Skipping|Starting)' build.log | sed -E 's#/Users/runner/work/[^ ]*/##g' | head -20 || true
+          ${{ (inputs.twice && inputs.plain) && 'exit 0' || 'true' }}   # plain: no archive to export
           /usr/libexec/PlistBuddy -c "Clear dict" \
             -c "Add :method string $M" -c "Add :teamID string Y25R377MRS" \
             -c "Add :signingStyle string manual" -c "Add :signingCertificate string $SIGN_SHA" \
