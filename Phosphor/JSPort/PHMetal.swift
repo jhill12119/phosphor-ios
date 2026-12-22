@@ -48,7 +48,7 @@ final class PHMetal {
         var pos: MTLBuffer?, nor: MTLBuffer?, uv: MTLBuffer?, col: MTLBuffer?, idx: MTLBuffer?, inst: MTLBuffer?
         var count = 0, indexed = false, instN = 0
     }
-    private var geos: [ObjectIdentifier: GeoGPU] = [:]
+    private var geos: [ObjectIdentifier: GeoGPU] = [:]   // by geometry object; purge() drops those whose object is gone
     private var skyRefl = false
     // the sun's shadow maps (phosphor.js _renderShadowMap): the wide one and the near one, drawn before each frame
     private var shPipe: MTLRenderPipelineState?, shInstPipe: MTLRenderPipelineState?
@@ -173,9 +173,17 @@ final class PHMetal {
         let inst = PHMetal.floats(geo["inst"])
         if !inst.isEmpty { g.inst = buffer(inst); g.instN = inst.count / 8 }
         geos[key] = g
+        // the buffers of geometry the game let go (its object gone): freed. Before, they were kept for good, and as
+        // the world was rebuilt around the player the app grew until iOS ended it (Van: 5108 MB, 4 memory warnings)
+        geoMade += 1; if geoMade % 64 == 0 { purge() }
         return g
     }
     func drop(_ geo: JS) { if case .obj(let o) = geo { geos[ObjectIdentifier(o)] = nil } }
+    private var geoMade = 0
+    func purge() {
+        geos = geos.filter { $0.value.owner != nil }
+        texs = texs.filter { $0.value.o != nil }
+    }
 
     // ------------------------------------------------------------------ a frame
     // a water material, as phosphor.js decides its water path (uHQWater / doRefract)

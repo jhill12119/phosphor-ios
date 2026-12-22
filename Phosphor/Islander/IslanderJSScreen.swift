@@ -170,6 +170,7 @@ final class IslanderJSHost: ObservableObject, PlayInput {
         }
         watchers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
             IslanderJSHost.memWarnings += 1; UserDefaults.standard.set(IslanderJSHost.memWarnings, forKey: "ijs_mem_warn")
+            JSHost.metal?.purge()
         })
         // in the background iOS may end the app at any time: that is no fault, so it does not count as one
         watchers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in IslanderJSHost.endedCleanly() })

@@ -142,10 +142,18 @@ extension IslanderJSHost {
     }
     // a touch on one of them, as a browser on a touch screen sends it: pointer and touch events down and up, then
     // (unless a touch handler prevented it) mouse down and up and a click
-    func press(_ key: String, _ down: Bool) {
+    // down true, up false, nil a move; at: where in the element (0 to 1 across and down), placed in the rect the
+    // game is told it has, so its own reading of clientX and clientY against getBoundingClientRect lands there
+    func press(_ key: String, _ down: Bool?, at f: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
         guard let e = hudRefs[key], !e.isNullish else { return }
-        let p: [(String, JS)] = [("pointerId", 1), ("pointerType", "touch"), ("isPrimary", true), ("button", 0), ("buttons", .num(down ? 1 : 0)),
-                                 ("clientX", 0), ("clientY", 0), ("touches", .array([])), ("changedTouches", .array([]))]
+        let r = e.method("getBoundingClientRect")
+        let x = r["left"].n + Double(f.x) * r["width"].n, y = r["top"].n + Double(f.y) * r["height"].n
+        let p: [(String, JS)] = [("pointerId", 1), ("pointerType", "touch"), ("isPrimary", true), ("button", 0), ("buttons", .num(down == false ? 0 : 1)),
+                                 ("clientX", .num(x)), ("clientY", .num(y)), ("touches", .array([])), ("changedTouches", .array([]))]
+        guard let down else {
+            JSHost.fire(e, "pointermove", p); JSHost.fire(e, "touchmove", p)
+            hudSync = 0; syncUI(); return
+        }
         if down {
             JSHost.fire(e, "pointerdown", p)
             hudTouchPrevented = JSHost.fire(e, "touchstart", p)["defaultPrevented"].truthy
@@ -517,6 +525,11 @@ struct JSHudNode: View {
     var w: Double? = nil, h: Double? = nil
     let screen: CGSize
     @State private var down = false
+    @State private var size = CGSize.zero          // its size on screen: where in it a touch is, for the game's own reading
+    private func frac(_ p: CGPoint) -> CGPoint {
+        guard size.width > 0, size.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        return CGPoint(x: min(max(p.x / size.width, 0), 1), y: min(max(p.y / size.height, 0), 1))
+    }
 
     var body: some View {
         let c = n.css, f = n.font, em = f.size
@@ -553,9 +566,16 @@ struct JSHudNode: View {
                 .shadow(color: .black.opacity(shadow ? 0.35 : 0), radius: shadow ? 5 : 0, y: shadow ? 2 : 0)
                 .opacity(Double(c["opacity"] ?? "") ?? 1)
                 .modifier(JSHudTapShape(on: n.tap, shape: shape))
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                // down, each move, and up where the finger is: the thrust lever reads the touch's height on it
+                // (Van: "can only be brought up to max power"; every touch came at 0, 0, which is the top: full)
                 .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { _ in if n.tap && !down { down = true; host.press(n.key, true) } }
-                    .onEnded { _ in if n.tap { down = false; host.press(n.key, false) } }, including: n.tap ? .all : .subviews)
+                    .onChanged { v in
+                        guard n.tap else { return }
+                        let f = frac(v.location)
+                        if !down { down = true; host.press(n.key, true, at: f) } else { host.press(n.key, nil, at: f) }
+                    }
+                    .onEnded { v in if n.tap { down = false; host.press(n.key, false, at: frac(v.location)) } }, including: n.tap ? .all : .subviews)
                 .allowsHitTesting(tappable)
         )
     }
