@@ -89,6 +89,10 @@ jobs:
           # each airliner's model: what it costs in memory here (Van: 5 GB on taking a KLM 747)
           MEM_PLANES=1 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 600 ./islander-o 0 > mem-swift.txt 2>&1; echo "exit $?" >> mem-swift.txt
           grep -E '^mem:|^exit' mem-swift.txt || tail -20 mem-swift.txt
+          # what is never freed: macOS leaks with the allocation stacks, summed by the first game function on each stack
+          MEM_LEAKS=1 MallocStackLogging=1 MEM_PLANES=1 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 1500 ./islander-o 0 > leak-swift.txt 2>&1; echo "exit $?" >> leak-swift.txt
+          grep -E '^mem:|^exit' leak-swift.txt || tail -20 leak-swift.txt
+          test -f leaks.txt && python3 tools/ci/leaks_summary.py leaks.txt || true
           echo '---- swift play'; grep -E '^(query|app play|play|hud|map|workers|touch):|^exit' play-swift.txt || true
           echo '---- web play'; grep -E '^(play|hud|map):|^exit' play-web.txt || true
       - name: Compare

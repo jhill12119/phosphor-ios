@@ -278,6 +278,18 @@ if let n = parityFrames {
             repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.005)); jsDrainMicrotasks() } while JSHost.inFlight > 0 && Date() < until }
         line("120 frames later")
         shot?("mem-after"); line("one frame drawn")
+        // MEM_LEAKS: what is unreachable now and never freed (loops Swift's reference counting keeps): macOS's leaks,
+        // with the allocations' stacks when MallocStackLogging is on, into leaks.txt
+        #if os(macOS)
+        if env["MEM_LEAKS"] != nil {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/leaks")
+            p.arguments = [String(ProcessInfo.processInfo.processIdentifier)]
+            FileManager.default.createFile(atPath: "leaks.txt", contents: nil)
+            if let h = FileHandle(forWritingAtPath: "leaks.txt") { p.standardOutput = h; p.standardError = h }
+            do { try p.run(); p.waitUntilExit() } catch { print("mem: leaks did not run: \(error)") }
+            line("after leaks")
+        }
+        #endif
     }
     withExtendedLifetime(game) {}
     exit(0)
