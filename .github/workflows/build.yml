@@ -15,6 +15,10 @@ on:
         description: Include the translated web Islander (a test, switched on from the Islander tile's long-press menu)
         type: boolean
         default: true
+      twice:
+        description: Build a second time with nothing changed (a test of incremental builds; no cache in between)
+        type: boolean
+        default: false
 jobs:
   ipa:
     runs-on: macos-15
@@ -94,15 +98,24 @@ jobs:
           python3 tools/ci/build_record.py build/dd Phosphor/Islander/IslanderJSScreen.swift > record-before.txt 2>&1 || true
           cat record-before.txt
           set -o pipefail
-          xcodebuild -project Phosphor.xcodeproj -scheme Phosphor -configuration Release \
+          arch() { xcodebuild -project Phosphor.xcodeproj -scheme Phosphor -configuration Release \
             -destination generic/platform=iOS -archivePath build/Phosphor.xcarchive -derivedDataPath build/dd archive \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_SHA" \
             OTHER_CODE_SIGN_FLAGS="--keychain $KC" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             OTHER_SWIFT_FLAGS='$(inherited) -driver-show-incremental -driver-show-job-lifecycle' SWIFT_ENABLE_EXPLICIT_MODULES=NO \
-            ${{ inputs.translated && 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=ISLANDER_JS SWIFT_COMPILATION_MODE=singlefile' || '' }} > build.log 2>&1 \
+            ${{ inputs.translated && 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=ISLANDER_JS SWIFT_COMPILATION_MODE=singlefile' || '' }}; }
+          arch > build.log 2>&1 \
             || { echo "---- errors"; grep -E ': error: ' build.log | sort -u | head -80; echo "---- end of the log"; tail -40 build.log; exit 1; }
           tail -20 build.log
           echo "Swift files compiled this build: $(grep -cE '^SwiftCompile ' build.log)"
+          if [ "${{ inputs.twice }}" = true ]; then
+            # the same build again in this job: nothing restored, nothing stamped. All files again means the driver,
+            # not the cache, throws the last build away
+            python3 tools/ci/build_record.py build/dd Phosphor/Islander/IslanderJSScreen.swift > record-mid.txt 2>&1 || true
+            start=$(date +%s); arch > build2.log 2>&1 || tail -30 build2.log
+            echo "second build: $(( $(date +%s) - start )) s, Swift files compiled: $(grep -cE '^SwiftCompile ' build2.log)"
+            grep -aiE 'remark: ' build2.log | grep -av 'Adding {compile\|Reading dependencies' | sed -E 's#/Users/runner/work/[^ ]*/##g' | sort | uniq -c | sort -rn | head -30 | cut -c1-300
+          fi
           # the Swift driver's reasons (-driver-show-incremental): why it compiled what it did
           # each kind of remark once with its count (file names left out), then the lines that give a reason
           grep -hoE 'remark: [^/]*' build.log | sed -E 's/[A-Za-z0-9_+.-]+\.(swift|o|swiftdeps|priors).*//' | sort | uniq -c | sort -rn | head -30 || true
@@ -132,7 +145,7 @@ jobs:
           grep -aiE 'remark: |^SwiftCompile |^SwiftDriver |incremental|build record|priors' build.log 2>/dev/null | sed -E 's#/Users/runner/work/[^ ]*/##g' > driver-remarks.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: driver-remarks, path: "driver-remarks.txt\nrecord-before.txt\nrecord-after.txt", retention-days: 3 }
+        with: { name: driver-remarks, path: "driver-remarks.txt\nrecord-before.txt\nrecord-mid.txt\nrecord-after.txt\nbuild2.log", retention-days: 3 }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.store && 'Phosphor-store-ipa' || 'Phosphor-ipa' }}
