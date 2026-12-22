@@ -26,6 +26,7 @@ struct IslanderJSUI: Equatable {
     var bart: [JSBtn] = [], bartValue = "", rpText = "", r0 = true, r1 = false
     var pickH = "", pickP = "", cards: [JSBtn] = [], det: [JSBtn] = [], detText = "", pplay = false
     var black = false, blackOpacity = 0.0, blackText = ""
+    var blackStep = "", blackBar: Double?             // the loading bar (ttStep): what the game is doing, how far along (0 to 1)
     var bg: String?
 }
 
@@ -119,7 +120,16 @@ extension IslanderJSHost {
         }
         let bl = byId("ttBlack"); refs["black"] = bl
         u.black = disp(bl) == "block"
-        if u.black { let o = bl["style"]["opacity"]; u.blackOpacity = o.isNullish || o.s.isEmpty ? 1 : o.n; u.blackText = text(bl) }
+        if u.black {
+            let o = bl["style"]["opacity"]; u.blackOpacity = o.isNullish || o.s.isEmpty ? 1 : o.n
+            let line = q(bl, "span"); u.blackText = line.isNullish ? text(bl) : text(line)
+            let bar = byId("ttBar"), step = byId("ttStep")
+            if !bar.isNullish && !step.isNullish {
+                u.blackStep = text(step)
+                let w = bar["firstChild"].isNullish ? "" : bar["firstChild"]["style"]["width"].s
+                u.blackBar = Double(w.replacingOccurrences(of: "%", with: "")).map { max(0, min(1, $0 / 100)) } ?? 0
+            }
+        }
         uiRefs = refs
         if u != ui { ui = u }
         syncHUD(covered: u.title || u.map)
@@ -224,7 +234,17 @@ struct IslanderJSOverlay: View {
                     let _ = host.animTick
                     ZStack(alignment: .bottom) {
                         Color.black
-                        if !u.blackText.isEmpty { Text(u.blackText).font(.system(size: 14, weight: .bold)).tracking(2.8).foregroundStyle(.white.opacity(0.75)).padding(.bottom, geo.size.height * 0.12) }
+                        VStack(spacing: 0) {
+                            if !u.blackText.isEmpty { Text(u.blackText).font(.system(size: 14, weight: .bold)).tracking(2.8).foregroundStyle(.white.opacity(0.75)) }
+                            if let f = u.blackBar {
+                                let w = min(320, geo.size.width * 0.7)
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(.white.opacity(0.18))
+                                    Capsule().fill(.white.opacity(0.85)).frame(width: w * f)
+                                }.frame(width: w, height: 4).padding(.top, 10).animation(.linear(duration: 0.3), value: f)
+                                Text(u.blackStep).font(.system(size: 12, weight: .semibold)).tracking(0.7).foregroundStyle(.white.opacity(0.6)).padding(.top, 10)
+                            }
+                        }.padding(.bottom, max(0, geo.size.height * 0.12 - (u.blackBar == nil ? 0 : 50)))
                     }.opacity(JSAnim.look(host.uiRefs["black"] ?? .null).opacity ?? u.blackOpacity).allowsHitTesting(false)
                 }
                 if u.map { IslanderJSMap(host: host, u: u, size: geo.size) }
