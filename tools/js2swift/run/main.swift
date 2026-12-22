@@ -105,6 +105,7 @@ let t0 = Date()
 // the livery cache in a fresh folder of its own (the fly check below writes, then reads, it)
 let lvDir = FileManager.default.temporaryDirectory.appendingPathComponent("lv-\(ProcessInfo.processInfo.processIdentifier)")
 JSLiveryCache.install(dir: lvDir)
+JSLiveryCache.keepWritten = true
 let game = IslanderJS()
 print("loaded: \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
 if let n = parityFrames {
@@ -353,6 +354,11 @@ if let n = parityFrames {
                 return n == 0 ? "none" : "\(n) pixels in x \(x0)-\(x1), y \(y0)-\(y1)"
             }
             let skC = (try? game.akSkinTex_hostBody(.undefined)) ?? .undefined, pc = pixels(skC), wB = jsInt(skB["width"].n)
+            // the A330 skin's file, each time it was written: the first painting of the session against the later ones
+            for (n, ds) in JSLiveryCache.written where n.contains("akSkinTex") {
+                let px = ds.map { d in d.dropFirst(12).map(Double.init) }
+                print("fly: skin file \(n): written \(ds.count) times; first vs fresh now: \(box(px[0], pb, wB)); last vs fresh now: \(box(px[px.count - 1], pb, wB)); first vs cached: \(box(px[0], pa, wB))")
+            }
             print("fly: skin cached vs fresh: \(box(pa, pb, wB)); fresh vs fresh again: \(box(pb, pc, wB)); livery \(game.lvId(.str("a330")).s), badge \(game.AK_BADGE["complete"].truthy)")
         }
         // the KLM livery for the 747, as the app's choice would leave it (LV_FOR.b744 index of 'kl')

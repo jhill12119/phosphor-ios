@@ -45,6 +45,8 @@ enum JSLiveryCache {
     static var dir: URL?
     private static var served = Set<ObjectIdentifier>()       // e objects filled from the disk (nothing to write back)
     static var hits = 0, writes = 0
+    static var keepWritten = false                            // the harness: every file's writes kept (written), to compare
+    static var written: [String: [Data]] = [:] { didSet { if !keepWritten && !written.isEmpty { written = [:] } } }
 
     static func install(dir d: URL) {
         let fm = FileManager.default
@@ -104,7 +106,7 @@ enum JSLiveryCache {
             put(w); put(h)
             out.append(contentsOf: px.a.map { UInt8(max(0, min(255, $0))) })
         }
-        if (try? out.write(to: f, options: .atomic)) != nil { writes += 1 }
+        if (try? out.write(to: f, options: .atomic)) != nil { writes += 1; written[f.lastPathComponent, default: []].append(out) }
     }
 
     // lvTexPaint(kind, id, e)
