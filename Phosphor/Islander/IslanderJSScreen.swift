@@ -135,6 +135,7 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     // Van: under load the world vanishes and only the ocean draws. What the terrain is doing then: its pieces drawn of
     // those it has, how many are in the scene, the ground and the player's and camera's heights, and the errors thrown
     private func worldLine() -> String {
+        jsInHost += 1; defer { jsInHost -= 1 }     // a readout: what it reads must not leave the game an error
         guard let g = IslanderJSGame.game, g.terr.truthy else { return "terrain: none" }
         let st = g.terrStats, o = g.terr["origin"]
         var inScene = 0

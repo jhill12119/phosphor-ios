@@ -51,6 +51,7 @@ enum JSPageHUD {
 
     // the elements the game shows at fixed places, front last; skip: ids and classes the app draws itself
     static func build(skipIds: Set<String>, skipClasses: Set<String>, refs: inout [String: JS], limit: Int = 600) -> [HUDNode] {
+        jsInHost += 1; defer { jsInHost -= 1 }     // the app reading the page (see syncUI)
         var roots: [(z: Double, n: HUDNode)] = [], count = 0
         let body = jsGlobal["document"]["body"]
         func kids(_ e: JSObject) -> [JSObject] { if case .arr(let l) = e["children"] { return l.a.compactMap { $0.asObj } }; return [] }

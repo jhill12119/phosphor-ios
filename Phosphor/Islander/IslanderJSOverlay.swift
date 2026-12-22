@@ -36,6 +36,10 @@ extension IslanderJSHost {
 
     // what the page shows now; the pictures of the two map canvases when they changed
     func syncUI() {
+        // the app reading the page, not the program: a missing element's text reads as nothing. (Without this a read
+        // of one, q(tt, "h1") while the title page is gone, left a TypeError pending that the game's next code then
+        // threw as its own: Van's errors climbing while the plane loads, "reading 'textContent'")
+        jsInHost += 1; defer { jsInHost -= 1 }
         let d = jsGlobal["document"]
         func byId(_ id: String) -> JS { d.method("getElementById", .str(id)) }
         func q(_ r: JS, _ s: String) -> JS { r.isNullish ? .null : r.method("querySelector", .str(s)) }

@@ -40,6 +40,7 @@ enum JSHost {
     }
     static func frame(now: Double) {
         let due = rafs; rafs = []
+        jsReportPending()   // an error left by Swift outside any callback is reported here, not thrown in the game's frame
         for (_, f) in due { f.call(.num(now)); jsReportPending() }
     }
 
@@ -805,7 +806,7 @@ enum JSHost {
             let id = nextTimer; nextTimer += 1
             let f = arg(a, 0), rest = Array(a.dropFirst(2))
             if let c = jsClock { vtimers.append((id, c + max(0, arg(a, 1).n.isNaN ? 0 : arg(a, 1).n), f, rest, nil)); return .num(Double(id)) }
-            let w = DispatchWorkItem { timers[id] = nil; if f.asObj?.call != nil { f.callArgs(rest); jsReportPending() } }
+            let w = DispatchWorkItem { timers[id] = nil; jsReportPending(); if f.asObj?.call != nil { f.callArgs(rest); jsReportPending() } }
             timers[id] = w
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0, arg(a, 1).n.isNaN ? 0 : arg(a, 1).n) / 1000, execute: w)
             return .num(Double(id))
@@ -815,7 +816,7 @@ enum JSHost {
             let f = arg(a, 0), ms = max(4, arg(a, 1).n.isNaN ? 4 : arg(a, 1).n)
             if let c = jsClock { vtimers.append((id, c + ms, f, Array(a.dropFirst(2)), ms)); return .num(Double(id)) }
             func schedule() {
-                let w = DispatchWorkItem { guard timers[id] != nil else { return }; f.call(); jsReportPending(); schedule() }
+                let w = DispatchWorkItem { guard timers[id] != nil else { return }; jsReportPending(); f.call(); jsReportPending(); schedule() }
                 timers[id] = w
                 DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000, execute: w)
             }
