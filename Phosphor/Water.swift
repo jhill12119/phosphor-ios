@@ -90,7 +90,7 @@ final class WaterPasses {
     func begin(_ pass: MTLRenderPassDescriptor, _ cmd: MTLCommandBuffer, grabs: Int) -> MTLRenderCommandEncoder {
         base = pass; first = true
         let enc = cmd.makeRenderCommandEncoder(descriptor: piece(last: grabs == 0))!
-        ShadowSlots.off(enc, dev)
+        ShadowSlots.off(enc, dev); VertexColor.white(enc)
         return enc
     }
 
@@ -101,7 +101,7 @@ final class WaterPasses {
             b.copy(from: tex, to: g); b.endEncoding()
         }
         let enc = cmd.makeRenderCommandEncoder(descriptor: piece(last: last))!
-        ShadowSlots.off(enc, dev)
+        ShadowSlots.off(enc, dev); VertexColor.white(enc)
         return enc
     }
 }
@@ -164,4 +164,26 @@ func mirrorCamera(view: simd_float4x4, eye: SIMD3<Float>, n nIn: SIMD3<Float>, c
     let d = simd_dot(eye - c, n)
     let side: Float = simd_dot(eye, n) - pd >= 0 ? 1 : -1
     return (view * R, eye - 2 * d * n, SIMD4(n * side, -pd * side + 0.05))
+}
+
+// the one vertex color this player's meshes draw with (meshVS attribute 3): white, all the material's own color and map
+enum VertexColor {
+    static let index = 6
+    // this player's vertices (position, normal, uv, 32 bytes) and meshVS's vertex color (attribute 3, the translated
+    // game's area colors): none in its meshes, so one white for every vertex (constant step), which leaves its colors as
+    // they were. Without attribute 3 the mesh pipelines are not made and nothing draws (regular projects went black)
+    static func descriptor() -> MTLVertexDescriptor {
+        let vd = MTLVertexDescriptor()
+        vd.attributes[0].format = .float3; vd.attributes[0].offset = 0; vd.attributes[0].bufferIndex = 0
+        vd.attributes[1].format = .float3; vd.attributes[1].offset = 12; vd.attributes[1].bufferIndex = 0
+        vd.attributes[2].format = .float2; vd.attributes[2].offset = 24; vd.attributes[2].bufferIndex = 0
+        vd.layouts[0].stride = 32
+        vd.attributes[3].format = .float4; vd.attributes[3].offset = 0; vd.attributes[3].bufferIndex = index
+        vd.layouts[index].stride = 16; vd.layouts[index].stepFunction = .constant; vd.layouts[index].stepRate = 0
+        return vd
+    }
+    static func white(_ enc: MTLRenderCommandEncoder) {
+        var c = SIMD4<Float>(1, 1, 1, 1)
+        enc.setVertexBytes(&c, length: 16, index: index)
+    }
 }

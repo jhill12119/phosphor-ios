@@ -44,6 +44,22 @@ var gpuMs: ((Int) -> [Double])?           // the last frame encoded n times: eac
 if let dev = MTLCreateSystemDefaultDevice(), let src = try? String(contentsOfFile: "Phosphor/Shaders.metal", encoding: .utf8) {
     do {
         let lib = try dev.makeLibrary(source: src, options: nil)
+        // the regular projects' player (Renderer.swift) makes its pipelines from the same shaders and its own vertex
+        // layout (VertexColor.descriptor): one that cannot be made draws nothing
+        for (vs, fs) in [("meshVS", "meshFS"), ("waterVS", "waterFS")] {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = lib.makeFunction(name: vs); d.fragmentFunction = lib.makeFunction(name: fs)
+            d.vertexDescriptor = VertexColor.descriptor(); d.colorAttachments[0].pixelFormat = .bgra8Unorm; d.depthAttachmentPixelFormat = .depth32Float
+            do { _ = try dev.makeRenderPipelineState(descriptor: d); print("native: pipeline \(vs)/\(fs) made") }
+            catch { print("native: pipeline FAILED \(vs)/\(fs): \(error)") }
+        }
+        // the layout as it was before attribute 3 (the cause of the black screen), to show the shaders still need it
+        do {
+            let d = MTLRenderPipelineDescriptor(), vd = VertexColor.descriptor(); vd.attributes[3].format = .invalid
+            d.vertexFunction = lib.makeFunction(name: "meshVS"); d.fragmentFunction = lib.makeFunction(name: "meshFS")
+            d.vertexDescriptor = vd; d.colorAttachments[0].pixelFormat = .bgra8Unorm; d.depthAttachmentPixelFormat = .depth32Float
+            _ = try dev.makeRenderPipelineState(descriptor: d); print("native: without attribute 3 the pipeline is made too")
+        } catch { print("native: without attribute 3: \(String(describing: error).prefix(160))") }
         if let r = PHMetal(device: dev, library: lib, color: .bgra8Unorm, depth: .depth32Float, samples: 1,
                            terrainTextures: URL(fileURLWithPath: "Phosphor/Resources/terrain")) {
             JSHost.metal = r

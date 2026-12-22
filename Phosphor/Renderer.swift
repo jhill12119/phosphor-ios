@@ -116,11 +116,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.dev = dev; queue = q
         materials = MaterialStore(device: dev, token: token)
 
-        let vd = MTLVertexDescriptor()
-        vd.attributes[0].format = .float3; vd.attributes[0].offset = 0; vd.attributes[0].bufferIndex = 0
-        vd.attributes[1].format = .float3; vd.attributes[1].offset = 12; vd.attributes[1].bufferIndex = 0
-        vd.attributes[2].format = .float2; vd.attributes[2].offset = 24; vd.attributes[2].bufferIndex = 0
-        vd.layouts[0].stride = 32
+        let vd = VertexColor.descriptor()
 
         func pipe(_ vs: String, _ fs: String, blend: Bool, verts: MTLVertexDescriptor?) -> MTLRenderPipelineState? {
             let d = MTLRenderPipelineDescriptor()
@@ -303,7 +299,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
             p.depthAttachment.texture = depth; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 1; p.depthAttachment.storeAction = .dontCare
             guard let enc = cmd.makeRenderCommandEncoder(descriptor: p) else { continue }
-            ShadowSlots.off(enc, enc.device)
+            ShadowSlots.off(enc, enc.device); VertexColor.white(enc)
             drawWorld(game, enc, F, meye, tileBuf, &tileUsed, mirrored: true)
             enc.endEncoding()
         }

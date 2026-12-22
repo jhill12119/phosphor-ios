@@ -101,6 +101,9 @@ jobs:
           echo '---- swift play'; grep -E '^(query|app play|play|hud|map|workers|touch):|^exit' play-swift.txt || true
           echo '---- web play'; grep -E '^(play|hud|map):|^exit' play-web.txt || true
           # the plane load must finish: a failed or unfinished fly fails the check (it once passed with the fly failed)
+          # the regular projects' player: its Metal pipelines must be made (a missing vertex attribute drew nothing)
+          grep -hE '^native:' mem-swift.txt 2>/dev/null | sort -u
+          if grep -qE '^native: pipeline FAILED' mem-swift.txt 2>/dev/null; then echo "::error::$(grep -m1 -E '^native: pipeline FAILED' mem-swift.txt | cut -c1-200)"; exit 1; fi
           if grep -qE '^fly: (failed|NOT done|NO PLANE)' mem-swift.txt 2>/dev/null; then echo "::error::fly check: $(grep -m1 -E '^fly: (failed|NOT done|NO PLANE)' mem-swift.txt)"; exit 1; fi
       - name: Compare
         if: always() && inputs.parity
