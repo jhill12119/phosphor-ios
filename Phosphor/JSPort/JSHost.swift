@@ -871,7 +871,9 @@ enum JSHost {
             o.defineSetter("src", fn { [weak o] a in
                 cur = arg(a, 0); let url = cur.s
                 guard url.hasPrefix("data:") else { return .undefined }
+                jsImagesLoading += 1
                 _ = jsGlobal["setTimeout"].call(fn { _ in
+                    jsImagesLoading -= 1
                     guard let o, let img = JSCanvas.loadImage(o, url) else { return .undefined }
                     let w = JS.num(Double(img.width)), h = JS.num(Double(img.height))
                     o["complete"] = true; o["naturalWidth"] = w; o["naturalHeight"] = h; o["width"] = w; o["height"] = h

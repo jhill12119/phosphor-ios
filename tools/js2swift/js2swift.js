@@ -1181,7 +1181,42 @@ function hostHookLines(F, ind) {
     const args = F.params.map(p => p ? conv({ code: bindingName(p), t: fin(p.tv.t) }, T.js) : 'JS.undefined').join(', ');
     return [`${ind}if jsHostHook("${nm}", [${args}]) { return }`, `${ind}defer { jsHostHookAfter("${nm}", [${args}]) }`];
 }
+// a plane's skin and fin painters (apSkinTex, akTailTex, ...): what each paints is the same for a build and the
+// livery it paints (lvId of its kind, the one lvGet it reads), so the host may hand back a canvas it kept (on the
+// disk, JSLiveryCache) instead of painting. Emitted as the function, which asks the host first and tells it what
+// the body painted, around the body (name_hostBody)
+const HOST_VALUE_HOOK = /^[a-z]{2}(Skin|Tail)Tex$/;
+function hostValueHookKind(F) {
+    const kinds = new Set(), seen = new Set();
+    (function walk(n) {
+        if (!n || typeof n !== 'object' || seen.has(n)) return;
+        seen.add(n);
+        if (Array.isArray(n)) { n.forEach(walk); return; }
+        if (typeof n.type !== 'string') return;
+        if (n.type === 'CallExpression' && n.callee && n.callee.type === 'Identifier' && n.callee.name === 'lvGet' && n.arguments.length === 1 && n.arguments[0].type === 'Literal' && typeof n.arguments[0].value === 'string') kinds.add(n.arguments[0].value);
+        for (const k in n) if (k !== 'parent' && k !== 'tv' && n[k] && typeof n[k] === 'object') walk(n[k]);
+    })(F.node.body);
+    return kinds.size === 1 ? [...kinds][0] : null;
+}
+function hostValueHook(F, name, ind) {
+    const nm = F.node.id && F.node.id.name;
+    if (!nm || name !== nm || !HOST_VALUE_HOOK.test(nm) || F.node.async || !F.hasReturnValue || swiftType(fin(F.ret.t)) !== 'JS') return null;
+    const kind = hostValueHookKind(F);
+    if (!kind) throw new Error('js2swift: a skin or fin painter that reads no one livery kind: ' + nm);
+    const args = F.params.map(p => p ? conv({ code: bindingName(p), t: fin(p.tv.t) }, T.js) : 'JS.undefined').join(', ');
+    const call = F.params.map((p, i) => p ? bindingName(p) : `p${i}`).join(', '), t = F.mayThrow ? 'try ' : '', I2 = ind + IND;
+    return [`${ind}${signature(F, name)} {`,
+        `${I2}let hk: [JS] = [${args}${args ? ', ' : ''}lvId(.str(${JSON.stringify(kind)}))]`,
+        `${I2}if let r = jsHostHookValue("${nm}", hk) { return r }`,
+        `${I2}let r = ${t}${nm}_hostBody(${call})`,
+        `${I2}jsHostHookResult("${nm}", hk, r)`,
+        `${I2}return r`,
+        `${ind}}`,
+        ...funcDecl1(F, nm + '_hostBody', ind)];
+}
 function funcDecl1(F, name, ind) {
+    const hv = hostValueHook(F, name, ind);
+    if (hv) return hv;
     const out = [`${ind}${signature(F, name)} {`, ...hostHookLines(F, ind + IND)];
     if (F.node.async) {
         // the body runs as a task on the main actor; the caller gets its promise at once

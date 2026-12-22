@@ -332,6 +332,18 @@ if let n = parityFrames {
                              Date().timeIntervalSince(tl) * 1000, JSLiveryCache.hits > h0 ? "from the disk" : "painted", JSLiveryCache.writes,
                              sk1.count / 4, diff, sk0.count == sk1.count && tl0.count == tl1.count ? "same" : "DIFFER"))
             } else { print("fly: livery again: no A330 texture was kept (key \(key.s))") }
+            // the A330's own skin painter (akSkinTex, through akShared at the start) again: from the disk, and the
+            // same pixels as a fresh painting (its body, not the cache)
+            let ts = Date(), h1 = JSLiveryCache.hits
+            let skA = (try? game.akSkinTex(.undefined)) ?? .undefined
+            let msA = Date().timeIntervalSince(ts) * 1000, fromDisk = JSLiveryCache.hits > h1
+            let tp = Date()
+            let skB = (try? game.akSkinTex_hostBody(.undefined)) ?? .undefined
+            let msB = Date().timeIntervalSince(tp) * 1000
+            let pa = pixels(skA), pb = pixels(skB)
+            print(String(format: "fly: skin again: %.0f ms, %@ (painted fresh: %.0f ms), images loading %d, %d pixels, largest difference %.0f, sizes %@",
+                         msA, fromDisk ? "from the disk" : "painted", msB, jsImagesLoading, pb.count / 4,
+                         zip(pa, pb).reduce(0.0) { max($0, abs($1.0 - $1.1)) }, pa.count == pb.count && !pa.isEmpty ? "same" : "DIFFER"))
         }
         // the KLM livery for the 747, as the app's choice would leave it (LV_FOR.b744 index of 'kl')
         game.lvCur["b744"] = .num(6)
