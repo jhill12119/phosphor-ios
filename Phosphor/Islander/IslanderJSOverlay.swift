@@ -312,7 +312,7 @@ private struct IslanderJSTitle: View {
     var body: some View { TimelineView(.animation) { _ in page } }
     // the game's animation of one of the page's elements, now
     func anim(_ key: String) -> JSAnimated { JSAnimated(el: host.uiRefs[key], screen: size) }
-    var page: some View {
+    @ViewBuilder var page: some View {
         let pad = min(110, max(24, size.width * 0.07))
         ZStack(alignment: .topLeading) {
             Color(red: 0.043, green: 0.102, blue: 0.141)
