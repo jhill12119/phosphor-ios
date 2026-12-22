@@ -102,6 +102,9 @@ func startSample(_ secs: Int, _ file: String) -> Process? {
 }
 let loadProf = env["LOAD_PROFILE"] != nil ? startSample(Int(env["LOAD_PROFILE"]!) ?? 40, "load-profile-raw.txt") : nil
 let t0 = Date()
+// the livery cache in a fresh folder of its own (the fly check below writes, then reads, it)
+let lvDir = FileManager.default.temporaryDirectory.appendingPathComponent("lv-\(ProcessInfo.processInfo.processIdentifier)")
+JSLiveryCache.install(dir: lvDir)
 let game = IslanderJS()
 print("loaded: \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
 if let n = parityFrames {
@@ -314,6 +317,21 @@ if let n = parityFrames {
             print(String(format: "fly: %@ after %.0f game seconds, %.1f s real, %d errors", done ? "done" : "NOT done", sec, Date().timeIntervalSince(realAll), errs() - e0))
             for (k, v) in jsTablesLock.run({ jsThrowOutSeen }).sorted(by: { $0.value > $1.value }).prefix(6) { print("fly: error x\(v): \(k.prefix(140))\(jsTypeErrorWhere.first(where: { k.hasSuffix($0.key) })?.value ?? "")") }
             prof?.waitUntilExit()
+            // the A330's livery again from the disk (JSLiveryCache): the in-memory textures dropped, lvTexFor asked once
+            // more; the time, whether the file served it, and whether the pixels are the ones painted
+            func pixels(_ cv: JS) -> [Double] { if case .nums(let n) = cv.method("getContext", .str("2d")).method("getImageData", .num(0), .num(0), cv["width"], cv["height"])["data"] { return n.a }; return [] }
+            let key = JS.str("a330:" + lv.s), was = game.LV_TEX.method("get", key)
+            if !was.isNullish {
+                let sk0 = pixels(was["skC"]), tl0 = pixels(was["tlC"])
+                _ = game.LV_TEX.method("delete", key)
+                let tl = Date(), h0 = JSLiveryCache.hits
+                let e = (try? game.lvTexFor(.str("a330"), lv)) ?? .undefined
+                let sk1 = pixels(e["skC"]), tl1 = pixels(e["tlC"])
+                let diff = zip(sk0 + tl0, sk1 + tl1).reduce(0.0) { max($0, abs($1.0 - $1.1)) }
+                print(String(format: "fly: livery again: %.0f ms, %@ (files written %d), %d pixels, largest difference %.0f, sizes %@",
+                             Date().timeIntervalSince(tl) * 1000, JSLiveryCache.hits > h0 ? "from the disk" : "painted", JSLiveryCache.writes,
+                             sk1.count / 4, diff, sk0.count == sk1.count && tl0.count == tl1.count ? "same" : "DIFFER"))
+            } else { print("fly: livery again: no A330 texture was kept (key \(key.s))") }
         }
         // the KLM livery for the 747, as the app's choice would leave it (LV_FOR.b744 index of 'kl')
         game.lvCur["b744"] = .num(6)

@@ -74,6 +74,8 @@ enum IslanderJSGame {
             return "The page's HTML is missing from the app."
         }
         JSHost.loadBody(String(decoding: d, as: UTF8.self))
+        // the planes' livery textures, kept between launches (JSLiveryCache): painting one is seconds of the start
+        if let c = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first { JSLiveryCache.install(dir: c.appendingPathComponent("liveries")) }
         let g = IslanderJS()
         game = g
         // the game as the web opens it: its PLAY pressed once the page has run (the touch pad is on by then), so the

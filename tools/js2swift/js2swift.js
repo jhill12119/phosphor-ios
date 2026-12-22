@@ -1171,8 +1171,18 @@ function body(F, ind, isUnitTop) {
 function funcDecl(F, name, ind) {
     return withThrows(!!(F.mayThrow || F.node.async), () => funcDecl1(F, name, ind));
 }
+// functions the host may serve itself or follow (JSPort's jsHostHook): before the body, a host hook that returns
+// true has done the function's work (the livery textures, from the disk: JSLiveryCache); after it, one sees the result
+const HOST_HOOKS = new Set(['lvTexPaint']);
+function hostHookLines(F, ind) {
+    const nm = F.node.id && F.node.id.name;
+    if (!nm || !HOST_HOOKS.has(nm)) return [];
+    if (F.hasReturnValue || F.node.async) throw new Error('js2swift: a host hook needs a function that returns nothing: ' + nm);
+    const args = F.params.map(p => p ? conv({ code: bindingName(p), t: fin(p.tv.t) }, T.js) : 'JS.undefined').join(', ');
+    return [`${ind}if jsHostHook("${nm}", [${args}]) { return }`, `${ind}defer { jsHostHookAfter("${nm}", [${args}]) }`];
+}
 function funcDecl1(F, name, ind) {
-    const out = [`${ind}${signature(F, name)} {`];
+    const out = [`${ind}${signature(F, name)} {`, ...hostHookLines(F, ind + IND)];
     if (F.node.async) {
         // the body runs as a task on the main actor; the caller gets its promise at once
         const b = body(F, ind + IND + IND);
