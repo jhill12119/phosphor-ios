@@ -119,6 +119,14 @@ jobs:
             !build/dd/Index.noindex
             !build/dd/Logs
           key: xcode-dd-${{ inputs.store && 'store' || 'adhoc' }}-${{ inputs.translated && 'js' || 'nojs' }}-${{ github.run_id }}
+      # the Swift driver's incremental remarks alone (why each file was compiled), runner paths cut: to find out why
+      # every build compiles every file though the last build's records are kept
+      - name: Swift driver remarks
+        if: always()
+        run: grep -E 'remark: |^SwiftCompile |^SwiftDriver ' build.log 2>/dev/null | sed -E 's#/Users/runner/work/[^ ]*/##g' > driver-remarks.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: driver-remarks, path: driver-remarks.txt, retention-days: 3 }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.store && 'Phosphor-store-ipa' || 'Phosphor-ipa' }}
