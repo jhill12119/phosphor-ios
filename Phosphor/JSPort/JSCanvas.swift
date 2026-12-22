@@ -2,6 +2,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import ImageIO
 
 // The 2D canvas, drawn with CoreGraphics: what a game draws with getContext('2d') (the world map, the minimap) lands in
 // a bitmap the size of the canvas, which the app shows (JSCanvas.image) and drawImage can draw from. The canvas's
@@ -101,12 +102,41 @@ enum JSCanvas {
     private static var pics: [ObjectIdentifier: (o: Weak2, img: CGImage)] = [:]
     private final class Weak2 { weak var n: JSNums?; init(_ n: JSNums) { self.n = n } }
     // what a drawImage source's picture is, while it stays the same: a canvas and its version, or an ImageData's data
+    // ---- <img> (new Image()): the picture of a data: URL, decoded when its src is set (the liveries' wordmarks and
+    // logos, and the wordmarks the game draws on a canvas and turns into an image with toDataURL)
+    private final class WeakO { weak var o: JSObject?; init(_ o: JSObject) { self.o = o } }
+    private static var imgs: [ObjectIdentifier: (o: WeakO, img: CGImage, ver: Int)] = [:]
+    private static var imgVer = 0
+    static func loadImage(_ o: JSObject, _ url: String) -> CGImage? {
+        guard url.hasPrefix("data:"), let comma = url.firstIndex(of: ",") else { return nil }
+        guard url[..<comma].hasSuffix(";base64"), let d = Data(base64Encoded: String(url[url.index(after: comma)...]), options: .ignoreUnknownCharacters),
+              let src = CGImageSourceCreateWithData(d as CFData, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        imgVer += 1
+        imgs[ObjectIdentifier(o)] = (WeakO(o), img, imgVer)
+        if imgs.count > 300 { imgs = imgs.filter { $0.value.o.o != nil } }
+        return img
+    }
+    private static func imgPic(_ src: JS) -> (img: CGImage, ver: Int)? {
+        guard let o = src.asObj, let e = imgs[ObjectIdentifier(o)], e.o.o === o else { return nil }
+        return (e.img, e.ver)
+    }
+    // canvas.toDataURL(): a PNG of its picture
+    static func dataURL(_ canvas: JS) -> String? {
+        guard let img = cgImage(canvas) else { return nil }
+        let out = NSMutableData()
+        guard let dst = CGImageDestinationCreateWithData(out as CFMutableData, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dst, img, nil)
+        guard CGImageDestinationFinalize(dst) else { return nil }
+        return "data:image/png;base64," + (out as Data).base64EncodedString()
+    }
     static func sourceKey(_ src: JS) -> (ObjectIdentifier, Int)? {
+        if let p = imgPic(src), let o = src.asObj { return (ObjectIdentifier(o), p.ver) }
         if src.asObj?["getContext"].asObj?.call != nil { guard let b = backing(src) else { return nil }; return (ObjectIdentifier(b), b.version) }
         if case .nums(let d) = src["data"] { return (ObjectIdentifier(d), 0) }
         return nil
     }
     static func cgImage(_ src: JS) -> CGImage? {
+        if let p = imgPic(src) { return p.img }                                                   // an <img>
         if src.asObj?["getContext"].asObj?.call != nil { return backing(src)?.ctx.makeImage() }    // a canvas
         guard case .nums(let d) = src["data"] else { return nil }
         let w = jsInt(src["width"].n), h = jsInt(src["height"].n)

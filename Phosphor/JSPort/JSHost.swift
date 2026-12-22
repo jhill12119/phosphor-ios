@@ -339,7 +339,7 @@ enum JSHost {
                 if kind.hasPrefix("webgl") { if gl == nil { gl = glStub(.obj(o)) }; return gl! }
                 return .null
             }
-            o["toDataURL"] = fn { _ in "data:," }
+            o["toDataURL"] = fn { _ in .str(JSCanvas.dataURL(.obj(o)) ?? "data:,") }
             o["toBlob"] = fn { a in arg(a, 0).call(.null); return .undefined }
         }
         return .obj(o)
@@ -845,7 +845,28 @@ enum JSHost {
         g["speechSynthesis"]["getVoices"] = fn { _ in .array([]) }
 
         // constructors
-        g["Image"] = fn { _ in let i = element("img"); i["complete"] = false; i["naturalWidth"] = 0; i["naturalHeight"] = 0; return i }
+        // new Image(): setting src to a data: URL decodes it, and in a turn of its own (as a browser's) the image is
+        // complete with its size and its load event fires; any other URL is not loaded (it stays incomplete, as before)
+        g["Image"] = fn { _ in
+            let i = element("img"); i["complete"] = false; i["naturalWidth"] = 0; i["naturalHeight"] = 0
+            guard let o = i.asObj else { return i }
+            var cur: JS = .str("")
+            o.delete("src")
+            o.defineGetter("src", fn { _ in cur })
+            o.defineSetter("src", fn { [weak o] a in
+                cur = arg(a, 0); let url = cur.s
+                guard url.hasPrefix("data:") else { return .undefined }
+                _ = jsGlobal["setTimeout"].call(fn { _ in
+                    guard let o, let img = JSCanvas.loadImage(o, url) else { return .undefined }
+                    let w = JS.num(Double(img.width)), h = JS.num(Double(img.height))
+                    o["complete"] = true; o["naturalWidth"] = w; o["naturalHeight"] = h; o["width"] = w; o["height"] = h
+                    _ = fire(.obj(o), "load", [("bubbles", false)])
+                    return .undefined
+                }, 0)
+                return .undefined
+            })
+            return i
+        }
         for t in ["KeyboardEvent", "PointerEvent", "MouseEvent", "Event", "CustomEvent", "TouchEvent"] {
             g[t] = fn { a in let e = obj(t, [("type", arg(a, 0))]); jsCopyProps(e, arg(a, 1)); e["preventDefault"] = fn { _ in .undefined }; e["stopPropagation"] = fn { _ in .undefined }; return .obj(e) }
         }

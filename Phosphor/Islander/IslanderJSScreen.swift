@@ -2,6 +2,7 @@
 import GameController
 import MetalKit
 import SwiftUI
+import UIKit
 
 // The translated Islander: the web game's own JavaScript, turned into Swift by tools/js2swift (IslanderJS, made by
 // the build: .github/workflows/build.yml, input translated) and run on the host in Phosphor/JSPort, drawn by PHMetal.
@@ -18,7 +19,7 @@ struct IslanderJSScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PlayerBar(title: "Islander (translated)", by: "Van Hill", hue: 150, home: close)
+            PlayerBar(title: "Islander (translated)", by: "Van Hill", hue: 150, home: { IslanderJSHost.endedCleanly(); close() })
             ZStack(alignment: .topLeading) {
                 IslanderJSMetalView(host: host)
                 let covered = host.ui.title || host.ui.map
@@ -126,7 +127,7 @@ final class IslanderJSHost: ObservableObject, PlayInput {
         let work = JSHost.workerMs - perfWork, n = Double(perfFrames), threads = JSHost.workerThreads
         let busy = (perfScript + perfDraw + (JSHost.workerMainMs - perfMain)) / (s * 1000) * 100
         perf = String(format: "%.0f fps  script %.0f ms  draw %.0f ms  workers %.0f ms%@  main thread %.0f%%",
-                      n / s, perfScript / n, perfDraw / n, work / n, threads ? " (own threads)" : "", min(busy, 100)) + "\n" + worldLine()
+                      n / s, perfScript / n, perfDraw / n, work / n, threads ? " (own threads)" : "", min(busy, 100)) + "\n" + worldLine() + "\n" + memLine()
         perfStart = now; perfFrames = 0; perfScript = 0; perfDraw = 0; perfWork = JSHost.workerMs; perfMain = JSHost.workerMainMs
     }
     // Van: under load the world vanishes and only the ocean draws. What the terrain is doing then: its pieces drawn of
@@ -167,6 +168,35 @@ final class IslanderJSHost: ObservableObject, PlayInput {
                 Task { @MainActor in self?.hasController = GCController.current != nil }
             }
         }
+        watchers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            IslanderJSHost.memWarnings += 1; UserDefaults.standard.set(IslanderJSHost.memWarnings, forKey: "ijs_mem_warn")
+        })
+        // in the background iOS may end the app at any time: that is no fault, so it does not count as one
+        watchers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in IslanderJSHost.endedCleanly() })
+        watchers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            UserDefaults.standard.set(true, forKey: "ijs_running") })
+        // the last session: it ended without leaving through the bar (the app stopped): what its memory was then
+        let d = UserDefaults.standard
+        if d.bool(forKey: "ijs_running") {
+            lastEnd = String(format: "last session stopped unexpectedly: memory %.0f MB (peak %.0f), %d memory warnings",
+                             d.double(forKey: "ijs_mem"), d.double(forKey: "ijs_mem_peak"), d.integer(forKey: "ijs_mem_warn"))
+        }
+        d.set(true, forKey: "ijs_running"); d.set(0.0, forKey: "ijs_mem_peak"); d.set(0, forKey: "ijs_mem_warn")
+    }
+    // Van: "It also crashes a lot, even when the iPad isn't very hot". The app's memory (what iOS counts against it,
+    // phys_footprint), iOS's warnings, and the last session's when it stopped: too much memory, or a fault
+    static var memWarnings = 0
+    private var lastEnd = "", memPeak = 0.0
+    static func footprintMB() -> Double {
+        var info = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let r = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+        return r == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+    static func endedCleanly() { UserDefaults.standard.set(false, forKey: "ijs_running") }
+    private func memLine() -> String {
+        let mb = IslanderJSHost.footprintMB(); memPeak = max(memPeak, mb)
+        let d = UserDefaults.standard; d.set(mb, forKey: "ijs_mem"); d.set(memPeak, forKey: "ijs_mem_peak")
+        return String(format: "memory %.0f MB (peak %.0f), %d memory warnings", mb, memPeak, IslanderJSHost.memWarnings) + (lastEnd.isEmpty ? "" : "\n" + lastEnd)
     }
     deinit { watchers.forEach(NotificationCenter.default.removeObserver) }
     // the web pad's L and R: touch.state.l and r, and mouse buttons 0 and 2 on the canvas (phosphor.js bindBtn)

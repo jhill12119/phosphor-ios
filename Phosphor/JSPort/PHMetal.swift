@@ -522,7 +522,7 @@ final class PHMetal {
     // alpha, as WebGL uploads a canvas. A texture redrawn after it was made is kept without mipmaps: no stall per frame.
     private final class TexEntry { weak var o: JSObject?; var tex: MTLTexture; var key: (ObjectIdentifier, Int); var updates = 0
         init(_ o: JSObject, _ t: MTLTexture, _ k: (ObjectIdentifier, Int)) { self.o = o; tex = t; key = k } }
-    private var texs: [ObjectIdentifier: TexEntry] = [:]
+    private var texs: [ObjectIdentifier: TexEntry] = [:], texMade = 0
     private lazy var texQueue: MTLCommandQueue? = dev.makeCommandQueue()
     private func texture(_ t: JS) -> MTLTexture? {
         guard let o = t.asObj else { return nil }
@@ -559,7 +559,7 @@ final class PHMetal {
         }
         let e = TexEntry(o, tex, key); e.updates = (again ? old!.updates : 0) + (again ? 1 : 0)
         texs[id] = e
-        if texs.count > 600 { texs = texs.filter { $0.value.o != nil } }
+        texMade += 1; if texMade % 32 == 0 { texs = texs.filter { $0.value.o != nil } }   // the textures of objects gone: freed
         return tex
     }
 
