@@ -315,6 +315,10 @@ if let n = parityFrames {
                     real = Date()
                 }
             }
+            // the plane made, in the list the game draws (a plane pushed to a list the sync replaced is never drawn)
+            var planes: [JS] = []; if case .arr(let pa) = game.akPlanes { planes = pa.a }
+            let mine = planes.filter { $0["tf"].truthy }
+            print(mine.isEmpty ? "fly: NO PLANE in akPlanes (\(planes.count) planes)" : "fly: plane in akPlanes, seated \(!game.akSeat.isNullish)")
             print(String(format: "fly: %@ after %.0f game seconds, %.1f s real, %d errors", done ? "done" : "NOT done", sec, Date().timeIntervalSince(realAll), errs() - e0))
             for (k, v) in jsTablesLock.run({ jsThrowOutSeen }).sorted(by: { $0.value > $1.value }).prefix(6) { print("fly: error x\(v): \(k.prefix(140))\(jsTypeErrorWhere.first(where: { k.hasSuffix($0.key) })?.value ?? "")") }
             prof?.waitUntilExit()
