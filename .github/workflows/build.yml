@@ -19,10 +19,6 @@ on:
         description: Build a second time with nothing changed (a test of incremental builds; no cache in between)
         type: boolean
         default: false
-      plain:
-        description: With twice, both builds are xcodebuild build, not archive (a test; no .ipa comes out)
-        type: boolean
-        default: false
 jobs:
   ipa:
     runs-on: macos-15
@@ -103,7 +99,7 @@ jobs:
           cat record-before.txt
           set -o pipefail
           arch() { xcodebuild -project Phosphor.xcodeproj -scheme Phosphor -configuration Release \
-            -destination generic/platform=iOS -derivedDataPath build/dd ${{ (inputs.twice && inputs.plain) && 'build' || '-archivePath build/Phosphor.xcarchive archive' }} \
+            -destination generic/platform=iOS -derivedDataPath build/dd ${{ inputs.store && '-archivePath build/Phosphor.xcarchive archive' || 'build' }} \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGN_SHA" \
             OTHER_CODE_SIGN_FLAGS="--keychain $KC" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             OTHER_SWIFT_FLAGS='$(inherited) -driver-show-incremental -driver-show-job-lifecycle' SWIFT_ENABLE_EXPLICIT_MODULES=NO \
@@ -124,7 +120,24 @@ jobs:
           # each kind of remark once with its count (file names left out), then the lines that give a reason
           grep -hoE 'remark: [^/]*' build.log | sed -E 's/[A-Za-z0-9_+.-]+\.(swift|o|swiftdeps|priors).*//' | sort | uniq -c | sort -rn | head -30 || true
           grep -hE 'remark: .*(disabled|because|changed|newer|missing|Scheduling|Queuing|Skipping|Starting)' build.log | sed -E 's#/Users/runner/work/[^ ]*/##g' | head -20 || true
-          ${{ (inputs.twice && inputs.plain) && 'exit 0' || 'true' }}   # plain: no archive to export
+          if [ "${{ inputs.store }}" != true ]; then
+            # ad hoc: xcodebuild build, and the archive put together here. An archive build compiles every Swift file
+            # every time (twice=true showed it: a second archive with nothing changed, all 92 files, 946 s; a second
+            # build, none, 6 s), so the kept build saves nothing with it. The store build stays an archive.
+            APP=build/dd/Build/Products/Release-iphoneos/Phosphor.app; A=build/Phosphor.xcarchive
+            rm -rf "$A"; mkdir -p "$A/Products/Applications" "$A/dSYMs"
+            ditto "$APP" "$A/Products/Applications/Phosphor.app"
+            [ -d "$APP.dSYM" ] && ditto "$APP.dSYM" "$A/dSYMs/Phosphor.app.dSYM"
+            I="$APP/Info.plist"; v() { /usr/libexec/PlistBuddy -c "Print :$1" "$I"; }
+            /usr/libexec/PlistBuddy -c "Add :ArchiveVersion integer 2" -c "Add :Name string Phosphor" -c "Add :SchemeName string Phosphor" \
+              -c "Add :CreationDate date $(date -u '+%a %b %d %H:%M:%S GMT %Y')" \
+              -c "Add :ApplicationProperties dict" -c "Add :ApplicationProperties:ApplicationPath string Applications/Phosphor.app" \
+              -c "Add :ApplicationProperties:CFBundleIdentifier string $(v CFBundleIdentifier)" \
+              -c "Add :ApplicationProperties:CFBundleShortVersionString string $(v CFBundleShortVersionString)" \
+              -c "Add :ApplicationProperties:CFBundleVersion string $(v CFBundleVersion)" \
+              -c "Add :ApplicationProperties:SigningIdentity string $SIGN_SHA" -c "Add :ApplicationProperties:Team string Y25R377MRS" "$A/Info.plist"
+            codesign -dv "$A/Products/Applications/Phosphor.app" 2>&1 | grep -E 'Identifier|TeamIdentifier|Authority' | head -4
+          fi
           /usr/libexec/PlistBuddy -c "Clear dict" \
             -c "Add :method string $M" -c "Add :teamID string Y25R377MRS" \
             -c "Add :signingStyle string manual" -c "Add :signingCertificate string $SIGN_SHA" \
