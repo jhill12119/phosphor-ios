@@ -107,7 +107,7 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     @Published var miniImage: CGImage?
     @Published var mapImage: CGImage?
     var uiRefs: [String: JS] = [:]
-    @Published var animOn = false                      // a page animation is running: the title page redraws each frame (else not)
+    @Published var animTick = 0                        // counts game frames while a page animation runs: the title page redraws on each
     @Published var hud: [HUDNode] = []               // the rest of the page's fixed HUD (JSPageHUD), drawn by JSHudView
     var hudRefs: [String: JS] = [:]
     var hudImages: [String: CGImage] = [:]           // its 2D canvases' pictures
@@ -115,6 +115,7 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     var hudVersions: [String: Int] = [:]
     var hudTouchPrevented = false
     private var uiFrame = 0
+    private var animWas = false
     private var titleSeen = false
     @Published var perf = ""
     private var perfStart = CACurrentMediaTime(), perfFrames = 0, perfScript = 0.0, perfDraw = 0.0
@@ -147,6 +148,11 @@ final class IslanderJSHost: ObservableObject, PlayInput {
     }
     func frameUI() {
         uiFrame += 1
+        // the title page's animations: a redraw each game frame while one runs, and one more when the last ends
+        // (TimelineView, paused between animations, did not draw the page at all when it started paused)
+        let moving = JSAnim.moving()
+        if moving || animWas { animTick &+= 1 }
+        animWas = moving
         if uiFrame % 2 == 0 { syncUI() }
         if ui.title { titleSeen = true }
         if uiFrame % 60 == 0 {
