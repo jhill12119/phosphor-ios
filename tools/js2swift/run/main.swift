@@ -295,7 +295,12 @@ if let n = parityFrames {
                 if f % 60 == 0 {
                     sec += 1
                     let city = game.CITIES["size"].n
-                    print(String(format: "fly: game second %.0f: %.0f ms real, cities %.0f, errors %d", sec, Date().timeIntervalSince(real) * 1000, city, errs() - e0))
+                    // what citySync needs (else it empties CITIES): PHTerrain.core.CITY_H and terr.islands; the cities
+                    // worked out so far (cityCache), and the clock genSync goes by
+                    let ph = jsGlobal["PHTerrain"]
+                    print(String(format: "fly: game second %.0f: %.0f ms real, cities %.0f (cache %.0f), errors %d, CITY_H %@, islands %@, genAt %.0f, now %.0f, player %.0f %.0f", sec, Date().timeIntervalSince(real) * 1000, city,
+                                 game.cityCache["size"].n, errs() - e0, ph["core"]["CITY_H"].s, game.terr["islands"].isNullish ? "none" : "set", game.genAt, jsNow(),
+                                 game.player["pos"][0.0].n, game.player["pos"][2.0].n))
                     real = Date()
                 }
             }
