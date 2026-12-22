@@ -281,6 +281,9 @@ if let n = parityFrames {
         // second of the game's clock with what it cost here and the errors so far, until it is done (Van: loading in
         // takes almost two minutes, first a wait at 60 fps, then 0 to 1 fps with the main thread full)
         if env["TT_FLY"] != nil {
+            // the map check above leaves the world map open, and the engine's tick does nothing while it is (no
+            // genSync, so no city): closed first, as the title page leaves it
+            let close = jsGlobal["wmapClose"]; if close.asObj?.call != nil { _ = close.call() }
             var done = false
             let lv = game.LV_FOR["a330"][0.0]
             let pr = game.ttFly(.str("a330"), lv)
