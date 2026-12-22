@@ -114,7 +114,7 @@ jobs:
             python3 tools/ci/build_record.py build/dd Phosphor/Islander/IslanderJSScreen.swift > record-mid.txt 2>&1 || true
             start=$(date +%s); arch > build2.log 2>&1 || tail -30 build2.log
             echo "second build: $(( $(date +%s) - start )) s, Swift files compiled: $(grep -cE '^SwiftCompile ' build2.log)"
-            grep -aiE 'remark: ' build2.log | grep -av 'Adding {compile\|Reading dependencies' | sed -E 's#/Users/runner/work/[^ ]*/##g' | sort | uniq -c | sort -rn | head -30 | cut -c1-300
+            grep -aiE 'remark: ' build2.log | grep -av 'Adding {compile\|Reading dependencies' | sed -E 's#/Users/runner/work/[^ ]*/##g' | sort | uniq -c | sort -rn | head -30 | cut -c1-300 || true
           fi
           # the Swift driver's reasons (-driver-show-incremental): why it compiled what it did
           # each kind of remark once with its count (file names left out), then the lines that give a reason
@@ -127,7 +127,7 @@ jobs:
             APP=build/dd/Build/Products/Release-iphoneos/Phosphor.app; A=build/Phosphor.xcarchive
             rm -rf "$A"; mkdir -p "$A/Products/Applications" "$A/dSYMs"
             ditto "$APP" "$A/Products/Applications/Phosphor.app"
-            [ -d "$APP.dSYM" ] && ditto "$APP.dSYM" "$A/dSYMs/Phosphor.app.dSYM"
+            if [ -d "$APP.dSYM" ]; then ditto "$APP.dSYM" "$A/dSYMs/Phosphor.app.dSYM"; fi
             I="$APP/Info.plist"; v() { /usr/libexec/PlistBuddy -c "Print :$1" "$I"; }
             /usr/libexec/PlistBuddy -c "Add :ArchiveVersion integer 2" -c "Add :Name string Phosphor" -c "Add :SchemeName string Phosphor" \
               -c "Add :CreationDate date $(date -u '+%a %b %d %H:%M:%S GMT %Y')" \
