@@ -831,16 +831,20 @@ static float lvHAt(float2 xz, LIVE_ARGS) { float tx; return lvGround(xz, tx, LIV
 static bool lvMarchG(float3 ro, float3 rd, float tmax, int n, thread float& t, LIVE_ARGS) {
     t = 0.0; float tp = 0.0;
     for (int i = 0; i < 400; i++) {
-        if (i >= n || t > tmax) return false;
+        if (t > tmax) return false;
         float3 p = ro + rd * t;
         if (p.y > U.cam.w && rd.y >= 0.0) return false;
-        float d = p.y - lvHAt(p.xz, LIVE_PASS);
+        float d = p.y - lvHAt(p.xz, LIVE_PASS), px = t * U.camU.w;
+        // out of steps while skimming the ground (a ray over a hilltop takes small steps all the way): the hill's
+        // edge, not the sky (else a thin line of sky round every hill, the land behind never reached)
+        if (i >= n) return d < px * 3.0;
         if (d < 0.0) {
             if (i == 0) return false;
             float a = tp, b = t;
             for (int k = 0; k < 7; k++) { float m = 0.5 * (a + b); float3 q = ro + rd * m; if (q.y - lvHAt(q.xz, LIVE_PASS) < 0.0) b = m; else a = m; }
             t = b; return true;
         }
+        if (i > 0 && d < px * 0.5) return true;     // within half a pixel of the ground: it is the ground's edge
         tp = t;
         t += max(d * 0.45, 0.03 + t * 0.0015);
     }
