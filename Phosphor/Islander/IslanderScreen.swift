@@ -30,6 +30,7 @@ struct IslanderScreen: View {
         .background(Color.black)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
+        .defersSystemGestures(on: .all)   // the pad's touches by the edges reach it at once, not held back for iOS's swipes
         .onDisappear { host.stop() }
     }
 }
