@@ -13,7 +13,7 @@ const REPO = path.resolve(__dirname, '../../..');
 const islander = JSON.parse(fs.readFileSync(path.join(REPO, 'tools/js2swift/islander-project.json'), 'utf8'));
 const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html?pid=' + islander._pid;
 (async () => {
-    const browser = await pw[engine].launch({ headless: true });
+    const browser = await pw[engine].launch(engine === 'chromium' ? { headless: true, args: ['--enable-precise-memory-info'] } : { headless: true });
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const errs = [];
     page.on('pageerror', e => errs.push('pageerror: ' + String(e.message || e).slice(0, 200)));
@@ -111,20 +111,48 @@ const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html?pid=' + i
         console.log(`RESULT LIVE ${engine}: ${liveOk ? 'ON, no errors' : 'FAILED'} (high graphics ${hq ? 'switched' : 'switch not found'}, on ${st && st.on}, sky ${st && st.env})`);
         for (const e of fresh.slice(0, 12)) console.log('  since LIVE: ' + e);
     }
-    // HELD=1: the plane's doors shut, the cities keep only their painted boxes (build.js cityHeld); a door open, they load again
+    // HELD=1: the plane's doors shut, the cities keep only their painted boxes and their ground (build.js cityHeld); a door open, they load again
     let heldOk = true;
     if (ok && process.env.HELD === '1') {
         const before = errs.length;
         const kinds = () => page.evaluate(() => { const n = {}; for (const [k, e] of owBuild.city.meshes()) if (e) { const c = k.split('|').pop()[0]; n[c] = (n[c] || 0) + 1; } return n; });
         const door = (v) => page.evaluate((v) => { for (const m of Object.values(owBuild)) { const q = m && typeof m.seat === 'function' && m.seat(); if (q && q.P) { q.P.door = v; q.P.doorWant = v; return true; } } return false; }, v);
         await page.waitForTimeout(8000); const k0 = await kinds(), shut = await door(0); await page.waitForTimeout(4000);
-        const k1 = await kinds(); await door(1); await page.waitForTimeout(8000);
+        const k1 = await kinds(); await page.evaluate(() => { if (window.owLive) owLive.on = false; const c = owBuild.city.near()[0]; if (c) { const dx = c.x - (player.pos[0] + terr.origin[0]), dz = c.z - (player.pos[2] + terr.origin[1]); player.yaw = Math.atan2(-dx, -dz); player.pitch = -0.05; } }); await page.waitForTimeout(3000); await page.screenshot({ path: path.join(outDir, `fly-${engine}-held.png`) }); console.log('HELD: ' + await page.evaluate(() => owBuild.city.mem())); await door(1); await page.waitForTimeout(8000);
         const k2 = await kinds(), fresh = errs.slice(before);
-        const only = (k) => Object.keys(k).every(c => c === 't'), n = (k) => Object.values(k).reduce((a, b) => a + b, 0);
+        const only = (k) => Object.keys(k).every(c => c === 't' || c === 'f'), n = (k) => Object.values(k).reduce((a, b) => a + b, 0);
         heldOk = shut && only(k1) && !only(k2) && fresh.length === 0;
         console.log(`HELD: door open ${JSON.stringify(k0)}; shut ${JSON.stringify(k1)}; open again ${JSON.stringify(k2)}`);
         console.log(`RESULT HELD ${engine}: ${heldOk ? 'boxes only while shut, the city back once open, no errors' : 'FAILED'} (seated ${shut}, meshes ${n(k0)} -> ${n(k1)} -> ${n(k2)})`);
         for (const e of fresh.slice(0, 12)) console.log('  since HELD: ' + e);
+    }
+    // MEMWALK=1: seated, the door shut, the plane carried along x at 300 m (MEMWALK_KM, default 14 km, 250 m/s); every 4 s the
+    // GPU geometry by who made it (the caller of PH.Mesh.fromGeometry), the terrain's, the cities', and the JS heap (chromium)
+    if (ok && process.env.MEMWALK === '1') {
+        await page.evaluate(() => {
+            const f0 = PH.Mesh.fromGeometry;
+            PH.Mesh.fromGeometry = function (g, m) { if (g && !g._who) { const st = (new Error().stack || '').split('\n').map(l => (l.match(/at ([\w$.]+) /) || l.match(/^([\w$.]+)@/) || [])[1]).filter(Boolean).filter(n => !/fromGeometry/.test(n)); g._who = st.slice(0, 2).join('<') || '?'; } return f0.call(this, g, m); };
+            window.__memwalk = () => {
+                const by = {}, bytes = (g) => { let n = 0; for (const k in g) { const v = g[k]; if (v && v.byteLength && ArrayBuffer.isView(v)) n += v.byteLength; } return n; };
+                const tset = new Set(); try { for (const m of terrMeshes.values()) tset.add(m.geo); } catch (_) {}
+                const cset = new Set(); for (const [, e] of owBuild.city.meshes()) if (e) for (const f of ['m', 'n', 'b', 'gl', 'd', 'L']) if (e[f]) for (const q of [].concat(e[f])) if (q && q.geo) cset.add(q.geo);
+                let tot = 0;
+                for (const g of engine._vaoCache.keys()) { const b = bytes(g); tot += b; const w = tset.has(g) ? 'terrain' : cset.has(g) ? 'city:' + (g._who || '?') : (g._who || 'untagged'); by[w] = (by[w] || 0) + b; }
+                const top = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + ' ' + (v / 1048576).toFixed(1));
+                const pm = performance.memory;
+                return { geos: engine._vaoCache.size, mb: +(tot / 1048576).toFixed(1), heap: pm ? +(pm.usedJSHeapSize / 1048576).toFixed(0) : null, terrNodes: terr && terr.nodes.size, floor: terr && terr.floor, cities: owBuild.city.near().length, cityMeshes: owBuild.city.meshes().size, top };
+            };
+        });
+        const km = +(process.env.MEMWALK_KM || 14), t0w = Date.now();
+        const P0 = await page.evaluate(() => { for (const m of Object.values(owBuild)) { const q = m && typeof m.seat === 'function' && m.seat(); if (q && q.P) { const P = q.P; P.door = 0; P.doorWant = 0; window.__wp = { P, x: P.x, z: P.z, y: P.y }; return [P.x, P.z]; } } return null; });
+        console.log('MEMWALK: start ' + JSON.stringify(P0) + ' ' + JSON.stringify(await page.evaluate(() => __memwalk())));
+        for (let t = 0; t * 250 / 1000 < km; t += 4) {
+            await page.evaluate((d) => { const w = __wp, P = w.P; clearInterval(w.iv); const x0 = w.x, t1 = performance.now();
+                w.iv = setInterval(() => { const s = d + (performance.now() - t1) / 1000 * 250; P.x = x0 + s; P.z = w.z; P.y = w.y + 300; P.onG = false; P.V = 0; P.door = 0; P.doorWant = 0; }, 30); }, t * 250);
+            await page.waitForTimeout(4000);
+            console.log(`MEMWALK ${t * 250 / 1000 + 1} km: ` + JSON.stringify(await page.evaluate(() => __memwalk())));
+        }
+        console.log(`MEMWALK done in ${((Date.now() - t0w) / 1000).toFixed(0)} s; errors since: ` + errs.slice(-5).join(' | '));
     }
     await browser.close();
     process.exitCode = ok && liveOk && heldOk ? 0 : 1;

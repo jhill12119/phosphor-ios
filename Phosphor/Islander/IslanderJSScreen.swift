@@ -213,7 +213,15 @@ final class IslanderJSHost: ObservableObject, PlayInput {
         return String(format: "memory %.0f MB (peak %.0f), %d memory warnings  waiting on %d (%d worker jobs)", mb, memPeak, IslanderJSHost.memWarnings,
                       JSHost.inFlight - JSHost.workerOpen, JSHost.workerOpen)
             + (JSHost.metal.map { "\nGPU: " + $0.stats() + ($0.liveStats.isEmpty ? "" : "  " + $0.liveStats) } ?? "")   // what grows (Van: LIVE grew 100 MB a second)
+            + cityLine()
             + (lastEnd.isEmpty ? "" : "\n" + lastEnd)
+    }
+    // what the cities and the terrain hold (build.js cityMemLine): plans, meshes by kind, held while the doors are shut
+    private func cityLine() -> String {
+        let c = jsGlobal["owBuild"]
+        guard !c.isNullish, !c["city"].isNullish, !c["city"]["mem"].isNullish else { return "" }
+        let t = c["city"].method("mem").s
+        return t.isEmpty || t == "undefined" ? "" : "\n" + t
     }
     deinit { watchers.forEach(NotificationCenter.default.removeObserver) }
     // the web pad's L and R: touch.state.l and r, and mouse buttons 0 and 2 on the canvas (phosphor.js bindBtn)
