@@ -8,6 +8,7 @@ on:
       program: { description: "translate and run the whole game", type: boolean, default: true }
       parity: { description: "compare frames with the web game in Chrome", type: boolean, default: true }
       hq: { description: "also start twice with high graphics on (about 30 min more)", type: boolean, default: false }
+      flight: { description: "only the flight memory check: the A330 flown 40 km, doors shut, then macOS leaks (with parity off)", type: boolean, default: false }
 jobs:
   # The whole game as one program (tools/js2swift/program.json): translate it, compile it with the runtime and the
   # headless host (Phosphor/JSPort), and run it (tools/js2swift/run): load time, frame time, what the host lacks.
@@ -43,7 +44,7 @@ jobs:
           grep -E '^[^ ].*: error:' compile.txt | head -30
           # the Open World project: Van's own (tools/js2swift/islander-project.json) is too heavy for this -Onone build
           # in the step's time; it runs on the -O build below
-          test -x islander && (perl -e 'alarm shift; exec @ARGV' 400 lldb --batch -o run -k 'bt 30' -k quit -- ./islander 20 '?openworld=1' > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt; grep '^app play:' run.txt || true
+          test -x islander && [ "${{ inputs.flight }}" != true ] && (perl -e 'alarm shift; exec @ARGV' 400 lldb --batch -o run -k 'bt 30' -k quit -- ./islander 20 '?openworld=1' > run.txt 2>&1; echo "exit $?" >> run.txt); tail -100 run.txt; grep '^app play:' run.txt || true
       # The same frames from the web game in Chrome and from the translated game, both seeded and on a virtual clock
       # (tools/parity/web/shoot.js, run/main.swift PARITY_FRAMES), compared pixel by pixel: the Open World project, the
       # baseline the parity numbers have always been taken on.
@@ -58,7 +59,7 @@ jobs:
       # inline without a whole-module build (wmo: 44 min; 64 ms a frame in run 50604305187).
       # Exclusivity checks off, as the app's Release build (64 -> 60 ms a frame, run 50609112892).
       - name: Optimized build
-        if: always() && (inputs.optimized || inputs.parity)
+        if: always() && (inputs.optimized || inputs.parity || inputs.flight)
         run: |
           start=$(date +%s)
           if [ "${{ inputs.wmo }}" = true ]; then
@@ -106,6 +107,14 @@ jobs:
           grep -hE '^native:' mem-swift.txt 2>/dev/null | sort -u
           if grep -qE '^native: pipeline FAILED' mem-swift.txt 2>/dev/null; then echo "::error::$(grep -m1 -E '^native: pipeline FAILED' mem-swift.txt | cut -c1-200)"; exit 1; fi
           if grep -qE '^fly: (failed|NOT done|NO PLANE)' mem-swift.txt 2>/dev/null; then echo "::error::fly check: $(grep -m1 -E '^fly: (failed|NOT done|NO PLANE)' mem-swift.txt)"; exit 1; fi
+      # the flight memory check (run/main.swift MEM_FLIGHT): memory and the GPU every 2 km, then what macOS leaks finds unreachable
+      - name: Flight memory
+        if: always() && inputs.flight
+        run: |
+          test -x islander-o || exit 0
+          TT_FLY=1 MEM_FLIGHT=40 MEM_LEAKS=1 MallocStackLogging=1 MEM_PLANES=1 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 2400 ./islander-o 0 > flight-swift.txt 2>&1; echo "exit $?" >> flight-swift.txt
+          grep -E '^(mem|fly):|^Uncaught|^exit' flight-swift.txt | grep -v 'fly: game second' || tail -30 flight-swift.txt
+          test -f leaks.txt && python3 tools/ci/leaks_summary.py leaks.txt || true
       # HIGH GRAPHICS (hq.js, Options): the sky photo and material textures from Poly Haven, then a frame drawn with it
       - name: High graphics check
         if: always() && inputs.hq

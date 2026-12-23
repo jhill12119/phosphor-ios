@@ -426,12 +426,32 @@ if let n = parityFrames {
                 print("fly: skin file \(n): written \(ds.count) times; first vs fresh now: \(box(px[0], pb, wB)); last vs fresh now: \(box(px[px.count - 1], pb, wB)); first vs cached: \(box(px[0], pa, wB))")
             }
             print("fly: skin cached vs fresh: \(box(pa, pb, wB)); fresh vs fresh again: \(box(pb, pc, wB)); livery \(game.lvId(.str("a330")).s), badge \(game.AK_BADGE["complete"].truthy)")
+            // MEM_FLIGHT=km: the seated A330 carried along x at 300 m over the ground's start, 250 m/s, its doors shut (Van: the
+            // app climbs to 5.1 GB in a flight and is ended); every 2 km the memory, the GPU and what the cities and terrain hold
+            if let km = env["MEM_FLIGHT"].flatMap(Double.init), !game.akSeat.isNullish {
+                let P = game.akSeat["P"], x0 = P["x"].n, z0 = P["z"].n, y0 = P["y"].n
+                func cities() -> String { let c = jsGlobal["owBuild"]; return c.isNullish || c["city"]["mem"].isNullish ? "no city line" : c["city"].method("mem").s }
+                line("flight start: " + cities())
+                var d = 0.0, next = 2000.0
+                while d < km * 1000 {
+                    d += 250.0 / 60
+                    P["x"] = .num(x0 + d); P["z"] = .num(z0); P["y"] = .num(y0 + 300); P["onG"] = .bool(false); P["V"] = .num(0); P["door"] = .num(0); P["doorWant"] = .num(0)
+                    f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t)
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.001)); jsDrainMicrotasks()
+                    if d >= next {
+                        next += 2000
+                        line(String(format: "flight %.0f km (plane x %.0f, player %.0f %.0f, seated %@)", d / 1000, P["x"].n, game.player["pos"][0.0].n, game.player["pos"][2.0].n, game.akSeat.isNullish ? "no" : "yes"))
+                        print("mem:   " + cities())
+                    }
+                }
+                line("flight done, errors \(errs() - e0)")
+            }
         }
         // the KLM livery for the 747, as the app's choice would leave it (LV_FOR.b744 index of 'kl')
         game.lvCur["b744"] = .num(6)
         let builds: [(String, () throws -> JS)] = [("747 (jbShared)", game.jbShared), ("747 KLM airframe (jbAirOf)", game.jbAirOf),
             ("A321", game.apShared), ("A350", game.bpShared), ("A380", game.xsShared), ("MD-11", game.mdShared), ("777", game.svShared)]
-        for (name, f) in builds {
+        for (name, f) in builds where env["MEM_FLIGHT"] == nil {
             let prof = env["PLANE_PROFILE"] != nil && name.hasPrefix("747 (") ? startSample(Int(env["PLANE_PROFILE"]!) ?? 20, "plane-profile-raw.txt") : nil
             defer { prof?.waitUntilExit() }
             let t0 = Date()
