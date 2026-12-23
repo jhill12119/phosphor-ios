@@ -119,7 +119,8 @@ func startSample(_ secs: Int, _ file: String) -> Process? {
 let loadProf = env["LOAD_PROFILE"] != nil ? startSample(Int(env["LOAD_PROFILE"]!) ?? 40, "load-profile-raw.txt") : nil
 let t0 = Date()
 // the livery cache in a fresh folder of its own (the fly check below writes, then reads, it)
-let lvDir = FileManager.default.temporaryDirectory.appendingPathComponent("lv-\(ProcessInfo.processInfo.processIdentifier)")
+// (LV_DIR: a folder given, kept between runs: the second start reads what the first kept)
+let lvDir = env["LV_DIR"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory.appendingPathComponent("lv-\(ProcessInfo.processInfo.processIdentifier)")
 JSLiveryCache.install(dir: lvDir)
 JSLiveryCache.keepWritten = true
 // HQ=1: each high graphics cabin's build time (build.js hqCabBuild; on the web the A330's is about 0.6 s)
@@ -227,6 +228,15 @@ if let n = parityFrames {
         for _ in 0..<3 { f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle() }
         shot?("hq-frame")
         if let g = gpuMs { let a = g(10).sorted(); if !a.isEmpty { print(String(format: "hq gpu: %.2f ms a frame (median of 10)", a[a.count / 2])) } }
+        // the cabins kept for the next start (JSLiveryCache): each file read back and packed again must be the same bytes
+        let cabs = JSLiveryCache.written.filter { $0.key.contains("-cab-") }
+        if cabs.isEmpty { print("hq cabin cache: nothing kept") }
+        for (name, ds) in cabs.sorted(by: { $0.key < $1.key }) {
+            guard let d = ds.last else { continue }
+            let t = Date(), v = JSPack.unpack(d), ms = Date().timeIntervalSince(t) * 1000
+            let same = v.flatMap { JSPack.pack($0) } == d
+            print(String(format: "hq cabin cache: %@ %.1f MB, read back in %.0f ms, %@", name, Double(d.count) / 1e6, ms, v == nil ? "NOT READ" : same ? "same" : "DIFFERENT"))
+        }
     }
     // play as the app opens it: PLAY pressed, the title page, PLAY on it; then what the page shows at fixed places, as
     // the app draws it (JSPageHUD; shoot.js prints the web's the same way: "hud:" lines)

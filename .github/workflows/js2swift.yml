@@ -110,7 +110,7 @@ jobs:
         if: always() && inputs.parity
         run: |
           test -x islander-o || exit 0
-          (HQ=1 TT_FLY=60 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 900 ./islander-o 0 > hq-swift.txt 2>&1; echo "exit $?" >> hq-swift.txt) &
+          (LV_DIR=$PWD/lv-hq HQ=1 TT_FLY=60 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 900 ./islander-o 0 > hq-swift.txt 2>&1; echo "exit $?" >> hq-swift.txt) &
           # where its time goes while it loads: macOS's sampler, 10 s at about 1 minute and again at about 4
           for at in 60 180; do sleep $at; pid=$(pgrep -n -x islander-o) && sample "$pid" 10 -mayDie -file hq-profile-$at-raw.txt > /dev/null 2>&1; done
           wait || true
@@ -119,6 +119,10 @@ jobs:
             test -f hq-profile-$at.txt && { echo "---- hq profile at $at s"; grep -A40 "Sort by top of stack" hq-profile-$at.txt | cut -c1-200; }
           done
           grep -E '^(hq|hq gpu|hq cabin|native|shot hq|fly: (plane|done|failed|NOT|NO))|^Uncaught|^exit' hq-swift.txt || tail -30 hq-swift.txt
+          # a second start with the same folder: the cabins come from the disk
+          LV_DIR=$PWD/lv-hq HQ=1 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 900 ./islander-o 0 > hq2-swift.txt 2>&1 || true
+          echo '---- second start'; grep -E '^(hq: (frame|on)|hq cabin)|^Uncaught|^exit' hq2-swift.txt || tail -20 hq2-swift.txt
+          if grep -qE '^hq cabin cache: .*(NOT READ|DIFFERENT)' hq-swift.txt; then echo "::error::$(grep -m1 -E '^hq cabin cache: .*(NOT READ|DIFFERENT)' hq-swift.txt)"; exit 1; fi
           if ! grep -qE '^hq: on=true env=set' hq-swift.txt; then echo "::error::high graphics: $(grep -m1 '^hq:' hq-swift.txt || echo 'no hq line')"; exit 1; fi
       - name: Compare
         if: always() && inputs.parity

@@ -44,7 +44,7 @@ var jsImagesLoading = 0
 enum JSLiveryCache {
     static var dir: URL?
     private static var served = Set<ObjectIdentifier>()       // e objects filled from the disk (nothing to write back)
-    static var hits = 0, writes = 0
+    static var hits = 0, writes = 0, cabHits = 0, cabWrites = 0
     static var keepWritten = false                            // the harness: every file's writes kept (written), to compare
     static var written: [String: [Data]] = [:] { didSet { if !keepWritten && !written.isEmpty { written = [:] } } }
 
@@ -131,12 +131,117 @@ enum JSLiveryCache {
     // canvas painted before (a repaint, lvTexPaint's scratch) starts from what the last painting left set on its
     // context, so it may differ (the A330's titles did)
     private static func paintLoad(_ name: String, _ a: [JS]) -> JS? {
+        if name == "hqCabBuild" { return cabLoad(a) }
         guard a.count >= 2, a[0].isNullish, let f = file(["p", name, a[1].s]), let cs = read(f, into: [a[0]]) else { return nil }
         hits += 1
         return cs[0]
     }
     private static func paintSave(_ name: String, _ a: [JS], _ r: JS) {
+        if name == "hqCabBuild" { cabSave(a, r); return }
         guard a.count >= 2, a[0].isNullish, jsImagesLoading == 0, r.asObj != nil, let f = file(["p", name, a[1].s]) else { return }
         write(f, [r])
     }
+
+    // ---- high graphics cabins (build.js hqCabBuild(kind, D, S, own, id)): 8 to 20 s each here, about 0.6 s on the
+    // web. What it returns is plain data (geometry, materials, lamps, windows), the same for a build, a kind and a
+    // livery: kept on the disk, the next time read back instead of built. Only a plane's shared cabin (own false).
+    private static func cabFile(_ a: [JS]) -> URL? {
+        guard a.count >= 5, !a[3].truthy, !a[0].s.isEmpty else { return nil }
+        return file(["cab", a[0].s, a[4].s])
+    }
+    private static func cabLoad(_ a: [JS]) -> JS? {
+        guard let f = cabFile(a), let d = try? Data(contentsOf: f, options: .mappedIfSafe) else { return nil }
+        guard let v = JSPack.unpack(d) else { try? FileManager.default.removeItem(at: f); return nil }
+        cabHits += 1
+        return v
+    }
+    private static func cabSave(_ a: [JS], _ r: JS) {
+        guard let f = cabFile(a), r.asObj != nil, !r["bad"].truthy, let d = JSPack.pack(r) else { return }
+        if keepWritten { written[f.lastPathComponent, default: []].append(d) }
+        DispatchQueue.global(qos: .utility).async { if (try? d.write(to: f, options: .atomic)) != nil { DispatchQueue.main.async { cabWrites += 1 } } }
+    }
 }
+
+// Plain JS data as bytes and back: undefined, null, booleans, numbers, strings, arrays, typed arrays and plain
+// objects (their own keys, in order). Anything else (a function, a Map, a class's object) is not packed: nil.
+// The same object reached twice comes back as two copies.
+enum JSPack {
+    private static let magic = Data("JSP1".utf8)
+    static func pack(_ v: JS) -> Data? {
+        var out = magic
+        func u32(_ x: Int) { var y = UInt32(x).littleEndian; withUnsafeBytes(of: &y) { out.append(contentsOf: $0) } }
+        func put(_ v: JS, _ depth: Int) -> Bool {
+            guard depth < 64 else { return false }
+            switch v {
+            case .undefined: out.append(0)
+            case .null: out.append(1)
+            case .bool(let b): out.append(b ? 3 : 2)
+            case .num(let x): out.append(4); var y = x.bitPattern.littleEndian; withUnsafeBytes(of: &y) { out.append(contentsOf: $0) }
+            case .str(let t): let u = Data(t.utf8); out.append(5); u32(u.count); out.append(u)
+            case .arr(let a): out.append(6); u32(a.a.count); for x in a.a where !put(x, depth + 1) { return false }
+            case .nums(let n):
+                if let g = n.gen { out.append(6); u32(g.a.count); for x in g.a where !put(x, depth + 1) { return false }; return true }
+                guard let k = kinds.firstIndex(of: n.kind) else { return false }
+                out.append(7); out.append(UInt8(k)); out.append(n.isBuffer ? 1 : 0); u32(n.a.count)
+                if n.kind == .f32 { let f = n.a.map { Float($0) }; f.withUnsafeBytes { out.append(contentsOf: $0) } }
+                else { n.a.withUnsafeBytes { out.append(contentsOf: $0) } }
+            case .obj(let o):
+                guard o.call == nil, o.re == nil, o.promise == nil, o.cls == nil, !o.lenient else { return false }
+                let ks = o.keys
+                out.append(8); u32(ks.count)
+                for k in ks { let u = Data(k.utf8); u32(u.count); out.append(u); if !put(o[k], depth + 1) { return false } }
+            case .map: return false
+            }
+            return true
+        }
+        return put(v, 0) ? out : nil
+    }
+    private static let kinds: [JSNums.Kind] = [.f64, .f32, .i32, .i16, .i8, .u8, .u8c, .u16, .u32]
+    static func unpack(_ d: Data) -> JS? {
+        guard d.count > 4, d.prefix(4) == magic else { return nil }
+        return d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> JS? in
+            var at = 4
+            func need(_ n: Int) -> Bool { n >= 0 && at + n <= raw.count }
+            func u32() -> Int? { guard need(4) else { return nil }; let v = raw.loadUnaligned(fromByteOffset: at, as: UInt32.self).littleEndian; at += 4; return Int(v) }
+            func str(_ n: Int) -> String? { guard need(n) else { return nil }; let t = String(decoding: UnsafeRawBufferPointer(rebasing: raw[at..<at + n]), as: UTF8.self); at += n; return t }
+            func get(_ depth: Int) -> JS? {
+                guard depth < 64, need(1) else { return nil }
+                let tag = raw[at]; at += 1
+                switch tag {
+                case 0: return .undefined
+                case 1: return .null
+                case 2: return .bool(false)
+                case 3: return .bool(true)
+                case 4: guard need(8) else { return nil }; let b = raw.loadUnaligned(fromByteOffset: at, as: UInt64.self).littleEndian; at += 8; return .num(Double(bitPattern: b))
+                case 5: guard let n = u32(), let t = str(n) else { return nil }; return .str(t)
+                case 6:
+                    guard let n = u32(), need(n) else { return nil }
+                    var a: [JS] = []; a.reserveCapacity(n)
+                    for _ in 0..<n { guard let x = get(depth + 1) else { return nil }; a.append(x) }
+                    return .array(a)
+                case 7:
+                    guard need(2) else { return nil }
+                    let k = Int(raw[at]), buf = raw[at + 1] == 1; at += 2
+                    guard k < kinds.count, let n = u32() else { return nil }
+                    let kind = kinds[k], w = kind == .f32 ? 4 : 8
+                    guard need(n * w) else { return nil }
+                    var a = [Double](repeating: 0, count: n)
+                    if kind == .f32 { for i in 0..<n { a[i] = Double(raw.loadUnaligned(fromByteOffset: at + i * 4, as: Float.self)) } }
+                    else { for i in 0..<n { a[i] = raw.loadUnaligned(fromByteOffset: at + i * 8, as: Double.self) } }
+                    at += n * w
+                    let r = JSNums(a, kind: kind); r.isBuffer = buf
+                    return .nums(r)
+                case 8:
+                    guard let n = u32(), need(n) else { return nil }
+                    var p: [(String, JS)] = []; p.reserveCapacity(n)
+                    for _ in 0..<n { guard let kl = u32(), let key = str(kl), let x = get(depth + 1) else { return nil }; p.append((key, x)) }
+                    return .object(p)
+                default: return nil
+                }
+            }
+            guard let v = get(0), at == raw.count else { return nil }
+            return v
+        }
+    }
+}
+
