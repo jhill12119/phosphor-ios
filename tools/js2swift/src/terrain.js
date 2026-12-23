@@ -482,6 +482,10 @@ class Terrain {
         this.FAR = o.far || 6000;               // draw distance, meters
         this.REBASE = o.rebase || 1024;         // origin step, meters (a multiple of every texture tile)
         this.CACHE = o.cache || 600;            // nodes kept built
+        // high up (over LOW m, 250 ft, above the ground) the finest nodes are not made: COARSE[0] m nodes from there,
+        // COARSE[1] m over HIGH m; the finer ones made before are let go, and only COARSE_CACHE nodes are kept
+        this.LOW = o.low || 76; this.HIGH = o.high || 600; this.COARSE = o.coarse || [256, 512]; this.COARSE_CACHE = o.coarseCache || 150;
+        this.floor = 0;                         // the finest level made now
         this.islands = o.islands || null;      // { x, z } of the spawn: islands in a sea; null: one land
         this.height = C.makeHeight(this.seed, this.islands);
         this.biome = C.makeBiome(this.seed, !!(this.islands && this.islands.map));
@@ -544,10 +548,13 @@ class Terrain {
             if (this.onRebase) this.onRebase(dx, dz);
         }
         const above = Math.max(0, cy - this.height(cx, cz));
+        const lvOf = (m) => Math.max(0, Math.min(this.LEVELS - 1, Math.round(Math.log2(m / this.MIN))));
+        const fl = above > this.HIGH ? lvOf(this.COARSE[1]) : above > this.LOW * 1.2 || (this.floor > 0 && above > this.LOW) ? lvOf(this.COARSE[0]) : 0;
+        this.floor = fl;
         const want = [], draw = [];
         const visit = n => {
             n.used = this.frame;
-            if (n.level > 0 && this.dist(n, cx, cz, above) < this.SPLIT * n.size) {
+            if (n.level > fl && this.dist(n, cx, cz, above) < this.SPLIT * n.size) {
                 const kids = [0, 1, 2, 3].map(q => this.node(n.level - 1, n.ix * 2 + (q & 1), n.iz * 2 + (q >> 1)));
                 const parts = kids.map(visit);
                 if (parts.every(p => p)) return [].concat(...parts);
@@ -555,7 +562,14 @@ class Terrain {
             }
             if (n.state === 'ready') return [n];
             if (n.state === 'new' && (n.level > 5 || !this.height.ready || this.height.ready(n.x0, n.z0, n.size))) want.push(n);
+            if (n.level > 0 && n.level <= fl) { const r = had(n); if (r) return r; }   // just gone coarse: the finer ones drawn till it comes
             return null;
+        };
+        const had = n => {                      // the finer nodes already made under n, if they cover it (nothing new is asked for)
+            const kids = [0, 1, 2, 3].map(q => this.nodes.get(this.key(n.level - 1, n.ix * 2 + (q & 1), n.iz * 2 + (q >> 1))));
+            if (kids.some(k => !k)) return null;
+            const parts = kids.map(k => { k.used = this.frame; return k.state === 'ready' ? [k] : k.level > 0 ? had(k) : null; });
+            return parts.every(q => q) ? [].concat(...parts) : null;
         };
         const R = this.MIN * 2 ** (this.LEVELS - 1);
         const r0x = Math.floor((cx - this.FAR) / R), r1x = Math.floor((cx + this.FAR) / R);
@@ -596,10 +610,13 @@ class Terrain {
         if (n) { n.data = d; n.state = 'ready'; }
     }
     _evict() {
-        if (this.nodes.size <= this.CACHE) return;
+        const cap = this.floor > 0 ? this.COARSE_CACHE : this.CACHE;
+        const fine = this.floor > 0 && [...this.nodes.values()].some(n => n.level < this.floor && n.used < this.frame - 2 && n.state !== 'building');
+        if (this.nodes.size <= cap && !fine) return;
         const old = [...this.nodes.values()].filter(n => n.used < this.frame - 2 && n.state !== 'building')
-            .sort((a, b) => a.used - b.used);
-        for (const n of old.slice(0, this.nodes.size - this.CACHE)) {
+            .sort((a, b) => (a.level < this.floor ? 0 : 1) - (b.level < this.floor ? 0 : 1) || a.used - b.used);
+        const nf = old.filter(n => n.level < this.floor).length;
+        for (const n of old.slice(0, Math.max(nf, this.nodes.size - cap))) {
             if (this.onDrop) this.onDrop(n);
             this.nodes.delete(n.key);
         }

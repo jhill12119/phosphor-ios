@@ -1,6 +1,7 @@
-TerrainCoreJS: src/terrain.js -> TerrainCoreJS.swift, 1498 lines; parameters typed as numbers 90, as JS values 66; inference rounds 5
-FloraCoreJS: src/flora.js -> FloraCoreJS.swift, 236 lines; parameters typed as numbers 16, as JS values 13; inference rounds 5
+TerrainCoreJS: src/terrain.js -> TerrainCoreJS.swift, 1691 lines; parameters typed as numbers 80, as JS values 76; inference rounds 6
+FloraCoreJS: src/flora.js -> FloraCoreJS.swift, 271 lines; parameters typed as numbers 16, as JS values 13; inference rounds 6
 
-Unsupported (2):
-/home/vanh/vh-ios/phosphor-app/tools/js2swift/src/terrain.js:212: .buffer of a number array
-/home/vanh/vh-ios/phosphor-app/tools/js2swift/src/terrain.js:212: new Int16Array
+Host globals, read from jsGlobal (0): 
+
+Unsupported (0):
+

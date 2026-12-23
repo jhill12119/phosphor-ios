@@ -3,30 +3,32 @@ import Foundation
 
 final class FloraCoreJS {
     let C: TerrainCoreJS
+    var jsAborted = Set<Int>()                  // scripts that threw at the top level
 
     init(_ C: TerrainCoreJS) {
         self.C = C
+        jsDrainMicrotasks()
     }
 
     func gauss(_ v: Double, _ mu: Double, _ sig: Double) -> Double {
         var t: Double = 0.0
-        t = jsDiv(jsSub(v, mu), sig)
-        return Foundation.exp(jsMul(jsMul(jsNeg(0.5), t), t))
+        t = jsDiv_l(jsSub_l(v, mu), sig)
+        return Foundation.exp(jsMul_l(jsMul_l(jsNeg_l(0.5), t), t))
     }
 
     func u(_ i: Double, _ j: Double, _ k: Double) -> Double {
-        return jsAdd(jsMul(C.hash(i, j, k), 0.5), 0.5)
+        return jsAdd_l(jsMul_l(C.hash(i, j, k), 0.5), 0.5)
     }
 
-    func slopeAt(_ height: JS, _ x: JS, _ z: JS, _ h: JS, _ e: JS) -> Double {
+    func slopeAt(_ height: JS, _ x: JS, _ z: JS, _ h: JS, _ e: JS) throws -> Double {
         var gx: Double = 0.0
         var gz: Double = 0.0
-        gx = jsDiv(jsSub((height.call(jsAddJ(x, e), z)).n, (height.call(JS.num(jsSub(x.n, e.n)), z)).n), jsMul(2.0, e.n))
-        gz = jsDiv(jsSub((height.call(x, jsAddJ(z, e))).n, (height.call(x, JS.num(jsSub(z.n, e.n)))).n), jsMul(2.0, e.n))
-        return jsSub(1.0, jsDiv(1.0, (jsAdd(jsAdd(1.0, jsMul(gx, gx)), jsMul(gz, gz))).squareRoot()))
+        gx = jsDiv_l(jsSub_l((try jsR_l(height.call(jsAddJ_l(x, e), z))).n, (try jsR_l(height.call(JS.num(jsSub_l(x.n, e.n)), z))).n), jsMul_l(2.0, e.n))
+        gz = jsDiv_l(jsSub_l((try jsR_l(height.call(x, jsAddJ_l(z, e)))).n, (try jsR_l(height.call(x, JS.num(jsSub_l(z.n, e.n))))).n), jsMul_l(2.0, e.n))
+        return jsSub_l(1.0, jsDiv_l(1.0, (jsAdd_l(jsAdd_l(1.0, jsMul_l(gx, gx)), jsMul_l(gz, gz))).squareRoot()))
     }
 
-    func trees(_ height: JS, _ biome: JS, _ x0: Double, _ z0: Double, _ size: Double, _ cell: Double, _ lv: JS, _ seed: Double) -> JS {
+    func trees(_ height: JS, _ biome: JS, _ x0: Double, _ z0: Double, _ size: Double, _ cell: Double, _ lv: JS, _ seed: Double) throws -> JS {
         var water: JS = JS.undefined
         var snow: JS = JS.undefined
         var tl: JS = JS.undefined
@@ -63,82 +65,82 @@ final class FloraCoreJS {
         water = lv[0.0]
         snow = lv[1.0]
         tl = lv[2.0]
-        out = JS.array([JS.nums(JSNums()), JS.nums(JSNums()), JS.nums(JSNums()), JS.nums(JSNums()), JS.nums(JSNums())])
+        out = { () -> JS in var jsL = [JS](); jsL.reserveCapacity(5); jsL.append(JS.array([])); jsL.append(JS.array([])); jsL.append(JS.array([])); jsL.append(JS.array([])); jsL.append(JS.array([])); return JS.array(jsL) }()
         o = JSNums([0.0, 0.0, 0.0])
         P = JSNums([0.0, 0.0, 0.0, 0.0, 0.0])
-        n = jsRound(jsDiv(size, cell))
-        ci0 = jsRound(jsDiv(x0, cell))
-        cj0 = jsRound(jsDiv(z0, cell))
-        S = jsBitOr(seed, 0.0)
+        n = jsRound_l(jsDiv_l(size, cell))
+        ci0 = jsRound_l(jsDiv_l(x0, cell))
+        cj0 = jsRound_l(jsDiv_l(z0, cell))
+        S = jsBitOr_l(seed, 0.0)
         j = 0.0
-        var _first42 = true
+        var _first43 = true
         while true {
-            if !_first42 {
+            if !_first43 {
                 j += 1
             }
-            _first42 = false
+            _first43 = false
             if !(j < n) { break }
             i = 0.0
-            var _first43 = true
+            var _first44 = true
             while true {
-                if !_first43 {
+                if !_first44 {
                     i += 1
                 }
-                _first43 = false
+                _first44 = false
                 if !(i < n) { break }
-                ci = jsAdd(ci0, i)
-                cj = jsAdd(cj0, j)
-                x = jsMul(jsAdd(jsAdd(ci, 0.1), jsMul(0.8, u(ci, cj, jsAdd(S, 1.0)))), cell)
-                z = jsMul(jsAdd(jsAdd(cj, 0.1), jsMul(0.8, u(ci, cj, jsAdd(S, 2.0)))), cell)
-                h = height.call(JS.num(x), JS.num(z))
-                above = jsSub(h.n, water.n)
-                if ((above < 0.6) || (h.n > jsSub(snow.n, 60.0))) {
+                ci = jsAdd_l(ci0, i)
+                cj = jsAdd_l(cj0, j)
+                x = jsMul_l(jsAdd_l(jsAdd_l(ci, 0.1), jsMul_l(0.8, u(ci, cj, jsAdd_l(S, 1.0)))), cell)
+                z = jsMul_l(jsAdd_l(jsAdd_l(cj, 0.1), jsMul_l(0.8, u(ci, cj, jsAdd_l(S, 2.0)))), cell)
+                h = (try jsR_l(height.call(JS.num(x), JS.num(z))))
+                above = jsSub_l(h.n, water.n)
+                if ((above < 0.6) || (h.n > jsSub_l(snow.n, 60.0))) {
                     continue
                 }
-                if (((height["cityAt"]).truthy && (height.method("cityAt", JS.num(x), JS.num(z), JS.num(0.01))).truthy) || ((height["bare"]).truthy && (height.method("bare", JS.num(x), JS.num(z))).truthy)) {
+                if (try ((try ((height[jn_cityAt]).truthy && (try jsR_l(height.method(jn_cityAt, JS.num(x), JS.num(z), JS.num(0.01)))).truthy)) || (try ((height[jn_bare]).truthy && (try jsR_l(height.method(jn_bare, JS.num(x), JS.num(z)))).truthy)))) {
                     continue
                 }
-                if (slopeAt(height, JS.num(x), JS.num(z), h, JS.num(1.5)) > 0.3) {
+                if ((try slopeAt(height, JS.num(x), JS.num(z), h, JS.num(1.5))) > 0.3) {
                     continue
                 }
-                _ = biome.call(JS.num(x), JS.num(z), h, JS.nums(o))
+                _ = (try jsR_l(biome.call(JS.num(x), JS.num(z), h, JS.nums(o))))
                 dry = o[0.0]
                 sand = o[1.0]
                 forest = o[2.0]
-                top = jsSub(1.0, C.smooth(jsSub(tl.n, 30.0), jsAddJ(tl, JS.num(40.0)).n, h.n))
+                top = jsSub_l(1.0, C.smooth(jsSub_l(tl.n, 30.0), jsAddJ_l(tl, JS.num(40.0)).n, h.n))
                 shore = ((above < 10.0) ? gauss(above, 2.4, 2.2) : 0.0)
-                dens = jsAdd(0.035, jsMul(0.85, forest))
-                P[0.0] = jsMul(jsMul(jsMul(jsMul(dens, gauss(h.n, 400.0, 115.0)), top), jsSub(1.0, sand)), jsSub(1.0, jsMul(0.5, dry)))
-                P[1.0] = jsMul(jsMul(jsMul(jsMul(jsMul(dens, gauss(h.n, 55.0, 80.0)), top), jsSub(1.0, sand)), jsSub(1.0, jsMul(0.7, dry))), jsSub(1.0, shore))
-                P[2.0] = jsMul(jsMul(jsMul(jsMul(jsMul(dens, gauss(h.n, 190.0, 85.0)), top), jsSub(1.0, sand)), jsSub(1.0, jsMul(0.8, dry))), jsSub(1.0, shore))
-                P[3.0] = jsMul(jsAdd(jsAdd(0.22, jsMul(0.55, forest)), jsMul(0.4, sand)), shore)
-                P[4.0] = jsMul(jsMul(jsMul(jsMul(0.22, jsMax(sand, jsMul(C.smooth(0.45, 0.95, dry), 0.45))), gauss(h.n, 40.0, 170.0)), jsAdd(0.3, jsMul(0.7, u(jsShr(ci, 2.0), jsShr(cj, 2.0), jsAdd(S, 9.0))))), jsSub(1.0, shore))
-                sum = jsAdd(jsAdd(jsAdd(jsAdd(P[0.0], P[1.0]), P[2.0]), P[3.0]), P[4.0])
-                keep = jsMin(0.92, sum)
-                if (u(ci, cj, jsAdd(S, 3.0)) >= keep) {
+                dens = jsAdd_l(0.035, jsMul_l(0.85, forest))
+                P[0.0] = jsMul_l(jsMul_l(jsMul_l(jsMul_l(dens, gauss(h.n, 400.0, 115.0)), top), jsSub_l(1.0, sand)), jsSub_l(1.0, jsMul_l(0.5, dry)))
+                P[1.0] = jsMul_l(jsMul_l(jsMul_l(jsMul_l(jsMul_l(dens, gauss(h.n, 55.0, 80.0)), top), jsSub_l(1.0, sand)), jsSub_l(1.0, jsMul_l(0.7, dry))), jsSub_l(1.0, shore))
+                P[2.0] = jsMul_l(jsMul_l(jsMul_l(jsMul_l(jsMul_l(dens, gauss(h.n, 190.0, 85.0)), top), jsSub_l(1.0, sand)), jsSub_l(1.0, jsMul_l(0.8, dry))), jsSub_l(1.0, shore))
+                P[3.0] = jsMul_l(jsAdd_l(jsAdd_l(0.22, jsMul_l(0.55, forest)), jsMul_l(0.4, sand)), shore)
+                P[4.0] = jsMul_l(jsMul_l(jsMul_l(jsMul_l(0.22, jsMax_l(sand, jsMul_l(C.smooth(0.45, 0.95, dry), 0.45))), gauss(h.n, 40.0, 170.0)), jsAdd_l(0.3, jsMul_l(0.7, u(jsShr_l(ci, 2.0), jsShr_l(cj, 2.0), jsAdd_l(S, 9.0))))), jsSub_l(1.0, shore))
+                sum = jsAdd_l(jsAdd_l(jsAdd_l(jsAdd_l(P[0.0], P[1.0]), P[2.0]), P[3.0]), P[4.0])
+                keep = jsMin_l(0.92, sum)
+                if (u(ci, cj, jsAdd_l(S, 3.0)) >= keep) {
                     continue
                 }
-                r = jsMul(u(ci, cj, jsAdd(S, 4.0)), sum)
+                r = jsMul_l(u(ci, cj, jsAdd_l(S, 4.0)), sum)
                 t = 0.0
                 while ((t < 4.0) && (r >= P[t])) {
-                    r = jsSub(r, P[t])
+                    r = jsSub_l(r, P[t])
                     t += 1
                 }
-                v1 = u(ci, cj, jsAdd(S, 5.0))
-                v2 = u(ci, cj, jsAdd(S, 6.0))
-                v3 = u(ci, cj, jsAdd(S, 7.0))
-                scale = jsMul(jsAdd(0.72, jsMul(0.5, v1)), ((t == 4.0) ? jsAdd(0.8, jsMul(0.4, v2)) : 1.0))
-                tint = jsAdd(0.86, jsMul(0.28, v2))
-                _ = (out[t]).method("push", JS.num(jsSub(x, x0)), JS.num(jsSub(h.n, 0.25)), JS.num(jsSub(z, z0)), JS.num(jsMul(v3, 6.2832)), JS.num(scale), JS.num(jsMul(tint, jsAdd(1.0, jsMul(0.22, dry)))), JS.num(jsMul(tint, jsAdd(0.94, jsMul(0.12, v1)))), JS.num(jsMul(tint, jsSub(1.0, jsMul(0.3, dry)))))
+                v1 = u(ci, cj, jsAdd_l(S, 5.0))
+                v2 = u(ci, cj, jsAdd_l(S, 6.0))
+                v3 = u(ci, cj, jsAdd_l(S, 7.0))
+                scale = jsMul_l(jsAdd_l(0.72, jsMul_l(0.5, v1)), ((t == 4.0) ? jsAdd_l(0.8, jsMul_l(0.4, v2)) : 1.0))
+                tint = jsAdd_l(0.86, jsMul_l(0.28, v2))
+                _ = (try jsR_l((out[t]).method(jn_push, JS.num(jsSub_l(x, x0)), JS.num(jsSub_l(h.n, 0.25)), JS.num(jsSub_l(z, z0)), JS.num(jsMul_l(v3, 6.2832)), JS.num(scale), JS.num(jsMul_l(tint, jsAdd_l(1.0, jsMul_l(0.22, dry)))), JS.num(jsMul_l(tint, jsAdd_l(0.94, jsMul_l(0.12, v1)))), JS.num(jsMul_l(tint, jsSub_l(1.0, jsMul_l(0.3, dry)))))))
             }
         }
-        return out.method("map", JS.fn { [self] a in
-        var a: JS = (a.count > 0 ? a[0] : JS.undefined)
-        return JS.nums({ let v = a; if case .num(let n) = v { return JSNums(count: Int(n), kind: .f32) }; return JSNums(v.asNums.a, kind: .f32) }())
-    })
+        return (try jsR_l(out.method(jn_map, JS.fn { [self] (jsA: [JS]) -> JS in
+        let a: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        return JS.nums(jsTypedNew(.f32, a))
+    })))
     }
 
-    func grass(_ height: JS, _ biome: JS, _ x0: Double, _ z0: Double, _ size: Double, _ cell: Double, _ lv: JS, _ seed: Double) -> JSNums {
+    func grass(_ height: JS, _ biome: JS, _ x0: Double, _ z0: Double, _ size: Double, _ cell: Double, _ lv: JS, _ seed: Double) throws -> JSNums {
         var water: JS = JS.undefined
         var snow: JS = JS.undefined
         var tl: JS = JS.undefined
@@ -169,57 +171,57 @@ final class FloraCoreJS {
         tl = lv[2.0]
         a = JSNums()
         o = JSNums([0.0, 0.0, 0.0])
-        n = jsRound(jsDiv(size, cell))
-        ci0 = jsRound(jsDiv(x0, cell))
-        cj0 = jsRound(jsDiv(z0, cell))
-        S = jsAdd(jsBitOr(seed, 0.0), 101.0)
+        n = jsRound_l(jsDiv_l(size, cell))
+        ci0 = jsRound_l(jsDiv_l(x0, cell))
+        cj0 = jsRound_l(jsDiv_l(z0, cell))
+        S = jsAdd_l(jsBitOr_l(seed, 0.0), 101.0)
         j = 0.0
-        var _first44 = true
+        var _first45 = true
         while true {
-            if !_first44 {
+            if !_first45 {
                 j += 1
             }
-            _first44 = false
+            _first45 = false
             if !(j < n) { break }
             i = 0.0
-            var _first45 = true
+            var _first46 = true
             while true {
-                if !_first45 {
+                if !_first46 {
                     i += 1
                 }
-                _first45 = false
+                _first46 = false
                 if !(i < n) { break }
-                ci = jsAdd(ci0, i)
-                cj = jsAdd(cj0, j)
-                x = jsMul(jsAdd(ci, u(ci, cj, jsAdd(S, 1.0))), cell)
-                z = jsMul(jsAdd(cj, u(ci, cj, jsAdd(S, 2.0))), cell)
-                h = height.call(JS.num(x), JS.num(z))
-                above = jsSub(h.n, water.n)
-                if ((above < 0.4) || (h.n > jsSub(snow.n, 80.0))) {
+                ci = jsAdd_l(ci0, i)
+                cj = jsAdd_l(cj0, j)
+                x = jsMul_l(jsAdd_l(ci, u(ci, cj, jsAdd_l(S, 1.0))), cell)
+                z = jsMul_l(jsAdd_l(cj, u(ci, cj, jsAdd_l(S, 2.0))), cell)
+                h = (try jsR_l(height.call(JS.num(x), JS.num(z))))
+                above = jsSub_l(h.n, water.n)
+                if ((above < 0.4) || (h.n > jsSub_l(snow.n, 80.0))) {
                     continue
                 }
-                if (((height["cityAt"]).truthy && (height.method("cityAt", JS.num(x), JS.num(z), JS.num(0.01))).truthy) || ((height["bare"]).truthy && (height.method("bare", JS.num(x), JS.num(z))).truthy)) {
+                if (try ((try ((height[jn_cityAt]).truthy && (try jsR_l(height.method(jn_cityAt, JS.num(x), JS.num(z), JS.num(0.01)))).truthy)) || (try ((height[jn_bare]).truthy && (try jsR_l(height.method(jn_bare, JS.num(x), JS.num(z)))).truthy)))) {
                     continue
                 }
-                slope = slopeAt(height, JS.num(x), JS.num(z), h, JS.num(0.8))
+                slope = (try slopeAt(height, JS.num(x), JS.num(z), h, JS.num(0.8)))
                 if (slope > 0.44) {
                     continue
                 }
-                _ = biome.call(JS.num(x), JS.num(z), h, JS.nums(o))
+                _ = (try jsR_l(biome.call(JS.num(x), JS.num(z), h, JS.nums(o))))
                 dry = o[0.0]
                 sand = o[1.0]
                 forest = o[2.0]
                 if (sand > 0.75) {
                     continue
                 }
-                land = jsMul(jsMul(jsMul(jsMul(jsSub(1.0, C.smooth(0.12, 0.35, sand)), jsSub(1.0, C.smooth(0.35, 0.6, dry))), jsSub(1.0, C.smooth(0.24, 0.34, slope))), jsSub(1.0, C.smooth(jsSub(tl.n, 50.0), jsAddJ(tl, JS.num(10.0)).n, h.n))), C.smooth(1.2, 3.0, above))
-                if (u(ci, cj, jsAdd(S, 3.0)) >= jsMul(0.3, land)) {
+                land = jsMul_l(jsMul_l(jsMul_l(jsMul_l(jsSub_l(1.0, C.smooth(0.12, 0.35, sand)), jsSub_l(1.0, C.smooth(0.35, 0.6, dry))), jsSub_l(1.0, C.smooth(0.24, 0.34, slope))), jsSub_l(1.0, C.smooth(jsSub_l(tl.n, 50.0), jsAddJ_l(tl, JS.num(10.0)).n, h.n))), C.smooth(1.2, 3.0, above))
+                if (u(ci, cj, jsAdd_l(S, 3.0)) >= jsMul_l(0.3, land)) {
                     continue
                 }
-                v = u(ci, cj, jsAdd(S, 4.0))
-                w = u(ci, cj, jsAdd(S, 5.0))
-                g = jsAdd(0.85, jsMul(0.3, w))
-                _ = a.push(jsSub(x, x0), jsSub(h.n, 0.04), jsSub(z, z0), jsMul(v, 6.2832), jsAdd(0.4, jsMul(0.3, u(ci, cj, jsAdd(S, 6.0)))), jsMul(g, jsAdd(1.0, jsMul(1.6, dry))), jsMul(g, jsAdd(1.0, jsMul(0.5, dry))), jsMul(g, jsSub(1.0, jsMul(0.2, dry))))
+                v = u(ci, cj, jsAdd_l(S, 4.0))
+                w = u(ci, cj, jsAdd_l(S, 5.0))
+                g = jsAdd_l(0.85, jsMul_l(0.3, w))
+                _ = a.push(jsSub_l(x, x0), jsSub_l(h.n, 0.04), jsSub_l(z, z0), jsMul_l(v, 6.2832), jsAdd_l(0.4, jsMul_l(0.3, u(ci, cj, jsAdd_l(S, 6.0)))), jsMul_l(g, jsAdd_l(1.0, jsMul_l(1.6, dry))), jsMul_l(g, jsAdd_l(1.0, jsMul_l(0.5, dry))), jsMul_l(g, jsSub_l(1.0, jsMul_l(0.2, dry))))
             }
         }
         return JSNums(a.a, kind: .f32)
@@ -228,8 +230,41 @@ final class FloraCoreJS {
     private var _exports: JS? = nil
     var exports: JS {
         if let e = _exports { return e }
-        let e = JS.object([("trees", JS.fn { [self] a in return trees((a.count > 0 ? a[0] : JS.undefined), (a.count > 1 ? a[1] : JS.undefined), (a.count > 2 ? a[2] : JS.undefined).n, (a.count > 3 ? a[3] : JS.undefined).n, (a.count > 4 ? a[4] : JS.undefined).n, (a.count > 5 ? a[5] : JS.undefined).n, (a.count > 6 ? a[6] : JS.undefined), (a.count > 7 ? a[7] : JS.undefined).n) }), ("grass", JS.fn { [self] a in return JS.nums(grass((a.count > 0 ? a[0] : JS.undefined), (a.count > 1 ? a[1] : JS.undefined), (a.count > 2 ? a[2] : JS.undefined).n, (a.count > 3 ? a[3] : JS.undefined).n, (a.count > 4 ? a[4] : JS.undefined).n, (a.count > 5 ? a[5] : JS.undefined).n, (a.count > 6 ? a[6] : JS.undefined), (a.count > 7 ? a[7] : JS.undefined).n)) })])
+        let e = JS.object(names: [(jn_trees, jsFnT { [self] (jsA: [JS]) throws -> JS in return try trees((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined).n, (jsA.count > 4 ? jsA[4] : JS.undefined).n, (jsA.count > 5 ? jsA[5] : JS.undefined).n, (jsA.count > 6 ? jsA[6] : JS.undefined), (jsA.count > 7 ? jsA[7] : JS.undefined).n) }), (jn_grass, jsFnT { [self] (jsA: [JS]) throws -> JS in return JS.nums(try grass((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined).n, (jsA.count > 4 ? jsA[4] : JS.undefined).n, (jsA.count > 5 ? jsA[5] : JS.undefined).n, (jsA.count > 6 ? jsA[6] : JS.undefined), (jsA.count > 7 ? jsA[7] : JS.undefined).n)) })])
         _exports = e
         return e
     }
 }
+
+// this file's copies of the runtime helpers it calls (see localHelpers in js2swift.js)
+@inline(__always) fileprivate func jsR_l(_ v: JS) throws -> JS { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
+@inline(__always) fileprivate func jsR_l(_ v: Double) throws -> Double { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
+@inline(__always) fileprivate func jsR_l(_ v: Bool) throws -> Bool { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
+@inline(__always) fileprivate func jsR_l(_ v: Void) throws { if let p = jsPending { jsPending = nil; throw JSThrown(p) } }
+@inline(__always) fileprivate func jsR_l<T>(_ v: T) throws -> T { if let p = jsPending { jsPending = nil; throw JSThrown(p) }; return v }
+@inline(__always) fileprivate func jsAddJ_l(_ a: JS, _ b: JS) -> JS { a + b }
+@inline(__always) fileprivate func jsNeg_l(_ a: Double) -> Double { -a }
+@inline(__always) fileprivate func jsDiv_l(_ a: Double, _ b: Double) -> Double { a / b }
+@inline(__always) fileprivate func jsMul_l(_ a: Double, _ b: Double) -> Double { a * b }
+@inline(__always) fileprivate func jsSub_l(_ a: Double, _ b: Double) -> Double { a - b }
+@inline(__always) fileprivate func jsAdd_l(_ a: Double, _ b: Double) -> Double { a + b }
+@inline(__always) fileprivate func jsMin_l(_ a: Double...) -> Double { var m = Double.infinity; for v in a { if v.isNaN { return .nan }; if v < m { m = v } }; return m }
+@inline(__always) fileprivate func jsMax_l(_ a: Double...) -> Double { var m = -Double.infinity; for v in a { if v.isNaN { return .nan }; if v > m { m = v } }; return m }
+@inline(__always) fileprivate func jsRound_l(_ v: Double) -> Double { (v + 0.5).rounded(.down) == 0 && v < 0 ? -0.0 : (v + 0.5).rounded(.down) }
+@inline(__always) fileprivate func jsShr_l(_ a: Double, _ b: Double) -> Double { Double(jsToInt32_l(a) >> (jsToUint32_l(b) & 31)) }
+@inline(__always) fileprivate func jsToUint32_l(_ v: Double) -> UInt32 { UInt32(bitPattern: jsToInt32_l(v)) }
+@inline(__always) fileprivate func jsToInt32_l(_ v: Double) -> Int32 {
+    if v.isNaN || v.isInfinite { return 0 }
+    if abs(v) < 2147483648 { return Int32(v.rounded(.towardZero)) }
+    let m = v.rounded(.towardZero).truncatingRemainder(dividingBy: 4294967296)
+    return Int32(truncatingIfNeeded: Int64(m < 0 ? m + 4294967296 : m))
+}
+@inline(__always) fileprivate func jsBitOr_l(_ a: Double, _ b: Double) -> Double { Double(jsToInt32_l(a) | jsToInt32_l(b)) }
+
+// the property names this file reads by id (JSRuntime.swift JSName)
+fileprivate let jn_bare = JSName("bare")
+fileprivate let jn_cityAt = JSName("cityAt")
+fileprivate let jn_grass = JSName("grass")
+fileprivate let jn_map = JSName("map")
+fileprivate let jn_push = JSName("push")
+fileprivate let jn_trees = JSName("trees")
