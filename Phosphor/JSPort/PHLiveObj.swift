@@ -80,8 +80,8 @@ final class PHLiveObj {
         let cpv = PHLiveObj.nums(camera["position"]), cp = cpv.count >= 3 ? SIMD3(cpv[0], cpv[1], cpv[2]) : SIMD3<Double>()
         let moved = pos.map { simd_distance($0, cp) } ?? 1e9
         if s == sig && moved < 5 && now - at < 2000 { return }
-        if s == sig && now - at < 250 && at > 0 { return }      // moving fast: a few times a second is plenty
-        sig = s; at = now; pos = cp
+        if now - at < 250 && at > 0 { return }                  // moving fast, or the scene changing each frame: a few times a second is plenty
+        sig = s; at = now; pos = cp; collects += 1
         for G in groups.values { G.list.removeAll(keepingCapacity: true) }
         var hid = Set<ObjectIdentifier>()
         let reach = PHLiveObj.g(H, "meadowReach")
@@ -153,6 +153,12 @@ final class PHLiveObj {
     }
 
     var any: Bool { !hide.isEmpty }
+    // for the readout: how often it has placed the copies, its groups, the copies, and their bytes
+    private(set) var collects = 0
+    var stats: String {
+        let n = groups.values.reduce(0) { $0 + $1.n }, b = groups.values.reduce(0) { $0 + ($1.buf?.length ?? 0) }
+        return String(format: "LIVE objects: placed %d times, %d groups, %d copies %.0f MB, %d hidden", collects, groups.count, n, Double(b) / 1_048_576, hide.count)
+    }
 
     // in the frame's pass, after the marched ground (LIVE's slots already bound: PHLive.bindObjects)
     func draw(_ enc: MTLRenderCommandEncoder, gpu: (JS) -> PHMetal.GeoGPU?, texture: (JS) -> MTLTexture?, blank: MTLTexture) {

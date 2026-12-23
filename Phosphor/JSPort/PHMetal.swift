@@ -214,6 +214,7 @@ final class PHMetal {
         return String(format: "%d geometries %.0f MB (%d gone), %d textures %.0f MB", geos.count, Double(gb) / 1_048_576,
                       geos.values.filter { $0.owner == nil }.count, texs.count, Double(tb) / 1_048_576)
     }
+    var liveStats: String { liveObj?.stats ?? "" }
     func purge() {
         geos = geos.filter { $0.value.owner != nil }
         texs = texs.filter { $0.value.o != nil }
