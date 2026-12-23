@@ -122,6 +122,21 @@ let t0 = Date()
 let lvDir = FileManager.default.temporaryDirectory.appendingPathComponent("lv-\(ProcessInfo.processInfo.processIdentifier)")
 JSLiveryCache.install(dir: lvDir)
 JSLiveryCache.keepWritten = true
+// HQ=1: each high graphics cabin's build time (build.js hqCabBuild; on the web the A330's is about 0.6 s)
+if env["HQ"] != nil {
+    let v0 = jsHostValueHook, r0 = jsHostResultHook
+    var cabT: [Date] = []
+    jsHostValueHook = { n, a in
+        if n == "hqCabBuild" { let r = v0?(n, a); if r == nil { cabT.append(Date()) } else { print("hq cabin: \(a.first?.s ?? "?") from the host") }; return r }
+        return v0?(n, a)
+    }
+    jsHostResultHook = { n, a, r in
+        if n == "hqCabBuild", let t = cabT.popLast() {
+            print(String(format: "hq cabin: %@ (%@) built in %.1f s", a.first?.s ?? "?", a.count > 4 ? a[4].s : "?", Date().timeIntervalSince(t)))
+        }
+        r0?(n, a, r)
+    }
+}
 // HQ=1: HIGH GRAPHICS on from the start (hq.js reads localStorage 'ow_hq'), as a player who turned it on before
 if env["HQ"] != nil { _ = jsGlobal["localStorage"].method("setItem", "ow_hq", "1") }
 let game = IslanderJS()

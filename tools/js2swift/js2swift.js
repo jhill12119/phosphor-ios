@@ -1185,7 +1185,8 @@ function hostHookLines(F, ind) {
 // livery it paints (lvId of its kind, the one lvGet it reads), so the host may hand back a canvas it kept (on the
 // disk, JSLiveryCache) instead of painting. Emitted as the function, which asks the host first and tells it what
 // the body painted, around the body (name_hostBody)
-const HOST_VALUE_HOOK = /^[a-z]{2}(Skin|Tail)Tex$/;
+// (and hqCabBuild: a plane's high graphics cabin, the same for a build, its kind and its livery)
+const HOST_VALUE_HOOK = /^([a-z]{2}(Skin|Tail)Tex|hqCabBuild)$/;
 function hostValueHookKind(F) {
     const kinds = new Set(), seen = new Set();
     (function walk(n) {
@@ -1201,12 +1202,12 @@ function hostValueHookKind(F) {
 function hostValueHook(F, name, ind) {
     const nm = F.node.id && F.node.id.name;
     if (!nm || name !== nm || !HOST_VALUE_HOOK.test(nm) || F.node.async || !F.hasReturnValue || swiftType(fin(F.ret.t)) !== 'JS') return null;
-    const kind = hostValueHookKind(F);
-    if (!kind) throw new Error('js2swift: a skin or fin painter that reads no one livery kind: ' + nm);
+    const kind = nm === 'hqCabBuild' ? null : hostValueHookKind(F);    // (hqCabBuild is given its livery: its arguments say it all)
+    if (!kind && nm !== 'hqCabBuild') throw new Error('js2swift: a skin or fin painter that reads no one livery kind: ' + nm);
     const args = F.params.map(p => p ? conv({ code: bindingName(p), t: fin(p.tv.t) }, T.js) : 'JS.undefined').join(', ');
     const call = F.params.map((p, i) => p ? bindingName(p) : `p${i}`).join(', '), t = F.mayThrow ? 'try ' : '', I2 = ind + IND;
     return [`${ind}${signature(F, name)} {`,
-        `${I2}let hk: [JS] = [${args}${args ? ', ' : ''}lvId(.str(${JSON.stringify(kind)}))]`,
+        `${I2}let hk: [JS] = [${args}${kind ? `${args ? ', ' : ''}lvId(.str(${JSON.stringify(kind)}))` : ''}]`,
         `${I2}if let r = jsHostHookValue("${nm}", hk) { return r }`,
         `${I2}let r = ${t}${nm}_hostBody(${call})`,
         `${I2}jsHostHookResult("${nm}", hk, r)`,
