@@ -196,11 +196,12 @@ struct TouchControls<H: PlayInput>: View {
     private struct PadButton: View {
         let label: String, size: CGFloat, set: (Bool) -> Void
         @State private var down = false
-        @State private var since = Date.distantPast, press = 0
+        @State private var since = Date.distantPast
+        @State private var press = 0
         // a press is held at least this long: near the screen's edge iOS can hold a short tap back and send its down
         // and up together, and the game, which reads its keys once a frame, never saw it (SPACE only jumped while a
         // finger was already on a stick, when iOS does not hold touches back)
-        static let minHold = 0.12
+        var minHold: Double { 0.12 }
         var body: some View {
             Text(label).font(Web.mono(13)).tracking(13 * 0.12).foregroundStyle(Web.pad).shadow(color: Web.pad.opacity(0.5), radius: 4)
                 .frame(width: size, height: size)
@@ -211,7 +212,7 @@ struct TouchControls<H: PlayInput>: View {
                     if !down { down = true; since = Date(); press += 1; set(true) }
                 }.onEnded { _ in
                     down = false
-                    let mine = press, left = Self.minHold - Date().timeIntervalSince(since)
+                    let mine = press, left = minHold - Date().timeIntervalSince(since)
                     if left <= 0 { set(false) } else { DispatchQueue.main.asyncAfter(deadline: .now() + left) { if press == mine && !down { set(false) } } }
                 })
                 .accessibilityLabel(label == "SPACE" ? "Jump" : label)
