@@ -1474,7 +1474,8 @@ function stmt(s, ind, F) {
             out.push(`${ind}}`);
             return out;
         }
-        case 'BlockStatement': return s.body.flatMap(x => stmt(x, ind, F));
+        // a labeled block (calc: { ... break calc; }): a labeled do, which Swift lets break leave
+        case 'BlockStatement': if (s._label) return [`${ind}${s._label}: do {`, ...s.body.flatMap(x => stmt(x, ind + IND, F)), `${ind}}`]; return s.body.flatMap(x => stmt(x, ind, F));
         case 'ForStatement': {
             const out = [];
             // for (let i ...) with i captured: the head works on i_loop, and each iteration's body on its own i,
