@@ -1000,14 +1000,14 @@ static float3 lvUnAces(float3 g) {
     float3 a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y, c = -0.14 * y;
     return (-b + sqrt(b * b - 4.0 * a * c)) / (2.0 * a);
 }
-fragment float4 liveBrightFS(LiveFullOut i [[stage_in]], texture2d<float> src [[texture(0)]]) {
+fragment float4 liveBrightFS(LiveFullOut i [[stage_in]], texture2d<float> src [[texture(0)]], texture2d<float> gw [[texture(1)]]) {
     int2 b = int2(i.pos.xy) * 4, mx = int2(int(src.get_width()) - 1, int(src.get_height()) - 1);
     float3 c = float3(0.0);
     for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
         float3 v = lvUnAces(src.read(uint2(min(b + int2(x, y), mx))).rgb);
         c += v * smoothstep(0.7, 2.0, dot(v, float3(0.2126, 0.7152, 0.0722)));
     }
-    return float4(c / 16.0, 1.0);
+    return float4(c / 16.0 + gw.read(uint2(i.pos.xy)).rgb, 1.0);   // and the lamps' glow
 }
 fragment float4 liveDownFS(LiveFullOut i [[stage_in]], constant float2& stp [[buffer(0)]], texture2d<float> src [[texture(0)]]) {
     float2 uv = i.pos.xy * stp, st = 1.0 / float2(src.get_width(), src.get_height());
@@ -1022,11 +1022,18 @@ fragment float4 liveBlurFS(LiveFullOut i [[stage_in]], constant float2& dir [[bu
     for (int k = 1; k < 5; k++) c += (src.sample(liveHS, uv + dir * float(k)).rgb + src.sample(liveHS, uv - dir * float(k)).rgb) * W[k];
     return float4(c, 1.0);
 }
-fragment float4 liveGlowFS(LiveFullOut i [[stage_in]], constant float& K [[buffer(0)]], texture2d<float> src [[texture(0)]],
-                           texture2d<float> b1 [[texture(1)]], texture2d<float> b2 [[texture(2)]]) {
+fragment float4 liveGlowFS(LiveFullOut i [[stage_in]], constant float2& K [[buffer(0)]], texture2d<float> src [[texture(0)]],
+                           texture2d<float> b1 [[texture(1)]], texture2d<float> b2 [[texture(2)]], texture2d<float> dof [[texture(3)]]) {
     float3 g = src.read(uint2(i.pos.xy)).rgb;
     float2 uv = i.pos.xy / float2(src.get_width(), src.get_height());
-    float3 b = (b1.sample(liveHS, uv).rgb * 0.6 + b2.sample(liveHS, uv).rgb * 0.4) * K;
+    if (K.y > 0.5) {                    // out of focus: the blurred picture (the least blur of the four texels around, so a sharp edge stays sharp)
+        int2 ds = int2(dof.get_width(), dof.get_height()), q = int2(uv * float2(ds) - 0.5);
+        float c = 1e9;
+        for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) c = min(c, dof.read(uint2(clamp(q + int2(x, y), int2(0), ds - 1))).a);
+        float t = smoothstep(0.6, 1.6, c);
+        if (t > 0.0) g = mix(g, pow(dof.sample(liveHS, uv).rgb, float3(1.0 / 2.2)), t);
+    }
+    float3 b = (b1.sample(liveHS, uv).rgb * 0.6 + b2.sample(liveHS, uv).rgb * 0.4) * K.x;
     if (max(b.r, max(b.g, b.b)) < 1e-4) return float4(g, 1.0);
     float3 x = lvUnAces(g);
     float3 lin = pow(max(g, float3(0.0)), float3(2.2)) + hqACES(x + b) - hqACES(x);
@@ -1134,4 +1141,52 @@ fragment float4 liveObjFS(LiveOOut i [[stage_in]], constant LiveObj& O [[buffer(
     }
     c = lvHaze(c, length(i.P - U.cam.xyz), U);
     return float4(pow(hqACES(c * Q.a.y), float3(1.0 / 2.2)), 1.0);
+}
+
+// ---- LIVE's glow picture and depth of field (rmlive.js glowPass, FS_GLOWOBJ, FS_FOCUS, FS_COC, FS_DOFBLUR). The scene's
+// depth is the frame's own (its first sample): LIVE's marched ground and objects and everything the engine drew.
+struct GlowU { float4x4 VP; float4 nf; };          // nf: near, far, the frame's size over the glow picture's (x, y)
+struct GlowOut { float4 clip [[position]]; float4 col; };
+static float lvLinZ(float z, float2 nf) { return nf.x * nf.y / (nf.y - z * (nf.y - nf.x)); }   // phPerspective's depth, as meters
+static float lvSceneD(depth2d_ms<float> D, float2 uv, float2 nf) {
+    uint2 sz = uint2(D.get_width(), D.get_height()), q = min(uint2(max(uv, float2(0.0)) * float2(sz)), sz - uint2(1));
+    return lvLinZ(D.read(q, 0), nf);
+}
+vertex GlowOut liveGlowObjVS(LiveOIn v [[stage_in]], constant GlowU& G [[buffer(0)]], const device LiveInst* I [[buffer(3)]], uint iid [[instance_id]]) {
+    GlowOut o; o.clip = G.VP * (I[iid].M * float4(v.pos, 1.0)); o.col = float4(I[iid].c.rgb * v.col.rgb, 1.0); return o;
+}
+fragment float4 liveGlowObjFS(GlowOut i [[stage_in]], constant GlowU& G [[buffer(0)]], depth2d_ms<float> D [[texture(0)]]) {
+    uint2 q = min(uint2(i.clip.xy * G.nf.zw), uint2(D.get_width() - 1, D.get_height() - 1));
+    float d = lvLinZ(D.read(q, 0), G.nf.xy), me = lvLinZ(i.clip.z, G.nf.xy);
+    if (me > d * 1.01 + 0.05) discard_fragment();     // behind something
+    return i.col;
+}
+struct DofU { float4 nf; float4 lens; float4 k; };  // nf: near, far; lens: focal^2 / (N * sensor) in quarter pixels, focal (m), the most blur; k: easing, the taps' spacing (uv)
+fragment float4 liveFocusFS(LiveFullOut i [[stage_in]], constant DofU& U [[buffer(0)]], depth2d_ms<float> D [[texture(0)]], texture2d<float> prev [[texture(1)]]) {
+    float m = 1e9;                      // the nearest thing at the middle of the view, eased toward
+    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) m = min(m, lvSceneD(D, float2(0.5) + float2(x, y) * U.k.yz, U.nf.xy));
+    float t = log2(max(m, 0.05));
+    float4 p = prev.read(uint2(0));
+    return float4(p.a > 0.5 ? mix(p.r, t, U.k.x) : t, 0.0, 0.0, 1.0);
+}
+fragment float4 liveCocFS(LiveFullOut i [[stage_in]], constant DofU& U [[buffer(0)]], texture2d<float> src [[texture(0)]],
+                          depth2d_ms<float> D [[texture(1)]], texture2d<float> F [[texture(2)]]) {
+    float2 st = 1.0 / float2(src.get_width(), src.get_height()), uv = i.pos.xy * 4.0 * st;
+    float3 c = float3(0.0);             // a quarter size: the picture (linear) and each texel's blur, signed (nearer < 0)
+    for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) c += pow(src.sample(liveHS, (i.pos.xy * 4.0 + float2(x, y) * 2.0 - 1.0) * st).rgb, float3(2.2));
+    float d = lvSceneD(D, uv, U.nf.xy), Fd = exp2(F.read(uint2(0)).r);
+    float coc = U.lens.x * (d - Fd) / (d * max(Fd - U.lens.y, 1e-3));
+    return float4(c * 0.25, clamp(coc, -U.lens.z, U.lens.z));
+}
+fragment float4 liveDofBlurFS(LiveFullOut i [[stage_in]], constant DofU& U [[buffer(0)]], texture2d<float> src [[texture(0)]]) {
+    float2 st = 1.0 / float2(src.get_width(), src.get_height()), uv = i.pos.xy * st;
+    float4 c0 = src.read(uint2(i.pos.xy));
+    float3 acc = c0.rgb; float w = 1.0;  // a lens's disc: each tap counts where its own blur reaches this far
+    for (int k = 1; k < 48; k++) {
+        float r = U.lens.z * sqrt((float(k) + 0.5) / 48.0), a = float(k) * 2.39996;
+        float4 s = src.sample(liveHS, uv + float2(cos(a), sin(a)) * r * st);
+        float ws = clamp(abs(s.a) - r + 1.0, 0.0, 1.0);
+        acc += s.rgb * ws; w += ws;
+    }
+    return float4(acc / w, abs(c0.a));
 }

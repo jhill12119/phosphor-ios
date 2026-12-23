@@ -315,6 +315,7 @@ struct IslanderJSMetalView: UIViewRepresentable {
         v.colorPixelFormat = .bgra8Unorm; v.depthStencilPixelFormat = .depth32Float
         v.preferredFramesPerSecond = 60; v.sampleCount = 4
         v.depthStencilStorageMode = .private          // the water continues the pass after its frame grab: depth must be kept
+        v.depthStencilAttachmentTextureUsage = [.renderTarget, .shaderRead]   // LIVE's glow picture and depth of field read it
         let screen = UIScreen.main
         if let p = IslanderJSGame.start(dev, lib, color: v.colorPixelFormat, depth: v.depthStencilPixelFormat, samples: 4,
                                          size: screen.bounds.size, scale: Double(screen.scale)) {

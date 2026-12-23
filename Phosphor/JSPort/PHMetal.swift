@@ -48,6 +48,8 @@ final class PHMetal {
         var pos: MTLBuffer?, nor: MTLBuffer?, uv: MTLBuffer?, col: MTLBuffer?, idx: MTLBuffer?, inst: MTLBuffer?
         var count = 0, indexed = false, instN = 0
         var hasCol = true                           // the geometry has its own area colors (else all 1s here)
+        var rad: Float = 0                          // its bounding sphere's radius (local)
+        var oneBright = true                        // rmlive.js oneBright: no colors, or all one bright color (a lamp)
     }
     private var geos: [ObjectIdentifier: GeoGPU] = [:]   // by geometry object; purge() drops those whose object is gone
     private var skyRefl = false
@@ -180,6 +182,16 @@ final class PHMetal {
         var uv = PHMetal.floats(geo["uv"]); if uv.count < n * 2 { uv = Array(repeating: 0, count: n * 2) }
         g.uv = buffer(uv)
         var col = PHMetal.floats(geo["col"]); if col.count < n * 4 { col = Array(repeating: 1, count: n * 4); g.hasCol = false }
+        if g.hasCol {
+            if max(col[0], col[1], col[2]) < 0.7 { g.oneBright = false }
+            else { var i = 4; while i < col.count { if col[i] != col[0] || col[i + 1] != col[1] || col[i + 2] != col[2] { g.oneBright = false; break }; i += 4 } }
+        }
+        do {
+            var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo, i = 0
+            let st = max(1, n / 2000)
+            while i < n { let p = SIMD3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]); lo = simd_min(lo, p); hi = simd_max(hi, p); i += st }
+            g.rad = simd_length(hi - lo) / 2 * 1.05
+        }
         g.col = buffer(col)
         let idx = PHMetal.floats(geo["idx"])
         if !idx.isEmpty { let u = idx.map { UInt32(max(0, $0)) }; g.idx = dev.makeBuffer(bytes: u, length: u.count * 4, options: .storageModeShared); g.indexed = true; g.count = u.count }
@@ -347,7 +359,9 @@ final class PHMetal {
         let vpRect = JSHost.lastEngine.asObj != nil && !JSHost.lastEngine["_vpRect"].isNullish
         let lensFlare = scene["lensFlare"].truthy || liveOn, glintFlare = scene["glintFlare"].truthy
         let glowK: Float = { guard liveOn, let L = JSLive.L else { return 0 }; let v = L["glow"]; return v.isNullish || v.n.isNaN ? 0.35 : Float(v.n) }()
-        if (lensFlare || glintFlare || glowK > 0) && !vpRect && post == nil && !postTried { postTried = true; post = postMake() }
+        let dofN: Float = { guard liveOn, let L = JSLive.L else { return 0 }; let v = L["dof"]; return v.isNullish || v.n.isNaN ? 1 : Float(v.n) }()   // LIVE's f-number
+        var glows: [PHPost.Glow] = []                   // LIVE's lamps, for the glow picture
+        if (lensFlare || glintFlare || glowK > 0 || dofN > 0) && !vpRect && post == nil && !postTried { postTried = true; post = postMake() }
         let fbTex = pass.colorAttachments[0].texture
         let vw = fbTex?.width ?? Int(size.width), vh = fbTex?.height ?? Int(size.height)
         var sunSrc: PHPost.Src?, glintSrc: PHPost.Src?, glintZ: Float?
@@ -372,7 +386,7 @@ final class PHMetal {
             }
         }
         let counters = post?.prepare(pass, want: sunSrc != nil || (glintSrc != nil && glintZ != nil))
-        let bloom: Bool = { if case .arr = scene["meshes"] { return glowK > 0 && post != nil && !vpRect }; return false }()
+        let bloom: Bool = { if case .arr = scene["meshes"] { return (glowK > 0 || dofN > 0) && post != nil && !vpRect }; return false }()
         var enc = passes.begin(pass, cmd, grabs: waters.isEmpty && !bloom ? 0 : 1)
         defer { enc.endEncoding() }
         bindShadows(enc)
@@ -491,6 +505,18 @@ final class PHMetal {
                 D.emissive = SIMD4(PHMetal.v3(pm["emissive"]) * es, 0)
                 let unlit = pm["unlit"].truthy || pm["shading"].s == "unlit", toon = pm["shading"].s == "toon"
                 let water = (pm["waveAmp"].n > 0 || pm["refract2"].n > 0) && opacity < 1
+                // rmlive.js glowOf: an unlit surface glows its color, an emissive one its emission, times 3 to bloom
+                // (not a vehicle's baked-in inside, not a sky dome)
+                if bloom && liveOn && tileBuf == nil && opacity != 0 && !m["_inst"].truthy && !water && pm["shading"].s != "terrain" {
+                    let gj = part.isNullish ? geoV : part["geo"]
+                    let baked = unlit && m["_M"].truthy && pm["map"].isNullish && !(opacity < 0.95) && !g.oneBright
+                    var c: SIMD3<Float>?
+                    if baked || gj["nor"].isNullish || gj["mode"].s == "LINES" || !gj["inst"].isNullish {}
+                    else if unlit { c = PHMetal.v3(pm["color"], [1, 1, 1]) * 3 }
+                    else if max(D.emissive.x, D.emissive.y, D.emissive.z) > 0.02 { c = SIMD3(D.emissive.x, D.emissive.y, D.emissive.z) * 3 }
+                    let sc = max(simd_length(model.columns.0), simd_length(model.columns.1), simd_length(model.columns.2))
+                    if let c, g.rad * sc < 1500 { glows.append(PHPost.Glow(M: model, c: c * (hqOn ? hqU.a.y : 1), g: g)) }
+                }
                 D.mat = SIMD4(Float(pm["specular"].isNullish ? 0.5 : pm["specular"].n), Float(pm["shininess"].isNullish ? 32 : pm["shininess"].n),
                               Float(pm["metallic"].isNullish ? 0 : pm["metallic"].n), unlit ? 1 : toon ? 2 : water ? 3 : 0)
                 D.wave = SIMD4(Float(pm["waveAmp"].isNullish ? 0 : pm["waveAmp"].n), 0, 0, 0)
@@ -518,7 +544,11 @@ final class PHMetal {
                      lensFlare: lensFlare, tint: tint, width: vw, height: vh)
         }
         if bloom, let po = post {
-            enc = passes.split(enc, cmd, last: true, between: { c in if let g = self.passes.grab { po.bloomLevels(c, src: g) } })
+            let lens = PHPost.Lens(fn: dofN, near: Float(camera["near"].n), far: Float(camera["far"].n), fov: Float(camera["fov"].n))
+            let depthT = pass.depthAttachment.texture, vpM = F.viewProj
+            enc = passes.split(enc, cmd, last: true, between: { c in
+                if let g = self.passes.grab { po.bloomLevels(c, src: g, depth: depthT, viewProj: vpM, glows: glows, lens: lens) }
+            })
             if let g = passes.grab { po.bloomComposite(enc, src: g, k: glowK) }
         }
     }
