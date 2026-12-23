@@ -105,6 +105,14 @@ jobs:
           grep -hE '^native:' mem-swift.txt 2>/dev/null | sort -u
           if grep -qE '^native: pipeline FAILED' mem-swift.txt 2>/dev/null; then echo "::error::$(grep -m1 -E '^native: pipeline FAILED' mem-swift.txt | cut -c1-200)"; exit 1; fi
           if grep -qE '^fly: (failed|NOT done|NO PLANE)' mem-swift.txt 2>/dev/null; then echo "::error::fly check: $(grep -m1 -E '^fly: (failed|NOT done|NO PLANE)' mem-swift.txt)"; exit 1; fi
+      # HIGH GRAPHICS (hq.js, Options): the sky photo and material textures from Poly Haven, then a frame drawn with it
+      - name: High graphics check
+        if: always() && inputs.parity
+        run: |
+          test -x islander-o || exit 0
+          HQ=1 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 900 ./islander-o 0 > hq-swift.txt 2>&1; echo "exit $?" >> hq-swift.txt
+          grep -E '^(hq|hq gpu|native|shot hq)|^Uncaught|^exit' hq-swift.txt || tail -30 hq-swift.txt
+          if ! grep -qE '^hq: on=true env=set' hq-swift.txt; then echo "::error::high graphics: $(grep -m1 '^hq:' hq-swift.txt || echo 'no hq line')"; exit 1; fi
       - name: Compare
         if: always() && inputs.parity
         run: NODE_PATH=ptools/node_modules node tools/parity/web/compare.js shots web-shots parity-out | tee parity.txt

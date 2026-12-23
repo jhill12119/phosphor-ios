@@ -116,6 +116,12 @@ enum JSCanvas {
         if imgs.count > 300 { imgs = imgs.filter { $0.value.o.o != nil } }
         return img
     }
+    // a picture decoded by the host (createImageBitmap of a fetched file): drawn as an <img> is
+    static func setPicture(_ o: JSObject, _ img: CGImage) {
+        imgVer += 1
+        imgs[ObjectIdentifier(o)] = (WeakO(o), img, imgVer)
+        if imgs.count > 300 { imgs = imgs.filter { $0.value.o.o != nil } }
+    }
     private static func imgPic(_ src: JS) -> (img: CGImage, ver: Int)? {
         guard let o = src.asObj, let e = imgs[ObjectIdentifier(o)], e.o.o === o else { return nil }
         return (e.img, e.ver)

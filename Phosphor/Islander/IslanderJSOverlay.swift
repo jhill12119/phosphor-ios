@@ -24,6 +24,7 @@ struct IslanderJSUI: Equatable {
     var h1 = "", menuBtns: [JSBtn] = [], by = ""
     var spText = "", optBtns: [String: JSBtn] = [:], mcText = "", mcBtns: [JSBtn] = []
     var bart: [JSBtn] = [], bartValue = "", rpText = "", r0 = true, r1 = false
+    var hq = false, hqText = "", hqNote = "", hqStatus = "", hqCredit = ""       // hq.js's HIGH GRAPHICS row
     var pickH = "", pickP = "", cards: [JSBtn] = [], det: [JSBtn] = [], detText = "", pplay = false
     var black = false, blackOpacity = 0.0, blackText = ""
     var blackStep = "", blackBar: Double?             // the loading bar (ttStep): what the game is doing, how far along (0 to 1)
@@ -102,6 +103,16 @@ extension IslanderJSHost {
                 u.bartValue = sel["value"].s.isEmpty ? (u.bart.first?.id ?? "") : sel["value"].s
                 u.rpText = q(tt, "[data-rp]")["textContent"].s
                 u.r0 = shown(q(tt, "[data-r0]")); u.r1 = shown(q(tt, "[data-r1]"))
+                // HIGH GRAPHICS (hq.js addRow): its two texts, On and Off (the one not chosen dim), what it is loading
+                let hr = byId("hqRow")
+                u.hq = !hr.isNullish
+                if u.hq {
+                    let ps = kids(hr).filter { $0["tagName"].s == "P" && $0["dataset"]["hqst"].isNullish && kids($0).allSatisfy { $0["tagName"].s != "A" } }
+                    u.hqText = ps.first.map(text) ?? ""; u.hqNote = ps.dropFirst().first.map(text) ?? ""
+                    u.hqStatus = text(q(hr, "[data-hqst]"))
+                    u.hqCredit = text(q(hr, "a"))
+                    for k in ["hq1", "hq0"] { let e = q(hr, "[data-\(k)]"); if !e.isNullish { u.optBtns[k] = btn("o" + k, e) } }
+                }
             }
             if u.pick {
                 u.pickH = q(tt, "[data-ph]")["textContent"].s; u.pickP = q(tt, "[data-pp]")["textContent"].s
@@ -420,6 +431,19 @@ private struct IslanderJSTitle: View {
                             .padding(.horizontal, 10).padding(.vertical, 8).background(Color.white, in: RoundedRectangle(cornerRadius: 6))
                     }
                     small("bdg")
+                }
+                if u.hq {
+                    row("HIGH GRAPHICS", u.hqText) { small("hq1"); small("hq0") }.padding(.bottom, -18)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !u.hqNote.isEmpty { Text(u.hqNote).font(.system(size: 14)).foregroundStyle(light.opacity(0.75)).fixedSize(horizontal: false, vertical: true) }
+                        if !u.hqStatus.isEmpty { Text(u.hqStatus).font(.system(size: 14)).foregroundStyle(green) }
+                        if !u.hqCredit.isEmpty, let url = URL(string: "https://polyhaven.com") {
+                            HStack(spacing: 4) {
+                                Text("Textures and skies:").font(.system(size: 13)).foregroundStyle(light.opacity(0.75))
+                                Link(u.hqCredit, destination: url).font(.system(size: 13)).foregroundStyle(light)
+                            }
+                        }
+                    }.padding(.bottom, 26).shadow(color: .black.opacity(0.7), radius: 6)
                 }
                 row("RESET WORLD", u.rpText) {
                     if u.r0 { small("reset") }

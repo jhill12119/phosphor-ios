@@ -13,6 +13,7 @@
         "src/worldmap.js",
         "src/build.js",
         "src/mpworld.js",
+        "src/hq.js",
         "src/waterdepth.js"
       ],
       "name": "IslanderJS",

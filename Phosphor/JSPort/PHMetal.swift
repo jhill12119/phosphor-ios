@@ -213,6 +213,90 @@ final class PHMetal {
         for r in 0..<rows { for c in 0..<cols where !skips.contains([ci + c, ri + r]) { out.append([Float(ci + c) * sx, 0, Float(ri + r) * sz, 0]) } }
         return out
     }
+    // ------------------------------------------------------------------ high graphics (hq.js: engine.hq)
+    // The sky photo (a float mip chain hq.js makes itself) and the material texture array (two RGBA8 layers per class),
+    // made Metal textures when hq.js uploads them (JSHost keeps the numbers), and the values phosphor.js sends as uHQ*
+    private var hqOn = false, hqU = HQU()
+    private var hqEnv: (k: ObjectIdentifier, ver: Double, tex: MTLTexture)?, hqArr: (k: ObjectIdentifier, ver: Double, tex: MTLTexture, have: Set<Int>)?
+    private lazy var hqQueue = dev.makeCommandQueue()
+    private func hqEnvTexture(_ t: JS) -> MTLTexture? {
+        guard let o = t.asObj else { return nil }
+        let k = ObjectIdentifier(o), ver = o["_ver"].n
+        if let e = hqEnv, e.k == k, e.ver == ver { return e.tex }
+        guard let lv = JSHost.glLevels[k], let l0 = lv[0], l0.w > 0, l0.h > 0 else { return nil }
+        var n = 0; while lv[n] != nil { n += 1 }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: l0.w, height: l0.h, mipmapped: n > 1)
+        d.mipmapLevelCount = n; d.usage = .shaderRead
+        guard let tex = dev.makeTexture(descriptor: d) else { return nil }
+        for i in 0..<n {
+            guard let L = lv[i], L.data.count >= L.w * L.h * 4 else { return nil }
+            let half = L.data.prefix(L.w * L.h * 4).map { Float16($0) }
+            half.withUnsafeBytes { tex.replace(region: MTLRegionMake2D(0, 0, L.w, L.h), mipmapLevel: i, withBytes: $0.baseAddress!, bytesPerRow: L.w * 8) }
+        }
+        hqEnv = (k, ver, tex)
+        return tex
+    }
+    private func hqArrTexture(_ t: JS) -> MTLTexture? {
+        guard let o = t.asObj, let A = JSHost.glArrays[ObjectIdentifier(o)], A.w > 0, A.n > 0 else { return nil }
+        let k = ObjectIdentifier(o), ver = o["_ver"].n
+        if let e = hqArr, e.k == k, e.ver == ver { return e.tex }
+        var tex = hqArr?.k == k ? hqArr?.tex : nil, have = hqArr?.k == k ? hqArr!.have : []
+        if tex == nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: A.w, height: A.h, mipmapped: true)
+            d.textureType = .type2DArray; d.arrayLength = A.n; d.usage = .shaderRead
+            tex = dev.makeTexture(descriptor: d); have = []
+        }
+        guard let tx = tex else { return nil }
+        var changed = false
+        for (z, bytes) in A.layers where !have.contains(z) && bytes.count >= A.w * A.h * 4 {
+            bytes.withUnsafeBytes { tx.replace(region: MTLRegionMake2D(0, 0, A.w, A.h), mipmapLevel: 0, slice: z, withBytes: $0.baseAddress!, bytesPerRow: A.w * 4, bytesPerImage: 0) }
+            have.insert(z); changed = true
+        }
+        if changed, let q = hqQueue, let c = q.makeCommandBuffer(), let b = c.makeBlitCommandEncoder() {   // as gl.generateMipmap
+            b.generateMipmaps(for: tx); b.endEncoding(); c.commit()
+        }
+        hqArr = (k, ver, tx, have)
+        return tx
+    }
+    // this frame's high graphics, as phosphor.js decides it (this.hq.on and this.hq.env)
+    private func hqFrame() {
+        let H = JSHost.lastEngine["hq"]
+        hqOn = false; hqU = HQU()
+        guard H.truthy, H["on"].truthy, !H["env"].isNullish, let env = hqEnvTexture(H["env"]) else { return }
+        func num(_ k: String, _ d: Double) -> Float { let v = H[k]; return Float(v.isNullish || v.n.isNaN || v.n == 0 ? d : v.n) }
+        hqOn = true; _ = env
+        hqU.a = SIMD4(1, num("exposure", 1), num("envScale", 1), num("skyScale", 1))
+        hqU.b = SIMD4(Float(H["yaw"].isNullish ? 0 : H["yaw"].n), num("envLods", 8), num("skyScale", 1), -1)
+        _ = H["tex"].isNullish ? nil : hqArrTexture(H["tex"])
+    }
+    private func hqBind(_ enc: MTLRenderCommandEncoder) {
+        guard hqOn, let env = hqEnv?.tex else { return }        // else the encoder's own (HQSlots): off
+        enc.setFragmentBytes(&hqU, length: MemoryLayout<HQU>.stride, index: 8)
+        enc.setFragmentTexture(env, index: 10)
+        if let a = hqArr?.tex { enc.setFragmentTexture(a, index: 11) }
+    }
+    // a draw's texture class (phosphor.js: mat._hq, from hq.js classify, kept on the material), and whether it is water
+    private func hqDraw(_ enc: MTLRenderCommandEncoder, _ m: JS, _ mat: JS, _ geo: JS, terrain: Bool, water: Bool) {
+        guard hqOn else { return }
+        let H = JSHost.lastEngine["hq"], inst = m["_inst"].truthy
+        var U = hqU
+        if mat["_hq"].isUndefinedJS {
+            let c = H["classify"]
+            mat["_hq"] = c.asObj?.call == nil ? .null : { let r = c.call(m, mat, geo); return r.isNullish ? .null : r }()
+        }
+        let q = mat["_hq"], L = q.isNullish || terrain || hqArr == nil ? JS.undefined : H["layers"][q["cls"].s]
+        if !L.isNullish {
+            U.b.w = Float(L["index"].n)
+            let size = !q["size"].isNullish ? q["size"].n : !L["size"].isNullish ? L["size"].n : 2
+            U.c.x = Float(1 / size)
+            U.c.y = Float(!q["k"].isNullish ? q["k"].n : !L["k"].isNullish ? L["k"].n : 0.8)
+            let avg = PHMetal.floats(L["avg"]); if avg.count >= 3 { U.avg = SIMD4(avg[0], avg[1], avg[2], 0) }
+            U.objScale = inst ? SIMD4(1, 1, 1, 0) : SIMD4(PHMetal.v3(m["scale"], [1, 1, 1]), 0)
+        }
+        U.c.z = water ? 1 : 0; U.c.w = inst ? 1 : 0
+        enc.setFragmentBytes(&U, length: MemoryLayout<HQU>.stride, index: 8)
+    }
+
     private func instBuffer(_ p: [SIMD4<Float>]) -> MTLBuffer? { dev.makeBuffer(bytes: p, length: max(p.count, 1) * 16, options: .storageModeShared) }
 
     func encode(scene: JS, camera: JS, pass: MTLRenderPassDescriptor, cmd: MTLCommandBuffer, size: CGSize, time: Float) {
@@ -224,6 +308,7 @@ final class PHMetal {
         var enc = passes.begin(pass, cmd, grabs: waters.isEmpty ? 0 : 1)
         defer { enc.endEncoding() }
         bindShadows(enc)
+        hqFrame(); hqBind(enc)
         let aspect = Float(size.width / max(size.height, 1))
         let proj = phPerspective(fovY: Float(camera["fov"].n), aspect: aspect, near: Float(camera["near"].n), far: Float(camera["far"].n))
         let view = PHMetal.m4(camera.method("view"))
@@ -253,6 +338,9 @@ final class PHMetal {
         if fog["on"].truthy {
             let fc = fog["color"].isNullish ? (sky["mode"].s == "gradient" ? PHMetal.v3(sky["horizon"]) : .zero) : PHMetal.v3(fog["color"])
             F.fogColor = SIMD4(fc, Float(fog["density"].n))
+            // high graphics: distant things fade into the photo's own horizon color, at the game's brightness (hq.js
+            // sets fog.color only while the frame draws, which here is later)
+            if hqOn { let H = JSHost.lastEngine["hq"], hz = PHMetal.v3(H["sky"]["hz"], [fc.x, fc.y, fc.z]); F.fogColor = SIMD4(hz * hqU.b.z, F.fogColor.w) }
         }
         enc.setFrontFacing(.counterClockwise)
         enc.setCullMode(.none)
@@ -262,6 +350,7 @@ final class PHMetal {
             var S = F
             S.sunDir = SIMD4(simd_normalize(PHMetal.v3(sky["sunDir"], [0, -1, 0])), 0)
             S.sunColor = SIMD4(PHMetal.v3(sky["sunColor"], [1, 1, 1]), 1)
+            if hqOn { S.skyInfo.x = min(S.skyInfo.x, 0.012) }       // phosphor.js: the game's sun on the photo, at most 0.012
             enc.setRenderPipelineState(skyPipe); enc.setDepthStencilState(depthOff)
             enc.setFragmentBytes(&S, length: MemoryLayout<PHFrameU>.stride, index: 1)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -295,6 +384,7 @@ final class PHMetal {
                 enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.col, offset: 0, index: 13)
                 enc.setVertexBuffer(inst, offset: 0, index: 3)
                 enc.setVertexBytes(&U, length: MemoryLayout<PHFloU>.stride, index: 2); enc.setFragmentBytes(&U, length: MemoryLayout<PHFloU>.stride, index: 2)
+                hqDraw(enc, m, mat, geoV, terrain: false, water: false)
                 draw(enc, g, instances: g.instN)
                 continue
             }
@@ -310,6 +400,7 @@ final class PHMetal {
                 enc.setVertexBuffer(g.uv, offset: 0, index: 12); enc.setVertexBuffer(g.col, offset: 0, index: 13)
                 enc.setVertexBytes(&T, length: MemoryLayout<PHTerU>.stride, index: 2); enc.setFragmentBytes(&T, length: MemoryLayout<PHTerU>.stride, index: 2)
                 enc.setFragmentTexture(tc, index: 0); enc.setFragmentTexture(terNor, index: 1); enc.setFragmentTexture(terRough, index: 2)
+                hqDraw(enc, m, mat, geoV, terrain: true, water: false)
                 draw(enc, g, instances: 1)
                 continue
             }
@@ -343,6 +434,7 @@ final class PHMetal {
                 enc.setVertexBuffer(g.pos, offset: 0, index: 10); enc.setVertexBuffer(g.nor, offset: 0, index: 11); enc.setVertexBuffer(g.uv, offset: 0, index: 12); enc.setVertexBuffer(g.col, offset: 0, index: 13)
                 enc.setVertexBuffer(tileBuf ?? zero, offset: 0, index: 3)
                 enc.setVertexBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2); enc.setFragmentBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2)
+                hqDraw(enc, m, pm, part.isNullish ? geoV : part["geo"], terrain: false, water: PHMetal.isWater(m, pm))
                 draw(enc, g, instances: tiled?.count ?? 1)
             }
         }
@@ -357,7 +449,7 @@ final class PHMetal {
     private func drawWater(_ waters: [JS], _ encIn: MTLRenderCommandEncoder, _ cmd: MTLCommandBuffer, _ pass: MTLRenderPassDescriptor,
                            _ F: inout PHFrameU, eye: SIMD3<Float>, size: CGSize) -> MTLRenderCommandEncoder {
         let enc = passes.split(encIn, cmd, last: true)
-        bindShadows(enc)
+        bindShadows(enc); hqBind(enc)
         enc.setVertexBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
         enc.setFragmentBytes(&F, length: MemoryLayout<PHFrameU>.stride, index: 1)
         enc.setFrontFacing(.counterClockwise); enc.setCullMode(.back)   // as phosphor.js: a water box shows its top, not its floor
@@ -387,6 +479,7 @@ final class PHMetal {
             enc.setVertexBytes(&D, length: MemoryLayout<PHDrawU>.stride, index: 2)
             enc.setVertexBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4); enc.setFragmentBytes(&U, length: MemoryLayout<WaterU>.stride, index: 4)
             enc.setFragmentTexture(passes.grab, index: 4); enc.setFragmentTexture(dtex ?? blank, index: 5); enc.setFragmentTexture(blank, index: 6)
+            hqDraw(enc, m, mat, m["geo"], terrain: false, water: true)
             draw(enc, g, instances: tiled.count)
         }
         return enc

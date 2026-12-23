@@ -1,3 +1,4 @@
+import ImageIO
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -540,6 +541,9 @@ enum JSHost {
                                          ("TEXTURE_WRAP_S", 10242), ("TEXTURE_WRAP_T", 10243), ("FRAMEBUFFER", 36160), ("COLOR_ATTACHMENT0", 36064),
                                          ("UNPACK_FLIP_Y_WEBGL", 37440), ("R8", 33321), ("R16F", 33325), ("R32F", 33326), ("FLOAT", 5126), ("HALF_FLOAT", 5131), ("TEXTURE12", 33996), ("RED", 6403), ("RGBA8", 32856), ("TEXTURE0", 33984)]
         for (k, v) in consts { g[k] = .num(v) }
+        // what hq.js asks for (its sky photo's float mip chain, its material texture array)
+        for (k, v) in [("TEXTURE_2D_ARRAY", 35866.0), ("RGBA16F", 34842), ("RGBA8", 32856), ("LINEAR_MIPMAP_LINEAR", 9987), ("TEXTURE_MAX_LEVEL", 33085),
+                       ("UNPACK_PREMULTIPLY_ALPHA_WEBGL", 37441), ("TEXTURE6", 33990), ("TEXTURE9", 33993)] where g[k].isNullish { g[k] = .num(v) }
         for m in ["createTexture", "createFramebuffer", "createBuffer", "createRenderbuffer"] { g[m] = fn { _ in .obj(obj("WebGLObject")) } }
         // a texture made from numbers (texImage2D with a typed array: waterdepth.js's depth map) keeps them, a copy as
         // WebGL's upload is, for the Metal engine (PHMetal draws the water with it); image textures are the engine's own
@@ -547,11 +551,44 @@ enum JSHost {
         g["bindTexture"] = fn { a in bound = arg(a, 1).asObj; return .undefined }
         g["texImage2D"] = fn { a in
             if a.count >= 9, let t = bound, case .nums(let x) = arg(a, 8).norm {
-                t["_w"] = arg(a, 3); t["_h"] = arg(a, 4); t["_format"] = arg(a, 2)
-                t["_data"] = .nums(JSNums(x.a, kind: x.kind)); t["_ver"] = .num(t["_ver"].n.isNaN ? 1 : t["_ver"].n + 1)
+                let level = jsInt(arg(a, 1).n)
+                // each mip level the game makes itself (hq.js's sky photo): kept for the Metal engine (PHMetal hqEnv)
+                let k = ObjectIdentifier(t)
+                if level == 0 { glLevels[k] = [:] }
+                if level > 0 || jsInt(arg(a, 2).n) == 34842 {
+                    glLevels[k, default: [:]][level] = (jsInt(arg(a, 3).n), jsInt(arg(a, 4).n), x.a.map { Float($0) })
+                    glTexOwners[k] = Weak(t)
+                }
+                if level == 0 {
+                    t["_w"] = arg(a, 3); t["_h"] = arg(a, 4); t["_format"] = arg(a, 2)
+                    if jsInt(arg(a, 2).n) != 34842 { t["_data"] = .nums(JSNums(x.a, kind: x.kind)) }
+                }
+                t["_ver"] = .num(t["_ver"].n.isNaN ? 1 : t["_ver"].n + 1)
             }
             return .undefined
         }
+        // a texture array (hq.js: per material class two layers of RGBA8): its size, then each layer's bytes
+        g["texStorage3D"] = fn { a in
+            if let t = bound {
+                let k = ObjectIdentifier(t)
+                glArrays[k] = (jsInt(arg(a, 3).n), jsInt(arg(a, 4).n), jsInt(arg(a, 5).n), [:])
+                glTexOwners[k] = Weak(t)
+                t["_ver"] = .num(t["_ver"].n.isNaN ? 1 : t["_ver"].n + 1)
+            }
+            return .undefined
+        }
+        g["texSubImage3D"] = fn { a in
+            guard let t = bound, jsInt(arg(a, 1).n) == 0, case .nums(let x) = arg(a, 10).norm, var A = glArrays[ObjectIdentifier(t)] else { return .undefined }
+            let z = jsInt(arg(a, 4).n), w = jsInt(arg(a, 5).n), h = jsInt(arg(a, 6).n)
+            guard w == A.w, h == A.h, z >= 0, z < A.n, x.a.count >= w * h * 4 else { return .undefined }
+            A.layers[z] = x.a.prefix(w * h * 4).map { UInt8(max(0, min(255, $0))) }
+            glArrays[ObjectIdentifier(t)] = A
+            t["_ver"] = .num(t["_ver"].n.isNaN ? 1 : t["_ver"].n + 1)
+            return .undefined
+        }
+        g["activeTexture"] = fn { _ in .undefined }
+        g["texParameterf"] = fn { _ in .undefined }
+        g["getParameter"] = fn { _ in .num(16) }
         for m in ["deleteTexture", "deleteFramebuffer", "deleteBuffer", "bindFramebuffer", "texSubImage2D",
                   "texParameteri", "pixelStorei", "generateMipmap", "readPixels", "flush", "finish", "viewport", "framebufferTexture2D"] {
             g[m] = fn { _ in .undefined }
@@ -623,6 +660,12 @@ enum JSHost {
         return ctor
     }
     static var allowWrites = true, fetches = 0
+    // textures the game fills from numbers that the Metal engine reads (hq.js): by WebGL texture object
+    static var glLevels: [ObjectIdentifier: [Int: (w: Int, h: Int, data: [Float])]] = [:]
+    static var glArrays: [ObjectIdentifier: (w: Int, h: Int, n: Int, layers: [Int: [UInt8]])] = [:]
+    private static var glTexOwners: [ObjectIdentifier: Weak] = [:]
+    // a fetched file's bytes, for createImageBitmap (hq.js's material pictures): by Blob object
+    private static var blobData: [ObjectIdentifier: (o: Weak, d: Data)] = [:]
     static func response(_ data: Data, _ status: Int, _ url: String, _ headers: [String: String]) -> JS {
         let r = obj("Response", [("ok", .bool(status >= 200 && status < 300)), ("status", .num(Double(status))), ("url", .str(url))])
         let text = { String(decoding: data, as: UTF8.self) }
@@ -632,7 +675,12 @@ enum JSHost {
             return resolved(p.value())
         }
         r["arrayBuffer"] = fn { _ in resolved(jsNewBuffer(Array(data))) }
-        r["blob"] = fn { _ in resolved(.obj(obj("Blob", [("size", .num(Double(data.count)))]))) }
+        r["blob"] = fn { _ in
+            let b = obj("Blob", [("size", .num(Double(data.count)))])
+            blobData[ObjectIdentifier(b)] = (Weak(b), data)
+            if blobData.count > 64 { blobData = blobData.filter { $0.value.o.o != nil } }
+            return resolved(.obj(b))
+        }
         let h = obj("Headers"); h["get"] = fn { a in headers[arg(a, 0).s.lowercased()].map { .str($0) } ?? .null }; h["has"] = fn { a in .bool(headers[arg(a, 0).s.lowercased()] != nil) }
         r["headers"] = .obj(h)
         return .obj(r)
@@ -961,7 +1009,28 @@ enum JSHost {
             return "blob:islander"
         }
         g["URL"]["revokeObjectURL"] = fn { _ in .undefined }
-        g["createImageBitmap"] = fn { a in resolved(arg(a, 0)) }
+        // a Blob of a fetched picture (JPEG, PNG): decoded off the main thread, an ImageBitmap the canvas draws;
+        // anything else is handed back as it was
+        g["createImageBitmap"] = fn { a in
+            let src = arg(a, 0)
+            guard let b = src.asObj, let e = blobData[ObjectIdentifier(b)] else { return resolved(src) }
+            let (p, st) = jsNewPromise()
+            let d = e.d
+            inFlight += 1
+            DispatchQueue.global(qos: .userInitiated).async {
+                let opts = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+                let img = CGImageSourceCreateWithData(d as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, opts) }
+                DispatchQueue.main.async {
+                    inFlight -= 1
+                    guard let img else { st.settle(.object([("name", .str("InvalidStateError")), ("message", .str("The source image could not be decoded."))]), rejected: true); return }
+                    let bm = obj("ImageBitmap", [("width", .num(Double(img.width))), ("height", .num(Double(img.height)))])
+                    bm["close"] = fn { _ in .undefined }
+                    JSCanvas.setPicture(bm, img)
+                    st.resolve(.obj(bm))
+                }
+            }
+            return p
+        }
         // IndexedDB is not there yet: open fails (onerror), so the game falls back to what it does without it
         let idb = obj("IDBFactory")
         idb["open"] = fn { _ in

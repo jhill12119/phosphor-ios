@@ -33,7 +33,7 @@ struct Draw {
 };
 
 struct VIn { float3 pos [[attribute(0)]]; float3 nor [[attribute(1)]]; float2 uv [[attribute(2)]]; float4 col [[attribute(3)]]; };
-struct VOut { float4 clip [[position]]; float3 world; float3 nor; float2 uv; float4 col; };
+struct VOut { float4 clip [[position]]; float3 world; float3 nor; float2 uv; float4 col; float3 lpos; float3 lnor; };
 
 vertex VOut meshVS(VIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                    const device float4* inst [[buffer(3)]], uint iid [[instance_id]]) {
@@ -48,6 +48,7 @@ vertex VOut meshVS(VIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant
     o.nor = normalize((D.normalM * float4(v.nor, 0.0)).xyz);
     o.uv = v.uv * (abs(v.nor.y) > 0.5 ? D.uvs.xy : D.uvs.zw);   // tops/bottoms vs walls tile independently
     o.col = v.col;                                            // the geometry's area colors (white, all map, where it has none)
+    o.lpos = v.pos; o.lnor = v.nor;                           // high graphics lays its textures on in the mesh's own space
     o.clip = F.viewProj * w;
     return o;
 }
@@ -58,6 +59,81 @@ static float3 fogIt(float3 c, float3 world, constant Frame& F) {
     float dist = length(world - F.camPos.xyz);
     float f = 1.0 - exp(-d * d * dist * dist);
     return mix(c, F.fogColor.xyz, clamp(f, 0.0, 1.0));
+}
+
+// ---- high graphics (phosphor.js engine.hq, hq.js): the HDR sky photo as the light all around and in every gloss,
+// Poly Haven's material textures laid on from three sides, deep water, a filmic curve (ACES). Fragment slots:
+// buffer 8 (HQ), textures 10 (the sky photo, with its mips) and 11 (the materials: per class color + height, then
+// normal xy + roughness + AO). A renderer without it binds them off (Water.swift HQSlots: a.x 0).
+struct HQ {
+    float4 a;             // x on, y exposure, z env scale (sky light), w spec scale (the sky as seen)
+    float4 b;             // x yaw, y the photo's mip count, z the sky's scale, w this draw's texture layer (-1 none)
+    float4 c;             // x 1 / meters per repeat, y strength, z water, w instanced
+    float4 avg;           // the class's mean color (linear)
+    float4 objScale;      // the object's scale
+};
+constexpr sampler hqEnvS(s_address::repeat, t_address::clamp_to_edge, filter::linear, mip_filter::linear);
+constexpr sampler hqTexS(address::repeat, filter::linear, mip_filter::linear, max_anisotropy(8));
+static float2 hqPanoUV(float3 d, constant HQ& Q) {
+    float a = atan2(d.z, d.x) + Q.b.x;
+    return float2(fract(a / 6.2831853 + 0.5), 0.5 - asin(clamp(d.y, -1.0, 1.0)) / 3.14159265);
+}
+static float3 hqEnv(float3 d, float lod, constant HQ& Q, texture2d<float> e) { return e.sample(hqEnvS, hqPanoUV(d, Q), level(max(lod, 0.0))).rgb * Q.a.z; }
+static float3 hqSky(float3 d, float lod, constant HQ& Q, texture2d<float> e) { return e.sample(hqEnvS, hqPanoUV(d, Q), level(max(lod, 0.0))).rgb * Q.a.w; }
+static float3 hqACES(float3 x) { x = max(x, float3(0.0)); return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+static float4 hqTri(texture2d_array<float> t, float layer, float3 p, float3 w) {
+    uint l = uint(layer + 0.5);
+    return t.sample(hqTexS, p.zy, l) * w.x + t.sample(hqTexS, p.xz, l) * w.y + t.sample(hqTexS, p.xy, l) * w.z;
+}
+// the three projections' normal maps on the surface normal (whiteout blend), in the mesh's own space
+static float3 hqTriNormal(texture2d_array<float> t, float layer, float3 p, float3 n, float3 w, float k) {
+    uint l = uint(layer + 0.5);
+    float2 tx = (t.sample(hqTexS, p.zy, l).xy * 2.0 - 1.0) * k;
+    float2 ty = (t.sample(hqTexS, p.xz, l).xy * 2.0 - 1.0) * k;
+    float2 tz = (t.sample(hqTexS, p.xy, l).xy * 2.0 - 1.0) * k;
+    float3 nx = float3(tx + n.zy, n.x), ny = float3(ty + n.xz, n.y), nz = float3(tz + n.xy, n.z);
+    return normalize(nx.zyx * w.x + ny.xzy * w.y + nz.xyz * w.z);
+}
+// the sky in a surface, by its gloss (Blinn-Phong exponent -> GGX roughness), as phosphor.js
+static float3 hqGloss(float3 lit, float3 N, float3 V, float3 base, float shin, float specStr, float metal, float ao, constant HQ& Q, texture2d<float> e) {
+    float r = clamp(pow(2.0 / (shin + 2.0), 0.25), 0.05, 1.0);
+    float nv = max(dot(N, V), 0.0);
+    float3 F0 = mix(float3(0.04), base, metal);
+    float3 Fr = F0 + (max(float3(1.0 - r), F0) - F0) * pow(1.0 - nv, 5.0);
+    float3 R = reflect(-V, N);
+    if (R.y < 0.0) R.y *= 0.3;                // below the horizon: the ground, which the blurred sky's lower half stands in for
+    float occ = ao * clamp(specStr * 2.2 + metal, 0.0, 1.0);
+    float3 env = hqSky(R, r * (Q.b.y - 2.0), Q, e);
+    return lit * (1.0 - Fr * occ * (1.0 - metal)) + env * Fr * occ;
+}
+// the sea's surface (phosphor.js hqWaveNormal): deep-water waves, long swell to short chop, fine ripples on top
+static float hqH(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+static float hqRipple(float2 p) { float2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hqH(i), hqH(i + float2(1, 0)), f.x), mix(hqH(i + float2(0, 1)), hqH(i + float2(1, 1)), f.x), f.y); }
+static float3 hqWaveNormal(float2 p, float t, float amp, float foot) {
+    float2 g = float2(0.0);
+    for (int i = 0; i < 10; i++) {
+        float fi = float(i);
+        float L = 42.0 * pow(0.62, fi);
+        float fade = 1.0 - smoothstep(L * 0.12, L * 0.3, foot);
+        if (fade <= 0.0) break;
+        float k = 6.2831853 / L, w = sqrt(9.81 * k);
+        float ang = 0.45 + sin(fi * 2.399) * 1.1;
+        float2 d = float2(cos(ang), sin(ang));
+        float S = 0.11 * (0.7 + 0.3 * sin(fi * 1.7));
+        float2 sg = p / (L * 2.3) + float2(fi * 7.31, fi * 3.17) - d * t * (0.5 * w / k) / (L * 2.3);
+        float env = 0.15 + 1.5 * smoothstep(0.2, 0.8, hqRipple(sg)), wp = hqRipple(p / (L * 3.7) + float2(fi * 5.1 + 11.0, fi * 2.3)) - 0.5;
+        g += d * (S * fade * env * cos(k * dot(d, p) - w * t + fi * 1.93 + wp * 7.0));
+    }
+    float rf = 1.0 - smoothstep(0.08, 0.25, foot);
+    if (rf > 0.0) {
+        float2 q = p * 3.1 + float2(t * 0.9, t * 0.55), e = float2(0.05, 0.0);
+        float h0 = hqRipple(q), hx = hqRipple(q + e.xy), hz = hqRipple(q + e.yx);
+        float2 q2 = p * 7.3 - float2(t * 1.3, -t * 0.4);
+        float h1 = hqRipple(q2), h1x = hqRipple(q2 + e.xy), h1z = hqRipple(q2 + e.yx);
+        g += (float2(hx - h0, hz - h0) * 0.9 + float2(h1x - h1, h1z - h1) * 0.5) * rf;
+    }
+    return normalize(float3(-g.x * amp, 1.0, -g.y * amp));
 }
 
 // ---- the sun's shadow (phosphor.js shadowFactorR): two depth maps from the sun, a near cascade around the player
@@ -142,8 +218,10 @@ static float3 perturbNormal(float3 N, float3 wp, float2 uv, float3 mapN) {
 fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                        texture2d<float> tMap [[texture(0)]], texture2d<float> tNormal [[texture(1)]],
                        texture2d<float> tRough [[texture(2)]], texture2d<float> tAo [[texture(3)]], sampler smp [[sampler(0)]],
-                       constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]]) {
+                       constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]],
+                       constant HQ& Q [[buffer(8)]], texture2d<float> tEnv [[texture(10)]], texture2d_array<float> tHQ [[texture(11)]]) {
     if (dot(F.clip.xyz, F.clip.xyz) > 0.5 && dot(i.world, F.clip.xyz) + F.clip.w < 0.0) discard_fragment();   // submerged geometry stays out of reflections
+    bool hq = Q.a.x > 0.5;
     float3 base = D.color.xyz;
     float2 uv = i.uv;
     float mapA = 1.0;
@@ -151,7 +229,22 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
         if (D.extra.y == 2.0) { mapA = tx.a; if (mapA < 0.02) discard_fragment(); base *= pow(tx.rgb / mapA, float3(2.2)); }
         else { base *= tx.rgb; if (D.extra.y == 1.0) { mapA = tx.a; if (mapA < 0.02) discard_fragment(); } } }
     base = i.col.rgb * mix(D.color.xyz, base, i.col.a);    // phosphor.js: the vertex color's alpha says how much is the map's
-    float ao = D.maps.w > 0.5 ? tAo.sample(smp, uv).r : 1.0;
+    float hqAO = 1.0, hqR = -1.0; float3 hqLN = float3(0.0); bool hqT = false;
+    if (hq && Q.b.w >= 0.0) {                                 // high graphics: the class's real texture, as detail on the object's color
+        float3 ln = normalize(i.lnor);
+        float3 tw = pow(abs(ln), float3(4.0)); tw /= (tw.x + tw.y + tw.z + 1e-5);
+        float3 tp = i.lpos * Q.objScale.xyz * Q.c.x;
+        float k = Q.c.y * (1.0 - smoothstep(300.0, 700.0, length(F.camPos.xyz - i.world)));
+        if (k > 0.005) {
+            float4 ta = hqTri(tHQ, Q.b.w * 2.0, tp, tw), tb = hqTri(tHQ, Q.b.w * 2.0 + 1.0, tp, tw);
+            float3 alb = pow(ta.rgb, float3(2.2)) / max(Q.avg.xyz, float3(0.02));
+            base *= mix(float3(1.0), clamp(alb, 0.0, 2.6), k);
+            hqAO = mix(1.0, tb.a * (0.65 + 0.35 * ta.a), k);
+            hqR = tb.b; hqT = true;
+            if (Q.c.w < 0.5) hqLN = hqTriNormal(tHQ, Q.b.w * 2.0 + 1.0, tp, ln, tw, min(k * 1.4, 1.0));
+        }
+    }
+    float ao = (D.maps.w > 0.5 ? tAo.sample(smp, uv).r : 1.0) * hqAO;
     float mode = D.mat.w;
     float3 color;
     if (mode == 1.0) {
@@ -164,6 +257,7 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
             mapN.y *= D.extra.x;
             N = perturbNormal(N, i.world, uv, mapN);
         }
+        if (hqT && dot(hqLN, hqLN) > 0.5) { float3 Nt = normalize((D.normalM * float4(hqLN, 0.0)).xyz); if (dot(Nt, N) > 0.0) N = Nt; }
         float3 V = normalize(F.camPos.xyz - i.world);
         float specStr = D.mat.x, shin = D.mat.y, metal = clamp(D.mat.z, 0.0, 1.0);
         if (D.maps.z > 0.5) {                                 // the roughness map tempers shininess and specular
@@ -171,15 +265,20 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
             shin = mix(4.0, shin, pow(1.0 - r, 1.5));
             specStr *= 1.0 - r;
         }
+        if (hqT && hqR >= 0.0) {                              // the texture's roughness: rough patches go matte, smooth ones keep their shine
+            shin = mix(shin, mix(4.0, shin, pow(1.0 - hqR, 1.5)), Q.c.y);
+            specStr *= mix(1.0, 1.15 - hqR * 0.8, Q.c.y);
+        }
         float3 dif = base * (1.0 - metal), specCol = mix(float3(1.0), base, metal);
         bool toon = mode == 2.0;
         float3 lit = F.ambient.xyz * base * ao;
+        if (hq) lit = hqEnv(N, Q.b.y - 3.0, Q, tEnv) * dif * ao;   // sky light: the whole sky, blurred, from where the surface faces
         {
             float3 L = normalize(-F.sunDir.xyz);
             float nl = max(dot(N, L), 0.0);
             float3 H = normalize(L + V);
             float sp = pow(max(dot(N, H), 0.0), shin) * specStr;
-            float sh = sunShadow(nl, i.world, N, L, toon ? 2 : 1, SH, tSh, tSh2);
+            float sh = sunShadow(nl, i.world, N, L, toon || hq ? 2 : 1, SH, tSh, tSh2);
             if (toon) { nl = floor(nl * 3.0 + 0.5) / 3.0; sp = step(0.5, sp / max(specStr, 1e-4)) * specStr * 0.5; }
             lit += F.sunColor.xyz * sh * (dif * nl + specCol * sp * step(0.001, nl));
         }
@@ -194,7 +293,8 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
             if (toon) { nl = floor(nl * att * 3.0 + 0.5) / 3.0; att = 1.0; }
             lit += F.fillColor.xyz * att * (dif * nl + specCol * sp * step(0.001, nl));
         }
-        if (mode == 3.0) {                                    // water: a sky-colored sheen toward the horizon
+        if (hq && Q.c.z < 0.5) lit = hqGloss(lit, N, V, base, shin, specStr, metal, ao, Q, tEnv);
+        if (mode == 3.0 && !hq) {                             // water: a sky-colored sheen toward the horizon
             float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
             lit = mix(lit, F.horizon.xyz * 1.2, fres * 0.6);
         }
@@ -202,6 +302,7 @@ fragment float4 meshFS(VOut i [[stage_in]], bool front [[front_facing]], constan
     }
     if (D.extra.z > 0.0 && D.maps.x > 0.5) color += base * smoothstep(0.22, 0.6, max(base.r, max(base.g, base.b))) * D.extra.z;   // mapGlow
     color = fogIt(color, i.world, F);
+    if (hq) color = hqACES(color * Q.a.y);                    // high graphics: a filmic curve before the gamma
     return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), D.color.w * mapA);
 }
 
@@ -219,12 +320,18 @@ static float3 sunDisc(float3 d, constant Frame& F) {
     return F.sunColor.xyz / max(F.sunColor.w, 1e-3) * (smoothstep(1.0 - size, 1.0 - size * 0.35, s) + pow(s, glow) * 0.18);
 }
 
-fragment float4 skyFS(SkyOut i [[stage_in]], constant Frame& F [[buffer(1)]]) {
+fragment float4 skyFS(SkyOut i [[stage_in]], constant Frame& F [[buffer(1)]],
+                      constant HQ& Q [[buffer(8)]], texture2d<float> tEnv [[texture(10)]]) {
     float4 a = F.invViewProj * float4(i.ndc, 1.0, 1.0), b = F.invViewProj * float4(i.ndc, 0.0, 1.0);
     float3 d = normalize(a.xyz / a.w - b.xyz / b.w);
     float t = d.y;
     float3 color;
     float bands = F.skyInfo.y;
+    if (Q.a.x > 0.5) {                                       // high graphics: the HDR photo, with the game's sun or moon on it
+        color = tEnv.sample(hqEnvS, hqPanoUV(d, Q), level(0.0)).rgb * Q.b.z;
+        color += sunDisc(d, F) * 14.0 * step(-0.02, d.y);   // the photo's own sun was painted out
+        return float4(pow(max(hqACES(color * Q.a.y), 0.0), float3(1.0 / 2.2)), 1.0);
+    }
     if (bands > 0.0) {                                       // toon sky: the gradient in flat bands, a hard sun
         float n = max(bands, 2.0);
         float bv = t >= 0.0 ? pow(t, 0.55) : pow(-t, 0.5);
@@ -272,7 +379,9 @@ static float terNoise(float2 p, float per) {
 fragment float4 terrainFS(TOut i [[stage_in]], constant Frame& F [[buffer(1)]], constant Ter& T [[buffer(2)]],
                           texture2d_array<float> tCol [[texture(0)]], texture2d_array<float> tNor [[texture(1)]],
                           texture2d_array<float> tRough [[texture(2)]], sampler smp [[sampler(0)]],
-                          constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]]) {
+                          constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]],
+                          constant HQ& Q [[buffer(8)]], texture2d<float> tEnv [[texture(10)]]) {
+    bool hq = Q.a.x > 0.5;
     float3 Ng = normalize(i.nor);
     float3 wpos = i.world;
     float h = wpos.y, slope = 1.0 - Ng.y;
@@ -325,12 +434,14 @@ fragment float4 terrainFS(TOut i [[stage_in]], constant Frame& F [[buffer(1)]], 
     float3 N = normalize(Tn * tn.x - Bn * tn.y + Ng * tn.z);
     float3 V = normalize(F.camPos.xyz - wpos);
     float shin = mix(4.0, 48.0, pow(1.0 - r, 1.5)), specStr = 0.25 * (1.0 - r);
-    float3 lit = F.ambient.xyz * col;
+    float3 lit = hq ? hqEnv(N, Q.b.y - 3.0, Q, tEnv) * col : F.ambient.xyz * col;
     float3 Ls = normalize(-F.sunDir.xyz);
     float nl = max(dot(N, Ls), 0.0);
     float sp = pow(max(dot(N, normalize(Ls + V)), 0.0), shin) * specStr;
-    lit += F.sunColor.xyz * sunShadow(nl, wpos, N, Ls, 1, SH, tSh, tSh2) * (col * nl + sp * step(0.001, nl));
+    lit += F.sunColor.xyz * sunShadow(nl, wpos, N, Ls, hq ? 2 : 1, SH, tSh, tSh2) * (col * nl + sp * step(0.001, nl));
+    if (hq) lit = hqGloss(lit, N, V, col, shin, specStr, 0.0, 1.0, Q, tEnv);
     float3 color = fogIt(lit, wpos, F);
+    if (hq) color = hqACES(color * Q.a.y);
     return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
 }
 
@@ -340,7 +451,7 @@ struct Flo {
     float4 fade;          // xy center, z start, w end: the grass shrinks away toward the edge of its reach
 };
 struct FVIn { float3 pos [[attribute(0)]]; float3 nor [[attribute(1)]]; float4 col [[attribute(3)]]; };
-struct FOut { float4 clip [[position]]; float3 world; float3 nor; float3 col; };
+struct FOut { float4 clip [[position]]; float3 world; float3 nor; float3 col; float3 lpos; float3 lnor; };
 
 vertex FOut floraVS(FVIn v [[stage_in]], constant Frame& F [[buffer(1)]], constant Flo& M [[buffer(2)]],
                     const device float4* inst [[buffer(3)]], uint iid [[instance_id]]) {
@@ -355,21 +466,40 @@ vertex FOut floraVS(FVIn v [[stage_in]], constant Frame& F [[buffer(1)]], consta
     o.world = w;
     o.nor = float3(ic * v.nor.x + is * v.nor.z, v.nor.y, -is * v.nor.x + ic * v.nor.z);
     o.col = v.col.rgb * i1.yzw;
+    o.lpos = v.pos; o.lnor = v.nor;
     o.clip = F.viewProj * float4(w, 1.0);
     return o;
 }
 
 fragment float4 floraFS(FOut i [[stage_in]], bool front [[front_facing]], constant Frame& F [[buffer(1)]], constant Flo& M [[buffer(2)]],
-                        constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]]) {
+                        constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]],
+                        constant HQ& Q [[buffer(8)]], texture2d<float> tEnv [[texture(10)]], texture2d_array<float> tHQ [[texture(11)]]) {
+    bool hq = Q.a.x > 0.5;
     float3 N = normalize(i.nor);
     float3 V = normalize(F.camPos.xyz - i.world);
     float3 base = i.col;
-    float3 lit = F.ambient.xyz * base;
+    float shin = M.mat.y, specStr = M.mat.x, ao = 1.0;
+    if (hq && Q.b.w >= 0.0) {                                // high graphics: the plant's class texture (foliage, bark), no normal map, as phosphor.js
+        float3 ln = normalize(i.lnor);
+        float3 tw = pow(abs(ln), float3(4.0)); tw /= (tw.x + tw.y + tw.z + 1e-5);
+        float3 tp = i.lpos * Q.c.x;
+        float k = Q.c.y * (1.0 - smoothstep(300.0, 700.0, length(F.camPos.xyz - i.world)));
+        if (k > 0.005) {
+            float4 ta = hqTri(tHQ, Q.b.w * 2.0, tp, tw), tb = hqTri(tHQ, Q.b.w * 2.0 + 1.0, tp, tw);
+            base *= mix(float3(1.0), clamp(pow(ta.rgb, float3(2.2)) / max(Q.avg.xyz, float3(0.02)), 0.0, 2.6), k);
+            ao = mix(1.0, tb.a * (0.65 + 0.35 * ta.a), k);
+            shin = mix(shin, mix(4.0, shin, pow(1.0 - tb.b, 1.5)), Q.c.y);
+            specStr *= mix(1.0, 1.15 - tb.b * 0.8, Q.c.y);
+        }
+    }
+    float3 lit = hq ? hqEnv(N, Q.b.y - 3.0, Q, tEnv) * base * ao : F.ambient.xyz * base;
     float3 L = normalize(-F.sunDir.xyz);
     float nl = max(dot(N, L), 0.0);
-    float sp = pow(max(dot(N, normalize(L + V)), 0.0), M.mat.y) * M.mat.x;
-    lit += F.sunColor.xyz * sunShadow(nl, i.world, N, L, 1, SH, tSh, tSh2) * (base * nl + sp * step(0.001, nl));
+    float sp = pow(max(dot(N, normalize(L + V)), 0.0), shin) * specStr;
+    lit += F.sunColor.xyz * sunShadow(nl, i.world, N, L, hq ? 2 : 1, SH, tSh, tSh2) * (base * nl + sp * step(0.001, nl));
+    if (hq) lit = hqGloss(lit, N, V, base, shin, specStr, 0.0, ao, Q, tEnv);
     float3 color = fogIt(lit, i.world, F);
+    if (hq) color = hqACES(color * Q.a.y);
     return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), 1.0);
 }
 
@@ -420,12 +550,57 @@ static float3 envGradient(float3 d, constant Frame& F) {
 
 fragment float4 waterFS(WOut i [[stage_in]], constant Frame& F [[buffer(1)]], constant WaterU& U [[buffer(4)]],
                         texture2d<float> tRefract [[texture(4)]], texture2d<float> tWDepth [[texture(5)]], texture2d<float> tMirror [[texture(6)]],
-                        constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]]) {
+                        constant Shadow& SH [[buffer(7)]], depth2d<float> tSh [[texture(8)]], depth2d<float> tSh2 [[texture(9)]],
+                        constant HQ& Q [[buffer(8)]], texture2d<float> tEnv [[texture(10)]]) {
     constexpr sampler cs(filter::linear, address::clamp_to_edge);
     if (dot(F.clip.xyz, F.clip.xyz) > 0.5 && dot(i.world, F.clip.xyz) + F.clip.w < 0.0) discard_fragment();
     float uTime = F.skyInfo.z, uWaveAmp = U.wave.x, uRefract = U.wave.z, uCloud = U.wave.w, uOpacity = U.col.w;
     float2 uViewport = U.misc.yz;
     float3 vWorldPos = i.world;
+    if (Q.a.x > 0.5 && F.camPos.y > vWorldPos.y && U.misc.w < 0.5) {
+        // high-graphics water (phosphor.js), composed after the filmic curve (the refraction feed already went through it).
+        // The screen's y runs down in Metal: a lookup's GL offset (x, y) is (x, -y) here.
+        float3 V = normalize(F.camPos.xyz - vWorldPos), L = normalize(-F.sunDir.xyz);
+        float dist = length(F.camPos.xyz - vWorldPos);
+        float foot = dist * 2.0 / max(uViewport.y, 1.0);
+        float3 Nw = hqWaveNormal(vWorldPos.xz, uTime, clamp(uWaveAmp * 5.0, 0.35, 1.6), foot);
+        float nv = max(dot(Nw, V), 0.0);
+        float Fr = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+        float3 R = reflect(-V, Nw); R.y = abs(R.y) + 0.02;
+        float3 refl = hqACES(hqSky(normalize(R), 0.6, Q, tEnv) * Q.a.y);
+        float3 H = normalize(L + V);
+        float a = mix(0.06, 0.22, smoothstep(0.0, 1.0, foot)); float a2 = a * a;
+        float nh = max(dot(Nw, H), 0.0), dd = nh * nh * (a2 - 1.0) + 1.0;
+        float Dg = a2 / (3.14159 * dd * dd);
+        float Fs = 0.02 + 0.98 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+        float sh = dot(Nw, L) > 0.0 ? shadowAt(vWorldPos, float3(0.0, 1.0, 0.0), L, 1, SH, tSh, tSh2) : 0.0;
+        float3 glint = F.sunColor.xyz * Dg * Fs * 0.25 / max(nv, 0.15) * max(dot(Nw, L), 0.0) * sh;
+        float3 sky = hqEnv(float3(0.0, 1.0, 0.0), Q.b.y - 3.0, Q, tEnv);
+        float3 bodyLin = U.col.xyz * (sky * 0.9 + F.sunColor.xyz * max(L.y, 0.0) * 0.25);
+        float crest = clamp(dot(Nw.xz, normalize(L.xz + 1e-4)) * 3.0, 0.0, 1.0) * pow(max(dot(V, -L) * 0.5 + 0.5, 0.0), 3.0);
+        bodyLin += U.col.xyz * float3(0.3, 1.0, 0.8) * F.sunColor.xyz * crest * 0.35;
+        float3 body = hqACES(bodyLin * Q.a.y);
+        float3 refr = body;
+        if (uRefract > 0.0) {
+            float3 Tn = refract(-V, Nw, 1.0 / 1.33);
+            float cosT = max(-Tn.y, 0.2);
+            float dep = 5.0;
+            if (U.depthO.w > 0.5) {
+                float2 t = (vWorldPos.xz - U.depthO.xy) * U.depthO.z;
+                dep = (t.x < 0.0 || t.y < 0.0 || t.x > 1.0 || t.y > 1.0) ? 8.0 : max(tWDepth.sample(cs, t).r, 0.0);
+            }
+            float3 T = exp(-float3(0.45, 0.075, 0.035) * dep / cosT);
+            float2 ruv = clamp(i.clip.xy / uViewport + Nw.xz * 0.035, 0.001, 0.999);
+            float3 bg = pow(tRefract.sample(cs, ruv).rgb, float3(2.2));
+            refr = bg * T + body * (1.0 - T);
+        }
+        float3 wc = mix(refr, refl, Fr) + hqACES(glint * Q.a.y);
+        if (F.fogColor.w > 0.0005) {
+            float f = 1.0 - exp(-F.fogColor.w * F.fogColor.w * dist * dist);
+            wc = mix(wc, hqACES(F.fogColor.xyz * Q.a.y), clamp(f, 0.0, 1.0));
+        }
+        return float4(pow(clamp(wc, 0.0, 1.0), float3(1.0 / 2.2)), uRefract > 0.0 ? 1.0 : mix(0.82, 1.0, Fr) * uOpacity / max(uOpacity, 0.01));
+    }
     // the screen's y runs down in Metal and up in GL: a warp's y is flipped where it moves a screen lookup
     float2 gWarp = float2(0.0);
     if (uRefract > 0.0) {   // screen-space warp that follows the wave slopes

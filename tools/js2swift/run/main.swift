@@ -122,6 +122,8 @@ let t0 = Date()
 let lvDir = FileManager.default.temporaryDirectory.appendingPathComponent("lv-\(ProcessInfo.processInfo.processIdentifier)")
 JSLiveryCache.install(dir: lvDir)
 JSLiveryCache.keepWritten = true
+// HQ=1: HIGH GRAPHICS on from the start (hq.js reads localStorage 'ow_hq'), as a player who turned it on before
+if env["HQ"] != nil { _ = jsGlobal["localStorage"].method("setItem", "ow_hq", "1") }
 let game = IslanderJS()
 print("loaded: \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
 if let n = parityFrames {
@@ -194,6 +196,21 @@ if let n = parityFrames {
         }
     }
     }   // !playOnly
+    // HQ=1: what hq.js loaded (its sky photo and material textures, from Poly Haven), then a frame with it on
+    if env["HQ"] != nil {
+        let H = JSHost.lastEngine["hq"]
+        let until = Date().addingTimeInterval(240)
+        var f = n + 3
+        func layers() -> Int { jsKeys(H["layers"]).count }
+        while Date() < until && (H["env"].isNullish || !H["status"].s.isEmpty) {
+            f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle()
+        }
+        print("hq: on=\(H["on"].s) env=\(H["env"].isNullish ? "none" : "set") lods=\(H["envLods"].s) layers=\(layers()) of 16 res=\(H["res"].s) status=\"\(H["status"].s)\" sky=\(H["sky"]["key"].s)")
+        print("hq: classes " + jsKeys(H["layers"]).sorted().joined(separator: ","))
+        for _ in 0..<3 { f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle() }
+        shot?("hq-frame")
+        if let g = gpuMs { let a = g(10).sorted(); if !a.isEmpty { print(String(format: "hq gpu: %.2f ms a frame (median of 10)", a[a.count / 2])) } }
+    }
     // play as the app opens it: PLAY pressed, the title page, PLAY on it; then what the page shows at fixed places, as
     // the app draws it (JSPageHUD; shoot.js prints the web's the same way: "hud:" lines)
     do {

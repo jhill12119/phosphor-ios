@@ -47,6 +47,27 @@ enum ShadowSlots {
         var u = ShadowU()
         enc.setFragmentBytes(&u, length: MemoryLayout<ShadowU>.stride, index: 7)
         enc.setFragmentTexture(none, index: 8); enc.setFragmentTexture(none, index: 9)
+        HQSlots.off(enc, dev)
+    }
+}
+
+// high graphics' slots (Shaders.metal HQ: fragment buffer 8, textures 10 and 11), off: every encoder starts with them
+// bound, so a shader never reads an unbound slot (the regular projects' player never turns them on)
+struct HQU {
+    var a = SIMD4<Float>(), b = SIMD4<Float>(0, 8, 1, -1), c = SIMD4<Float>(), avg = SIMD4<Float>(0.5, 0.5, 0.5, 0), objScale = SIMD4<Float>(1, 1, 1, 0)
+}
+enum HQSlots {
+    private static var env: MTLTexture?, arr: MTLTexture?
+    static func off(_ enc: MTLRenderCommandEncoder, _ dev: MTLDevice) {
+        if env == nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 1, height: 1, mipmapped: false)
+            d.usage = .shaderRead; env = dev.makeTexture(descriptor: d)
+            let a = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+            a.textureType = .type2DArray; a.arrayLength = 1; a.usage = .shaderRead; arr = dev.makeTexture(descriptor: a)
+        }
+        var q = HQU()
+        enc.setFragmentBytes(&q, length: MemoryLayout<HQU>.stride, index: 8)
+        enc.setFragmentTexture(env, index: 10); enc.setFragmentTexture(arr, index: 11)
     }
 }
 
