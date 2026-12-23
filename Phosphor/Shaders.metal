@@ -694,3 +694,296 @@ fragment float4 waterFS(WOut i [[stage_in]], constant Frame& F [[buffer(1)]], co
     }
     return float4(pow(max(color, 0.0), float3(1.0 / 2.2)), uOpacity);
 }
+
+// ---- LIVE (rmlive.js, F8 or the LIVE button with high graphics on): the ground, the sea and the sky ray marched as
+// you play, then the engine draws everything else on top, depth tested against the marched picture. The ground is
+// a height field: the game's own terrain meshes drawn from above into three float textures round the camera. Its
+// shading, the sea and the sky are rmlive.js HEAD and FS_MARCH line for line; the objects' shadows on the ground
+// come from the engine's own sun shadow maps (buffer 7, textures 8 and 9). Rows run down in Metal, so the height
+// fields and the sun map are drawn flipped and read straight.
+struct Live {
+    float4x4 viewProj;
+    float4 tb0, tb1, tb2;   // the height fields: center x, z, span, texel
+    float4 cam;             // xyz the camera, w the highest ground
+    float4 camF;            // xyz forward, w tan(fov / 2)
+    float4 camR;            // xyz right, w aspect
+    float4 camU;            // xyz up, w one pixel's angle
+    float4 sunL;            // xyz toward the sun, w sun on
+    float4 sunC;            // xyz its color, w water on
+    float4 disc;            // xyz the sky's sun, w its size
+    float4 discCol;         // xyz its color, w fog on
+    float4 fogCol;          // xyz the horizon's color, w fog density
+    float4 scatter;         // xyz the water's own color, w the sea's height
+    float4 misc;            // x wave strength, y time (s), z terrain textures on, w sun map on
+    float4 lev, tile;       // the terrain's levels and texture tiles
+    float4 sb;              // the sun map: center x, z, span
+    float4 res;             // xy this pass's size, zw the world's origin
+};
+constexpr sampler liveHS(address::clamp_to_edge, filter::linear);
+constexpr sampler liveTS(address::repeat, filter::linear, mip_filter::linear);
+#define LIVE_ARGS constant Live& U, constant HQ& Q, constant Shadow& SH, texture2d<float> t0, texture2d<float> t1, texture2d<float> t2, \
+    texture2d_array<float> ter, texture2d<float> sunT, depth2d<float> sh1, depth2d<float> sh2, texture2d<float> env
+#define LIVE_PASS U, Q, SH, t0, t1, t2, ter, sunT, sh1, sh2, env
+constant float3 LV_ABSORB = float3(0.45, 0.075, 0.035);
+
+static float3 lvSky(float3 d, constant HQ& Q, texture2d<float> env) { return env.sample(hqEnvS, hqPanoUV(d, Q), level(0.0)).rgb * Q.b.z; }
+static float3 lvDisc(float3 d, constant Live& U) {
+    float s = max(dot(d, U.disc.xyz), 0.0), size = U.disc.w;
+    float glow = clamp(0.72 / max(size, 0.001), 8.0, 200.0);
+    return U.discCol.xyz * (smoothstep(1.0 - size, 1.0 - size * 0.35, s) + pow(s, glow) * 0.18) * 14.0 * step(-0.02, d.y);
+}
+static float lvH3(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+static float lvRip(float2 p) { float2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(lvH3(i), lvH3(i + float2(1, 0)), f.x), mix(lvH3(i + float2(0, 1)), lvH3(i + float2(1, 1)), f.x), f.y); }
+static float3 lvWaveN(float2 p, constant Live& U) {
+    float2 g = float2(0.0); float t = U.misc.y;
+    for (int i = 0; i < 10; i++) {
+        float fi = float(i), L = 42.0 * pow(0.62, fi), k = 6.2831853 / L, w = sqrt(9.81 * k);
+        float ang = 0.45 + sin(fi * 2.399) * 1.1; float2 d = float2(cos(ang), sin(ang));
+        float S = 0.11 * (0.7 + 0.3 * sin(fi * 1.7));
+        float2 sg = p / (L * 2.3) + float2(fi * 7.31, fi * 3.17) - d * t * (0.5 * w / k) / (L * 2.3);
+        float en = 0.15 + 1.5 * smoothstep(0.2, 0.8, lvRip(sg)), wp = lvRip(p / (L * 3.7) + float2(fi * 5.1 + 11.0, fi * 2.3)) - 0.5;
+        g += d * (S * en * cos(k * dot(d, p) - w * t + fi * 1.93 + wp * 7.0));
+    }
+    float2 q = p * 3.1 + float2(t * 0.9, t * 0.55), e = float2(0.05, 0.0);
+    float h0 = lvRip(q), hx = lvRip(q + e.xy), hz = lvRip(q + e.yx);
+    float2 q2 = p * 7.3 - float2(t * 1.3, -t * 0.4);
+    float h1 = lvRip(q2), h1x = lvRip(q2 + e.xy), h1z = lvRip(q2 + e.yx);
+    g += float2(hx - h0, hz - h0) * 0.9 + float2(h1x - h1, h1z - h1) * 0.5;
+    return normalize(float3(-g.x * U.misc.x, 1.0, -g.y * U.misc.x));
+}
+static float2 lvMod(float2 x, float y) { return x - y * floor(x / y); }     // GLSL's mod
+static float lvTerHash(float2 p) { p = fract(p * float2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+static float lvTerNoise(float2 p, float per) { float2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    float2 j = lvMod(i + 1.0, per); i = lvMod(i, per);
+    return mix(mix(lvTerHash(i), lvTerHash(float2(j.x, i.y)), f.x), mix(lvTerHash(float2(i.x, j.y)), lvTerHash(j), f.x), f.y); }
+static float lvMHash(int i, int j, int k) { uint h = uint(i) * 374761393u + uint(j) * 668265263u + uint(k) * 2147483647u;
+    h = (h ^ (h >> 13u)) * 1274126177u; return float(h ^ (h >> 16u)) / 4294967296.0; }
+static float lvMNoise(float2 w, float cell, int k) {      // hqtrees.js vnoise
+    float2 g = w / cell, f = g - floor(g); int2 i = int2(floor(g)); float2 s = f * f * (3.0 - 2.0 * f);
+    float a = lvMHash(i.x, i.y, k), b = lvMHash(i.x + 1, i.y, k), c = lvMHash(i.x, i.y + 1, k), d = lvMHash(i.x + 1, i.y + 1, k);
+    return a + (b - a) * s.x + (c - a) * s.y + (a - b - c + d) * s.x * s.y; }
+static float3 lvTerS(texture2d_array<float> ter, float l, float2 uv, float lod) { return ter.sample(liveTS, uv, uint(l), level(lod)).rgb; }
+static float3 lvTerrainCol(float3 p, float3 Ng, float3 vc, float foot, thread float& gWet, constant Live& U, texture2d_array<float> ter) {
+    float4 lev = U.lev, tile = U.tile; bool tOn = U.misc.z > 0.5; float terRes = 1024.0;
+    float h = p.y, slope = 1.0 - Ng.y; float2 wp = p.xz;
+    float n = lvTerNoise(wp / 32.0, 256.0) * 0.6 + lvTerNoise(wp / 8.0, 1024.0) * 0.4;
+    float rock = smoothstep(lev.w - 0.06, lev.w + 0.06, slope + (n - 0.5) * 0.12);
+    float snow = smoothstep(lev.y - 40.0, lev.y + 40.0, h + (n - 0.5) * 90.0) * (1.0 - smoothstep(0.5, 0.68, slope));
+    float paved = clamp(vc.b * 1.6 - 0.25 + (n - 0.5) * 0.3, 0.0, 1.0);
+    float shore = (1.0 - smoothstep(1.0, 5.0, h - lev.x + (n - 0.5) * 3.0)) * (1.0 - paved);
+    float alpine = smoothstep(lev.z - 60.0, lev.z + 60.0, h + (n - 0.5) * 80.0) * 0.85;
+    float dirt = max(shore, alpine);
+    float l0 = log2(max(foot * terRes / tile.x, 1.0)), l3 = log2(max(foot * terRes / tile.w, 1.0));
+    float3 col = tOn ? lvTerS(ter, 0.0, wp / tile.x, l0) : float3(0.1, 0.16, 0.05);
+    float3 dc = tOn ? lvTerS(ter, 3.0, wp / tile.w, l3) : float3(0.22, 0.17, 0.11);
+    const float3 LUM = float3(0.3, 0.59, 0.11);
+    float3 sandCol = dot(dc, LUM) * float3(2.55, 1.9, 0.95);
+    float dry = clamp(vc.r + (n - 0.5) * 0.25 * vc.r, 0.0, 1.0), sand = clamp(vc.g + (n - 0.5) * 0.3 * vc.g, 0.0, 1.0);
+    if (dry > 0.01) col = mix(col, dot(col, LUM) * float3(2.5, 1.95, 0.8), dry * 0.9);
+    if (sand > 0.01) { col = mix(col, sandCol, sand); dirt *= 1.0 - sand; }
+    if (paved > 0.01) col = mix(col, dot(dc, LUM) * float3(1.32, 1.3, 1.26), paved);
+    float beach = shore / max(dirt, 0.001);
+    if (dirt > 0.01) col = mix(col, mix(dc, sandCol, 0.7 * clamp(beach, 0.0, 1.0)), dirt);
+    if (rock > 0.01) {
+        float3 w = pow(abs(Ng), float3(4.0)); w /= w.x + w.y + w.z;
+        float l1 = log2(max(foot * terRes / tile.y, 1.0));
+        float3 rc = tOn ? lvTerS(ter, 1.0, p.zy / tile.y, l1) * w.x + lvTerS(ter, 1.0, p.xz / tile.y, l1) * w.y + lvTerS(ter, 1.0, p.xy / tile.y, l1) * w.z : float3(0.28, 0.26, 0.24);
+        col = mix(col, rc, rock);
+    }
+    float gw = (1.0 - rock) * (1.0 - snow) * (1.0 - sand) * (1.0 - paved) * (1.0 - dirt);
+    float2 W = p.xz + U.res.zw;
+    {
+        float edge = (1.0 - smoothstep(1.5, 6.0, h - lev.x + (lvMNoise(W, 6.0, 21) - 0.5) * 3.0)) * smoothstep(0.8, 2.0, h - lev.x)
+                   * (1.0 - rock) * (1.0 - paved) * (1.0 - snow) * smoothstep(0.25, 0.7, lvMNoise(W, 2.5, 22) * 0.5 + lvMNoise(W, 9.0, 23) * 0.5);
+        col = mix(col, dot(col, LUM) * float3(2.2, 1.85, 0.9), 0.6 * edge);
+    }
+    if (gw > 0.01) {
+        float nd = lvMNoise(W, 8.0, 11), ny = lvMNoise(W, 12.0, 13), nc = lvMNoise(W, 3.0, 16) * 0.6 + lvMNoise(W, 1.1, 17) * 0.4;
+        float3 soil = dot(dc, LUM) * float3(1.45, 1.1, 0.75);
+        col = mix(col, dot(col, LUM) * float3(2.3, 1.9, 0.85), 0.5 * smoothstep(0.55, 0.9, ny) * gw);
+        col = mix(col, soil, 0.7 * (1.0 - smoothstep(0.12, 0.42, nd)) * gw);
+        col *= mix(float3(1.0), float3(0.72, 0.95, 0.62), smoothstep(0.58, 0.8, nc) * gw);
+    }
+    {
+        float dz = h - lev.x, reach = 0.18 + 0.2 * lvMNoise(W, 4.0, 24);
+        float wet = (1.0 - smoothstep(reach * 0.5, reach, dz)) * (1.0 - rock) * (1.0 - paved);
+        col *= mix(1.0, 0.6, wet);
+        gWet = wet * smoothstep(0.0, 0.05, dz);
+        float fz = (dz - 0.06) / 0.07, foam = exp(-fz * fz) * smoothstep(0.35, 0.7, lvMNoise(W, 0.9, 25) * 0.6 + lvMNoise(W, 3.0, 26) * 0.4) * (1.0 - rock);
+        col = mix(col, float3(0.85, 0.87, 0.86), foam * 0.85);
+        gWet *= 1.0 - foam;
+    }
+    if (snow > 0.01) col = mix(col, tOn ? lvTerS(ter, 2.0, wp / tile.z, log2(max(foot * terRes / tile.z, 1.0))) : float3(0.85), snow);
+    return col * (0.82 + 0.36 * lvTerNoise(wp / 256.0, 32.0));
+}
+static bool lvInB(float2 u) { return u.x > 0.01 && u.y > 0.01 && u.x < 0.99 && u.y < 0.99; }
+static float4 lvGround(float2 xz, thread float& tx, LIVE_ARGS) {
+    float2 u = (xz - U.tb0.xy) / U.tb0.z + 0.5;
+    if (lvInB(u)) { tx = U.tb0.w; return t0.sample(liveHS, u, level(0.0)); }
+    u = (xz - U.tb1.xy) / U.tb1.z + 0.5;
+    if (lvInB(u)) { tx = U.tb1.w; return t1.sample(liveHS, u, level(0.0)); }
+    u = (xz - U.tb2.xy) / U.tb2.z + 0.5;
+    if (lvInB(u)) { tx = U.tb2.w; return t2.sample(liveHS, u, level(0.0)); }
+    tx = 64.0; return float4(-300.0, 0.0, 0.0, 0.0);
+}
+static float lvHAt(float2 xz, LIVE_ARGS) { float tx; return lvGround(xz, tx, LIVE_PASS).x; }
+static bool lvMarchG(float3 ro, float3 rd, float tmax, int n, thread float& t, LIVE_ARGS) {
+    t = 0.0; float tp = 0.0;
+    for (int i = 0; i < 400; i++) {
+        if (i >= n || t > tmax) return false;
+        float3 p = ro + rd * t;
+        if (p.y > U.cam.w && rd.y >= 0.0) return false;
+        float d = p.y - lvHAt(p.xz, LIVE_PASS);
+        if (d < 0.0) {
+            if (i == 0) return false;
+            float a = tp, b = t;
+            for (int k = 0; k < 7; k++) { float m = 0.5 * (a + b); float3 q = ro + rd * m; if (q.y - lvHAt(q.xz, LIVE_PASS) < 0.0) b = m; else a = m; }
+            t = b; return true;
+        }
+        tp = t;
+        t += max(d * 0.45, 0.03 + t * 0.0015);
+    }
+    return false;
+}
+static float3 lvGroundN(float2 xz, float e, LIVE_ARGS) {
+    float l = lvHAt(xz - float2(e, 0.0), LIVE_PASS), r = lvHAt(xz + float2(e, 0.0), LIVE_PASS);
+    float d = lvHAt(xz - float2(0.0, e), LIVE_PASS), u = lvHAt(xz + float2(0.0, e), LIVE_PASS);
+    return normalize(float3(l - r, 2.0 * e, d - u));
+}
+static float lvHillShadow(float3 p, LIVE_ARGS) {
+    float res = 1.0, t = 0.4;
+    for (int i = 0; i < 56; i++) {
+        float3 q = p + U.sunL.xyz * t;
+        if (q.y > U.cam.w) break;
+        float d = q.y - lvHAt(q.xz, LIVE_PASS);
+        res = min(res, 10.0 * d / t);
+        if (res < 0.002) return 0.0;
+        t += clamp(d * 0.5, 0.25 + t * 0.03, 250.0);
+        if (t > 6000.0) break;
+    }
+    return smoothstep(0.0, 1.0, res);
+}
+static float lvGroundAO(float3 p, LIVE_ARGS) {
+    float o = 0.0;
+    for (int k = 0; k < 3; k++) {
+        float r = k == 0 ? 2.5 : k == 1 ? 8.0 : 24.0;
+        float a = (lvHAt(p.xz + float2(r, 0.0), LIVE_PASS) + lvHAt(p.xz - float2(r, 0.0), LIVE_PASS)
+                 + lvHAt(p.xz + float2(0.0, r), LIVE_PASS) + lvHAt(p.xz - float2(0.0, r), LIVE_PASS)) * 0.25;
+        o += max(0.0, a - p.y) / r;
+    }
+    return clamp(1.0 - o * 0.7, 0.35, 1.0);
+}
+static float3 lvShadeGround(float3 p, float3 rd, float t, bool full, LIVE_ARGS) {
+    float tx; float4 g = lvGround(p.xz, tx, LIVE_PASS);
+    float foot = t * U.camU.w;
+    float3 n = lvGroundN(p.xz, max(tx, foot), LIVE_PASS);
+    float wet = 0.0;
+    float3 alb = lvTerrainCol(p, n, g.yzw, foot, wet, U, ter);
+    float3 L = U.sunL.xyz;
+    float nl = U.sunL.w > 0.5 ? max(dot(n, L), 0.0) : 0.0;
+    float sh = 0.0;
+    if (nl > 0.0) {
+        float2 u = (p.xz - U.sb.xy) / U.sb.z + 0.5;
+        bool ok = U.misc.w > 0.5 && lvInB(u);
+        float2 sm = ok ? sunT.sample(liveHS, u, level(0.0)).rg : float2(1.0);
+        float hs = ok ? sm.y : full ? lvHillShadow(p + n * 0.15, LIVE_PASS) : 1.0;
+        sh = ok ? sm.x : hs;
+        if (full) sh = hs * shadowAt(p, n, L, 1, SH, sh1, sh2);   // the objects' and trees' shadows: the engine's sun maps
+    }
+    float3 sun = U.sunC.xyz * nl * sh;
+    if (U.sunC.w > 0.5 && p.y < U.scatter.w) sun *= exp(-LV_ABSORB * (U.scatter.w - p.y) / max(L.y, 0.1));
+    float3 c = alb * (sun + hqEnv(n, Q.b.y - 3.0, Q, env) * (full ? lvGroundAO(p, LIVE_PASS) : 1.0));
+    if (wet > 0.01) {
+        float3 r = reflect(rd, n); float f = 0.04 + 0.96 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
+        c += wet * f * lvSky(normalize(float3(r.x, abs(r.y), r.z)), Q, env) * 0.6;
+    }
+    return c;
+}
+static float3 lvHaze(float3 c, float t, constant Live& U) {
+    c = mix(c, U.fogCol.xyz, (1.0 - exp(-t * 1.5e-4)) * 0.85);
+    if (U.discCol.w > 0.5) { float f = 1.0 - exp(-U.fogCol.w * U.fogCol.w * t * t); c = mix(c, U.fogCol.xyz, clamp(f, 0.0, 1.0)); }
+    return c;
+}
+
+struct LiveFullOut { float4 pos [[position]]; };
+vertex LiveFullOut liveFullVS(uint vid [[vertex_id]]) {
+    float2 p = float2(float((vid << 1) & 2), float(vid & 2));
+    LiveFullOut o; o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0); return o;
+}
+// the height fields: each terrain mesh drawn from above, the highest ground kept (depth)
+struct LiveHIn { float3 pos [[attribute(0)]]; float4 col [[attribute(3)]]; };
+struct LiveHOut { float4 pos [[position]]; float h; float3 c; };
+vertex LiveHOut liveHeightVS(LiveHIn v [[stage_in]], constant float4x4& M [[buffer(1)]], constant float4& B [[buffer(2)]]) {
+    float4 w = M * float4(v.pos, 1.0);
+    LiveHOut o; o.h = w.y; o.c = v.col.rgb * B.w;
+    o.pos = float4((w.x - B.x) / B.z, -(w.z - B.y) / B.z, clamp(1.0 - (w.y + 2000.0) / 12000.0, 0.0, 1.0), 1.0);
+    return o;
+}
+fragment float4 liveHeightFS(LiveHOut i [[stage_in]]) { return float4(i.h, i.c); }
+
+#define LIVE_BIND constant Live& U [[buffer(0)]], constant HQ& Q [[buffer(8)]], constant Shadow& SH [[buffer(7)]], \
+    texture2d<float> t0 [[texture(0)]], texture2d<float> t1 [[texture(1)]], texture2d<float> t2 [[texture(2)]], \
+    texture2d_array<float> ter [[texture(3)]], texture2d<float> sunT [[texture(4)]], \
+    depth2d<float> sh1 [[texture(8)]], depth2d<float> sh2 [[texture(9)]], texture2d<float> env [[texture(10)]]
+// the sun map: how much sun reaches the ground near the camera (past the hills)
+fragment float4 liveSunFS(LiveFullOut i [[stage_in]], LIVE_BIND) {
+    float2 xz = U.sb.xy + (i.pos.xy / U.res.xy - 0.5) * U.sb.z;
+    float3 p = float3(xz.x, lvHAt(xz, LIVE_PASS) + 0.25, xz.y);
+    float hs = U.sunL.w > 0.5 && U.sunL.y > 0.0 ? lvHillShadow(p, LIVE_PASS) : 0.0;
+    return float4(hs, hs, 0.0, 1.0);
+}
+struct LiveMarchOut { float4 c [[color(0)]]; float4 d [[color(1)]]; };
+fragment LiveMarchOut liveMarchFS(LiveFullOut i [[stage_in]], LIVE_BIND) {
+    float2 ndc = float2(i.pos.x / U.res.x * 2.0 - 1.0, 1.0 - i.pos.y / U.res.y * 2.0);
+    float3 rd = normalize(U.camF.xyz + ndc.x * U.camF.w * U.camR.w * U.camR.xyz + ndc.y * U.camF.w * U.camU.xyz);
+    float3 ro = U.cam.xyz;
+    bool waterOn = U.sunC.w > 0.5; float wy = U.scatter.w;
+    float tw = 1e30;
+    if (waterOn && ro.y > wy && rd.y < -1e-5) tw = (wy - ro.y) / rd.y;
+    float tg; float3 col; float tHit = -1.0;
+    if (lvMarchG(ro, rd, min(tw, 30000.0), 300, tg, LIVE_PASS)) {
+        float3 p = ro + rd * tg;
+        col = lvHaze(lvShadeGround(p, rd, tg, true, LIVE_PASS), tg, U); tHit = tg;
+    } else if (tw < 1e29) {                 // the sea
+        float3 p = ro + rd * tw;
+        float3 Nw = normalize(mix(lvWaveN(p.xz, U), float3(0.0, 1.0, 0.0), smoothstep(150.0, 5000.0, tw)));
+        float c = max(dot(-rd, Nw), 0.0), F = 0.02 + 0.98 * pow(1.0 - c, 5.0);
+        float3 R = reflect(rd, Nw); R = normalize(float3(R.x, abs(R.y) + 0.002, R.z));
+        float tr; float3 refl;
+        if (lvMarchG(p + float3(0.0, 0.05, 0.0), R, 6000.0, 90, tr, LIVE_PASS)) refl = lvHaze(lvShadeGround(p + R * tr, R, tw + tr, false, LIVE_PASS), tr, U);
+        else refl = lvSky(R, Q, env) + lvDisc(R, U);
+        float3 td = refract(rd, Nw, 1.0 / 1.33); float tb = 0.0; float3 below = U.scatter.xyz;
+        float dep = wy - lvHAt(p.xz, LIVE_PASS);
+        if (dot(td, td) < 0.5) td = float3(0.0, -1.0, 0.0);
+        bool hitB = dep > 0.06 && lvMarchG(p - float3(0.0, min(0.02, dep * 0.3), 0.0), td, 300.0, 64, tb, LIVE_PASS);
+        if (!hitB && dep < 250.0) tb = max(dep, 0.0) / max(-td.y, 0.2);
+        if (hitB || dep < 250.0) {
+            float3 q = p + td * tb; q.y = min(q.y, lvHAt(q.xz, LIVE_PASS));
+            float3 a = exp(-LV_ABSORB * tb);
+            below = lvShadeGround(q, td, tw + tb, false, LIVE_PASS) * a + U.scatter.xyz * (1.0 - a);
+        }
+        col = mix(below, refl, F);
+        float foam = (1.0 - smoothstep(0.04, 0.45, dep)) * smoothstep(0.35, 0.75, lvMNoise(p.xz + U.res.zw + float2(U.misc.y * 0.3, 0.0), 0.8, 27) * 0.6 + lvMNoise(p.xz + U.res.zw, 2.6, 28) * 0.4);
+        col = mix(col, (U.sunC.xyz * max(U.sunL.y, 0.0) + hqEnv(float3(0.0, 1.0, 0.0), Q.b.y - 3.0, Q, env)) * 0.8, foam * 0.7);
+        col = lvHaze(col, tw, U); tHit = tw;
+    } else {
+        col = lvSky(rd, Q, env) + lvDisc(rd, U);
+    }
+    LiveMarchOut o;
+    o.c = float4(pow(hqACES(col * Q.a.y), float3(1.0 / 2.2)), 1.0);
+    float depth = 1.0;
+    if (tHit > 0.0) { float4 cp = U.viewProj * float4(ro + rd * tHit, 1.0); depth = clamp(cp.z / cp.w, 0.0, 0.9999995); }
+    o.d = float4(depth, 0.0, 0.0, 1.0);
+    return o;
+}
+// onto the screen, scaled up, with its depth for the engine to draw against
+struct LiveShowOut { float4 c [[color(0)]]; float d [[depth(any)]]; };
+fragment LiveShowOut liveShowFS(LiveFullOut i [[stage_in]], constant float4& S [[buffer(0)]],
+                                texture2d<float> tc [[texture(0)]], texture2d<float> td [[texture(1)]]) {
+    float2 uv = i.pos.xy / S.xy;
+    LiveShowOut o; o.c = tc.sample(liveHS, uv);
+    uint2 q = uint2(min(uv * S.zw, S.zw - 1.0));
+    o.d = td.read(q).r;
+    return o;
+}

@@ -47,6 +47,7 @@ final class PHMetal {
         weak var owner: JSObject?
         var pos: MTLBuffer?, nor: MTLBuffer?, uv: MTLBuffer?, col: MTLBuffer?, idx: MTLBuffer?, inst: MTLBuffer?
         var count = 0, indexed = false, instN = 0
+        var hasCol = true                           // the geometry has its own area colors (else all 1s here)
     }
     private var geos: [ObjectIdentifier: GeoGPU] = [:]   // by geometry object; purge() drops those whose object is gone
     private var skyRefl = false
@@ -76,8 +77,13 @@ final class PHMetal {
         return tx
     }
 
+    // LIVE (PHLive), made the first frame it draws
+    private var live: PHLive?, liveTried = false
+    private let liveMake: () -> PHLive?
+
     init?(device dev: MTLDevice, library lib: MTLLibrary, color: MTLPixelFormat, depth: MTLPixelFormat, samples: Int, terrainTextures: URL?) {
         self.dev = dev
+        liveMake = { PHLive(device: dev, library: lib, color: color, depth: depth, samples: samples) }
         func vd(_ attrs: [(Int, MTLVertexFormat, Int)]) -> MTLVertexDescriptor {
             let d = MTLVertexDescriptor()
             for (i, f, stride) in attrs {
@@ -165,7 +171,7 @@ final class PHMetal {
         g.nor = buffer(nor)
         var uv = PHMetal.floats(geo["uv"]); if uv.count < n * 2 { uv = Array(repeating: 0, count: n * 2) }
         g.uv = buffer(uv)
-        var col = PHMetal.floats(geo["col"]); if col.count < n * 4 { col = Array(repeating: 1, count: n * 4) }
+        var col = PHMetal.floats(geo["col"]); if col.count < n * 4 { col = Array(repeating: 1, count: n * 4); g.hasCol = false }
         g.col = buffer(col)
         let idx = PHMetal.floats(geo["idx"])
         if !idx.isEmpty { let u = idx.map { UInt32(max(0, $0)) }; g.idx = dev.makeBuffer(bytes: u, length: u.count * 4, options: .storageModeShared); g.indexed = true; g.count = u.count }
@@ -303,15 +309,34 @@ final class PHMetal {
         draws = 0; skipped = [:]
         // sky reflections, as phosphor.js turns them on (uReflOn: scene.reflections with a sky or an environment map)
         skyRefl = scene["reflections"].truthy && (!scene["sky"].isNullish || !scene["envMap"].isNullish)
-        let waters: [JS] = { if case .arr(let ms) = scene["meshes"] { return ms.a.filter { $0["visible"].truthy && PHMetal.isWater($0, $0["material"]) && $0["parts"].isNullish } }; return [] }()
+        // LIVE (rmlive.js): the ground, the sea and the sky ray marched; the engine draws the rest on top
+        JSLive.install()
+        hqFrame()
+        var liveOn = hqOn && JSLive.active
+        if liveOn && live == nil {
+            if !liveTried { liveTried = true; live = liveMake() }
+            if live == nil { JSLive.fail("this device could not make LIVE's shaders"); liveOn = false }
+        }
+        var waters: [JS] = { if case .arr(let ms) = scene["meshes"] { return ms.a.filter { $0["visible"].truthy && PHMetal.isWater($0, $0["material"]) && $0["parts"].isNullish } }; return [] }()
+        if liveOn { waters = [] }                           // the marched sea instead
         shadowU = renderShadows(scene, camera, cmd)
-        var enc = passes.begin(pass, cmd, grabs: waters.isEmpty ? 0 : 1)
-        defer { enc.endEncoding() }
-        bindShadows(enc)
-        hqFrame(); hqBind(enc)
         let aspect = Float(size.width / max(size.height, 1))
         let proj = phPerspective(fovY: Float(camera["fov"].n), aspect: aspect, near: Float(camera["near"].n), far: Float(camera["far"].n))
         let view = PHMetal.m4(camera.method("view"))
+        if liveOn, let lv = live {
+            let ct = pass.colorAttachments[0].texture
+            lv.frame(scene: scene, camera: camera, cmd: cmd, width: ct?.width ?? Int(size.width), height: ct?.height ?? Int(size.height), viewProj: proj * view,
+                     terCol: terCol,
+                     bind: { [unowned self] e in ShadowSlots.off(e, self.dev); self.bindShadows(e); self.hqBind(e) },
+                     geo: { [unowned self] v in
+                         guard let g = self.gpu(v), let p = g.pos, let c = g.col else { return nil }
+                         return (p, c, g.count, g.indexed ? g.idx : nil, g.hasCol)
+                     })
+        }
+        var enc = passes.begin(pass, cmd, grabs: waters.isEmpty ? 0 : 1)
+        defer { enc.endEncoding() }
+        bindShadows(enc)
+        hqBind(enc)
         var F = PHFrameU()
         F.viewProj = proj * view; F.invViewProj = F.viewProj.inverse
         let eye = PHMetal.v3(camera["position"])
@@ -345,8 +370,10 @@ final class PHMetal {
         enc.setFrontFacing(.counterClockwise)
         enc.setCullMode(.none)
 
-        // the sky first, with its own sun
-        if !sky.isNullish {
+        // the sky first, with its own sun (with LIVE: the marched picture and its depth)
+        if liveOn, let lv = live {
+            lv.draw(enc)
+        } else if !sky.isNullish {
             var S = F
             S.sunDir = SIMD4(simd_normalize(PHMetal.v3(sky["sunDir"], [0, -1, 0])), 0)
             S.sunColor = SIMD4(PHMetal.v3(sky["sunColor"], [1, 1, 1]), 1)
@@ -368,6 +395,7 @@ final class PHMetal {
             guard m["visible"].truthy else { skip("hidden"); continue }
             if let o = m.asObj, waterIDs.contains(ObjectIdentifier(o)) { continue }      // drawn last
             let mat = m["material"]
+            if liveOn && (mat["shading"].s == "terrain" || PHMetal.isWater(m, mat)) { continue }   // LIVE marched them
             // auto LOD, as phosphor.js: the simplified geometry past each level's distance
             var geoV = m["geo"]
             if case .arr(let lods) = m["lods"] {

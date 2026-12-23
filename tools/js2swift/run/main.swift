@@ -140,6 +140,8 @@ if env["HQ"] != nil {
 }
 // HQ=1: HIGH GRAPHICS on from the start (hq.js reads localStorage 'ow_hq'), as a player who turned it on before
 if env["HQ"] != nil { _ = jsGlobal["localStorage"].method("setItem", "ow_hq", "1") }
+// LIVE=1 (with HQ=1): LIVE on too (JSLive reads localStorage 'ow_live', as rmlive.js)
+if env["LIVE"] != nil { _ = jsGlobal["localStorage"].method("setItem", "ow_live", "1") }
 let game = IslanderJS()
 print("loaded: \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
 if let n = parityFrames {
