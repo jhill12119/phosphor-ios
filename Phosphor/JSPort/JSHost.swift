@@ -218,6 +218,7 @@ enum JSHost {
         o.defineSetter("innerHTML", fn { a in
             html = arg(a, 0).s
             if case .arr(let k) = o["children"] { k.a = [] }
+            o["textContent"] = ""; o["innerText"] = ""          // replaced, as in a browser (the text was added to before)
             parseHTML(html, into: .obj(o))
             return .undefined
         })

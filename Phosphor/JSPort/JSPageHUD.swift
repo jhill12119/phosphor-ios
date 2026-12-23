@@ -122,6 +122,12 @@ enum JSPageHUD {
         guard var s = v?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
         if s.hasPrefix("calc(") || s.hasPrefix("min(") || s.hasPrefix("max(") || s.hasPrefix("clamp(") { return calc(s, basis: basis, em: em, vw: vw, vh: vh) }
         if s == "0" { return 0 }
+        // env(safe-area-inset-*, fallback): the app keeps the page inside the safe area itself, so 0 (or the fallback)
+        if s.hasPrefix("env("), s.hasSuffix(")") {
+            let inner = s.dropFirst(4).dropLast()
+            if let c = inner.firstIndex(of: ",") { return px(String(inner[inner.index(after: c)...]), basis: basis, em: em, vw: vw, vh: vh) ?? 0 }
+            return 0
+        }
         func num(_ suffix: String) -> Double? { s.hasSuffix(suffix) ? Double(s.dropLast(suffix.count)) : nil }
         if let n = num("px") { return n }
         if let n = num("vw") { return n * vw / 100 }
