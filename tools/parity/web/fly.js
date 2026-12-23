@@ -111,6 +111,21 @@ const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html?pid=' + i
         console.log(`RESULT LIVE ${engine}: ${liveOk ? 'ON, no errors' : 'FAILED'} (high graphics ${hq ? 'switched' : 'switch not found'}, on ${st && st.on}, sky ${st && st.env})`);
         for (const e of fresh.slice(0, 12)) console.log('  since LIVE: ' + e);
     }
+    // HELD=1: the plane's doors shut, the cities keep only their painted boxes (build.js cityHeld); a door open, they load again
+    let heldOk = true;
+    if (ok && process.env.HELD === '1') {
+        const before = errs.length;
+        const kinds = () => page.evaluate(() => { const n = {}; for (const [k, e] of owBuild.city.meshes()) if (e) { const c = k.split('|').pop()[0]; n[c] = (n[c] || 0) + 1; } return n; });
+        const door = (v) => page.evaluate((v) => { for (const m of Object.values(owBuild)) { const q = m && typeof m.seat === 'function' && m.seat(); if (q && q.P) { q.P.door = v; q.P.doorWant = v; return true; } } return false; }, v);
+        await page.waitForTimeout(8000); const k0 = await kinds(), shut = await door(0); await page.waitForTimeout(4000);
+        const k1 = await kinds(); await door(1); await page.waitForTimeout(8000);
+        const k2 = await kinds(), fresh = errs.slice(before);
+        const only = (k) => Object.keys(k).every(c => c === 't'), n = (k) => Object.values(k).reduce((a, b) => a + b, 0);
+        heldOk = shut && only(k1) && !only(k2) && fresh.length === 0;
+        console.log(`HELD: door open ${JSON.stringify(k0)}; shut ${JSON.stringify(k1)}; open again ${JSON.stringify(k2)}`);
+        console.log(`RESULT HELD ${engine}: ${heldOk ? 'boxes only while shut, the city back once open, no errors' : 'FAILED'} (seated ${shut}, meshes ${n(k0)} -> ${n(k1)} -> ${n(k2)})`);
+        for (const e of fresh.slice(0, 12)) console.log('  since HELD: ' + e);
+    }
     await browser.close();
-    process.exitCode = ok && liveOk ? 0 : 1;
+    process.exitCode = ok && liveOk && heldOk ? 0 : 1;
 })().catch(e => { console.log('script failed: ' + e.message); process.exit(2); });
