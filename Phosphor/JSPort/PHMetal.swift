@@ -57,7 +57,10 @@ final class PHMetal {
     private var shPipe: MTLRenderPipelineState?, shInstPipe: MTLRenderPipelineState?
     private var shTex: [MTLTexture] = []
     private var shadowU = ShadowU()
-    private var geoRad: [ObjectIdentifier: (owner: JSObject, r: Double)] = [:]
+    // each geometry's radius (the shadow pass's culling), its object held weakly: held strongly, every geometry ever
+    // drawn stayed, its numbers and its GPU buffers with it (Van: memory and the GPU climbed in flight to 5.1 GB)
+    private final class Rad { weak var o: JSObject?; let r: Double; init(_ o: JSObject, _ r: Double) { self.o = o; self.r = r } }
+    private var geoRad: [ObjectIdentifier: Rad] = [:], radN = 0
     static var debugWater: Float = 0                // the parity harness's water diagnostic (waterFS, misc.w)
     // the water's depth map (waterdepth.js uploads it with texImage2D; JSHost keeps the numbers): one texture per
     // WebGL texture object, filled again when the game uploads again
@@ -632,10 +635,11 @@ final class PHMetal {
     private static func d3(_ v: JS) -> SIMD3<Double>? { let f = floats(v); return f.count >= 3 ? SIMD3(Double(f[0]), Double(f[1]), Double(f[2])) : nil }
     private func radius(_ geoV: JS) -> Double {                    // phosphor.js geoRadius
         guard let o = geoV.asObj else { return 0 }
-        if let c = geoRad[ObjectIdentifier(o)], c.owner === o { return c.r }
+        if let c = geoRad[ObjectIdentifier(o)], c.o === o { return c.r }
         let p = PHMetal.floats(o["pos"]); var r2 = 0.0
         var i = 0; while i + 2 < p.count { r2 = max(r2, Double(p[i] * p[i] + p[i + 1] * p[i + 1] + p[i + 2] * p[i + 2])); i += 3 }
-        geoRad[ObjectIdentifier(o)] = (o, r2.squareRoot())
+        radN += 1; if radN % 64 == 0 { geoRad = geoRad.filter { $0.value.o != nil } }
+        geoRad[ObjectIdentifier(o)] = Rad(o, r2.squareRoot())
         return r2.squareRoot()
     }
 
