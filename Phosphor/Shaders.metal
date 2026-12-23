@@ -1075,3 +1075,63 @@ vertex LiveFullOut flareProbeVS(uint vid [[vertex_id]], constant float4& P [[buf
     LiveFullOut o; o.pos = float4(P.xy + Q[vid] * float2(P.w / A, P.w), P.z, 1.0); return o;
 }
 fragment float4 flareProbeFS(LiveFullOut i [[stage_in]]) { return float4(1.0, 0.0, 1.0, 1.0); }
+
+// ---- LIVE's detailed objects (rmlive.js VS_OBJ, FS_OBJ): hqtrees.js's trees, meadow grass, flowers and the litter
+// at the trees' feet, each copy its own matrix and tint (instanced), lit like the marched ground. Leaves let the sun
+// through from behind (LEAF), the grass takes the ground's own grass color, bark has a little gloss. The objects'
+// shadows are the engine's sun maps (as the ground's), with the hills' shadow marched from the point.
+struct LiveInst { float4x4 M; float4 c; };
+struct LiveObj { float4 color; float4 flags; float4 mat; };   // color: rgb, w has a map; flags: cut, foliage, ground; mat: specular, shininess, metallic
+struct LiveOIn { float3 pos [[attribute(0)]]; float3 nor [[attribute(1)]]; float2 uv [[attribute(2)]]; float4 col [[attribute(3)]]; };
+struct LiveOOut { float4 clip [[position]]; float3 P; float3 N; float2 uv; float4 col; float3 ic; };
+vertex LiveOOut liveObjVS(LiveOIn v [[stage_in]], constant Live& U [[buffer(0)]], const device LiveInst* I [[buffer(3)]], uint iid [[instance_id]]) {
+    float4x4 M = I[iid].M;
+    float4 w = M * float4(v.pos, 1.0);
+    float3 c0 = M[0].xyz, c1 = M[1].xyz, c2 = M[2].xyz;
+    LiveOOut o;
+    o.P = w.xyz; o.N = cross(c1, c2) * v.nor.x + cross(c2, c0) * v.nor.y + cross(c0, c1) * v.nor.z;   // transpose(inverse(M)) * n, up to its length
+    o.uv = v.uv; o.col = v.col; o.ic = I[iid].c.rgb;
+    o.clip = U.viewProj * w;
+    return o;
+}
+fragment float4 liveObjFS(LiveOOut i [[stage_in]], constant LiveObj& O [[buffer(1)]], texture2d<float> tMap [[texture(5)]], LIVE_BIND) {
+    const float3 LEAF = float3(1.25, 1.1, 0.4);
+    float3 base = i.col.rgb * O.color.rgb * i.ic;
+    if (O.color.w > 0.5) {
+        float4 tx = tMap.sample(liveTS, i.uv);
+        if (O.flags.x > 0.5 && tx.a < 0.5) discard_fragment();
+        base = i.col.rgb * mix(O.color.rgb, O.color.rgb * tx.rgb, i.col.a) * i.ic;
+    }
+    if (O.flags.z > 0.5 && U.misc.z > 0.5) base = lvTerS(ter, 0.0, i.P.xz / 4.0, 6.0) * 1.15 * (i.col.rgb / float3(0.085, 0.125, 0.03)) * i.ic;   // RENDER's grass
+    base = min(base, float3(0.95));
+    float3 V = normalize(U.cam.xyz - i.P), N = normalize(i.N);
+    if (dot(N, V) < 0.0) N = -N;
+    float above = i.P.y - lvHAt(i.P.xz, LIVE_PASS);
+    float3 L = U.sunL.xyz;
+    float sh = 0.0;
+    if (U.sunL.w > 0.5) {
+        float2 u = (i.P.xz - U.sb.xy) / U.sb.z + 0.5;
+        bool ok = U.misc.w > 0.5 && lvInB(u);
+        float2 sm = ok ? sunT.sample(liveHS, u, level(0.0)).rg : float2(1.0);
+        bool low = ok && above < 4.0;
+        float hs = low ? sm.y : lvHillShadow(i.P + N * 0.2, LIVE_PASS);
+        float cs = low ? mix(sm.x, sm.y, smoothstep(0.6, 3.0, above)) : hs;
+        sh = cs * shadowAt(i.P, N, L, 1, SH, sh1, sh2);
+    }
+    float nl = dot(N, L);
+    float3 direct = U.sunC.xyz * sh * (O.flags.y > 0.5 ? float3(max(nl, 0.0)) + max(-nl, 0.0) * 0.6 * LEAF : float3(max(nl, 0.0)));
+    float ao = lvGroundAO(i.P, LIVE_PASS) * mix(0.55, 1.0, smoothstep(0.0, 1.2, above));
+    float metal = clamp(O.mat.z, 0.0, 1.0);
+    float3 c = base * (1.0 - metal) * (direct + hqEnv(N, Q.b.y - 3.0, Q, env) * ao);
+    if (O.mat.x > 0.0 && O.flags.y < 0.5 && O.flags.z < 0.5) {   // gloss: the sky in it, and the sun (not leaves or grass)
+        float shin = max(O.mat.y, 1.0), rough = clamp(1.0 - log2(shin) / 9.0, 0.0, 1.0);
+        float3 R = reflect(-V, N), tint = mix(float3(1.0), base, metal);
+        float f0 = mix(0.04, 1.0, metal), f = f0 + (1.0 - f0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+        float3 e = hqEnv(normalize(float3(R.x, max(R.y, -0.2), R.z)), rough * (Q.b.y - 1.0), Q, env) * ao;
+        float3 Hh = normalize(L + V);
+        float3 spec = U.sunC.xyz * sh * pow(max(dot(N, Hh), 0.0), shin) * (shin + 8.0) / 25.0 * max(nl, 0.0);
+        c += tint * O.mat.x * (e * f * (1.0 - 0.6 * rough) + spec * f * 4.0);
+    }
+    c = lvHaze(c, length(i.P - U.cam.xyz), U);
+    return float4(pow(hqACES(c * Q.a.y), float3(1.0 / 2.2)), 1.0);
+}

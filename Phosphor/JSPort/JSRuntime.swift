@@ -105,6 +105,8 @@ final class JSNums {
     // off, n)) reads the bytes then: a copy, so writes through one view are not seen through another (DataView reads
     // and writes the buffer itself).
     var isBuffer = false
+    // its named properties (a typed array is an object too: hqtrees.js keeps M.col and M.d on a meadow patch's matrix)
+    var props: [String: JS]?
     var bytesPer: Int { switch kind { case .f64: return 8; case .f32, .i32, .u32: return 4; case .i16, .u16: return 2; default: return 1 } }
     func upgrade() -> JSArray { if let g = gen { return g }; let g = JSArray(a.map { .num($0) }); gen = g; return g }
     init(_ a: [Double] = [], kind: Kind = .f64) { self.kind = kind; self.a = kind == .f64 ? a : a.map { JSNums.store($0, kind) } }
@@ -538,6 +540,7 @@ enum JS {
                 if k.s == "buffer" { return jsBufferOf(self) }
                 if k.s == "BYTES_PER_ELEMENT" { return .num(Double(a.bytesPer)) }
                 if k.s == "byteOffset" { return .num(0) }
+                if let p = a.props, case .str(let n) = k, let v = p[n] { return v }
                 return .undefined
             case .str(let s):
                 if k.s == "length" { return .num(Double(s.utf16.count)) }
@@ -559,6 +562,7 @@ enum JS {
             case .nums(let a):
                 if a.kind == .f64, case .num = k { if case .num = newValue {} else { JS.arr(a.upgrade())[k] = newValue; return } }
                 if case .str("length") = k { let n = jsIndex(newValue.n) ?? a.a.count; if n < a.a.count { a.a.removeLast(a.a.count - n) } else if a.kind == .f64 { while a.a.count < n { a.a.append(.nan) } }; return }
+                if case .str(let n) = k, jsIndex(Double(n) ?? .nan) == nil { if a.props == nil { a.props = [:] }; a.props![n] = newValue; return }
                 a[k.n] = newValue.n
             case .undefined, .null: jsTypeError("Cannot set properties of \(self.s) (setting '\(k.s)')")
             default: break

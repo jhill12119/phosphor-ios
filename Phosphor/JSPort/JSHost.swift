@@ -910,7 +910,8 @@ enum JSHost {
 
         // constructors
         // new Image(): setting src to a data: URL decodes it, and in a turn of its own (as a browser's) the image is
-        // complete with its size and its load event fires; any other URL is not loaded (it stays incomplete, as before)
+        // complete with its size and its load event fires. A web address (or one on the game's page, as hqtrees.js's
+        // leaf and bark pictures) is fetched, decoded, and loads the same way, or fires error.
         g["Image"] = fn { _ in
             let i = element("img"); i["complete"] = false; i["naturalWidth"] = 0; i["naturalHeight"] = 0
             guard let o = i.asObj else { return i }
@@ -919,7 +920,26 @@ enum JSHost {
             o.defineGetter("src", fn { _ in cur })
             o.defineSetter("src", fn { [weak o] a in
                 cur = arg(a, 0); let url = cur.s
-                guard url.hasPrefix("data:") else { return .undefined }
+                if !url.hasPrefix("data:") {
+                    guard let u = URL(string: url, relativeTo: URL(string: jsGlobal["location"]["href"].s))?.absoluteURL,
+                          ["http", "https"].contains(u.scheme ?? "") else { return .undefined }
+                    jsImagesLoading += 1
+                    URLSession.shared.dataTask(with: u) { d, r, e in
+                        let ok = e == nil && ((r as? HTTPURLResponse)?.statusCode ?? 200) < 400
+                        let opts = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+                        let img: CGImage? = ok ? d.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }.flatMap { CGImageSourceCreateImageAtIndex($0, 0, opts) } : nil
+                        DispatchQueue.main.async {
+                            jsImagesLoading -= 1
+                            guard let o, cur.s == url else { return }
+                            guard let img else { _ = fire(.obj(o), "error", [("bubbles", false)]); return }
+                            JSCanvas.setPicture(o, img)
+                            let w = JS.num(Double(img.width)), h = JS.num(Double(img.height))
+                            o["complete"] = true; o["naturalWidth"] = w; o["naturalHeight"] = h; o["width"] = w; o["height"] = h
+                            _ = fire(.obj(o), "load", [("bubbles", false)])
+                        }
+                    }.resume()
+                    return .undefined
+                }
                 jsImagesLoading += 1
                 _ = jsGlobal["setTimeout"].call(fn { _ in
                     jsImagesLoading -= 1

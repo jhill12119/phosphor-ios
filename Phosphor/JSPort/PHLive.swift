@@ -223,6 +223,7 @@ final class PHLive {
         U.tile = tf.count >= 4 ? SIMD4(tf[0], tf[1], tf[2], tf[3]) : SIMD4(4, 8, 8, 4)
         U.res.z = wo.count >= 2 ? wo[0] : 0; U.res.w = wo.count >= 2 ? wo[1] : 0
         let terT = terCol ?? dummyArr
+        lastTer = terT
 
         // the sun map over the nearest height field: again when the ground or the sun changes (at most once a second)
         let key = String(format: "%.3f,%.3f,%.3f,%d", sunL.x, sunL.y, sunL.z, dir.isNullish ? 0 : 1)
@@ -277,6 +278,15 @@ final class PHLive {
         show = SIMD4(Float(cw), Float(ch), Float(w), Float(h))
     }
     private var show = SIMD4<Float>()
+    private var lastTer: MTLTexture?
+    // LIVE's slots for its objects (PHLiveObj) in the frame's pass: this frame's values, the height fields, the
+    // terrain textures and the sun map (the shadow maps and high graphics slots are the pass's own)
+    func bindObjects(_ e: MTLRenderCommandEncoder) {
+        guard let t = lastTer else { return }
+        e.setVertexBytes(&U, length: MemoryLayout<LiveU>.stride, index: 0)
+        e.setFragmentBytes(&U, length: MemoryLayout<LiveU>.stride, index: 0)
+        bindCommon(e, t, sun: U.misc.w > 0.5)
+    }
     private func bindCommon(_ e: MTLRenderCommandEncoder, _ terT: MTLTexture, sun: Bool) {
         e.setFragmentTexture(tiers[0].tex, index: 0); e.setFragmentTexture(tiers[1].tex, index: 1); e.setFragmentTexture(tiers[2].tex, index: 2)
         e.setFragmentTexture(terT, index: 3); e.setFragmentTexture(sun ? sunTex : tiers[0].tex, index: 4)

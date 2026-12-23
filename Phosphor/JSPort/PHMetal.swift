@@ -83,11 +83,15 @@ final class PHMetal {
     // the camera effects (PHPost): LIVE's bloom, the lens flare
     private var post: PHPost?, postTried = false
     private let postMake: () -> PHPost?
+    // LIVE's detailed trees and grass (PHLiveObj, hqtrees.js's models)
+    private var liveObj: PHLiveObj?, liveObjTried = false
+    private let liveObjMake: () -> PHLiveObj?
 
     init?(device dev: MTLDevice, library lib: MTLLibrary, color: MTLPixelFormat, depth: MTLPixelFormat, samples: Int, terrainTextures: URL?) {
         self.dev = dev
         liveMake = { PHLive(device: dev, library: lib, color: color, depth: depth, samples: samples) }
         postMake = { PHPost(device: dev, library: lib, color: color, depth: depth, samples: samples) }
+        liveObjMake = { PHLiveObj(device: dev, library: lib, color: color, depth: depth, samples: samples) }
         func vd(_ attrs: [(Int, MTLVertexFormat, Int)]) -> MTLVertexDescriptor {
             let d = MTLVertexDescriptor()
             for (i, f, stride) in attrs {
@@ -336,6 +340,8 @@ final class PHMetal {
                          guard let g = self.gpu(v), let p = g.pos, let c = g.col else { return nil }
                          return (p, c, g.count, g.indexed ? g.idx : nil, g.hasCol)
                      })
+            if liveObj == nil && !liveObjTried { liveObjTried = true; liveObj = liveObjMake() }
+            liveObj?.collect(scene: scene, camera: camera, now: Date().timeIntervalSinceReferenceDate * 1000)
         }
         // the lens flare (phosphor.js: scene.lensFlare, and with LIVE) and LIVE's bloom
         let vpRect = JSHost.lastEngine.asObj != nil && !JSHost.lastEngine["_vpRect"].isNullish
@@ -407,6 +413,10 @@ final class PHMetal {
         // the sky first, with its own sun (with LIVE: the marched picture and its depth)
         if liveOn, let lv = live {
             lv.draw(enc)
+            if let lo = liveObj, lo.any {                    // its trees and grass, against the marched ground
+                lv.bindObjects(enc)
+                lo.draw(enc, gpu: { [unowned self] v in self.gpu(v) }, texture: { [unowned self] t in self.texture(t) }, blank: blank)
+            }
         } else if !sky.isNullish {
             var S = F
             S.sunDir = SIMD4(simd_normalize(PHMetal.v3(sky["sunDir"], [0, -1, 0])), 0)
@@ -430,6 +440,7 @@ final class PHMetal {
             if let o = m.asObj, waterIDs.contains(ObjectIdentifier(o)) { continue }      // drawn last
             let mat = m["material"]
             if liveOn && (mat["shading"].s == "terrain" || PHMetal.isWater(m, mat)) { continue }   // LIVE marched them
+            if liveOn, let lo = liveObj, lo.hides(m) { continue }                                  // LIVE drew its own
             // auto LOD, as phosphor.js: the simplified geometry past each level's distance
             var geoV = m["geo"]
             if case .arr(let lods) = m["lods"] {

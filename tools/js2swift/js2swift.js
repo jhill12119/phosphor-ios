@@ -840,7 +840,8 @@ function lvalue(n) {
     if (n.type === 'MemberExpression') {
         const o = ex(n.object), ot = fin(o.t);
         if (ot.k === 'unit') { const u = unitByName(ot.name), b = u && u.scope.vars.get(n.property.name); return b ? { code: `${o.code}.${bindingName(b)}`, t: fin(b.tv.t), inout: true } : null; }
-        if (ot.k === 'nums') { if (!n.computed) return null; return { code: `${paren(o.code)}[${conv(ex(n.property), T.num)}]`, t: T.num, inout: true }; }
+        // a typed array's named property (M.col = c): kept by the runtime with the array (JSNums.props)
+        if (ot.k === 'nums') { if (!n.computed) return { code: `JS.nums(${o.code})[${jsName(n.property.name)}]`, t: T.js, inout: false }; return { code: `${paren(o.code)}[${conv(ex(n.property), T.num)}]`, t: T.num, inout: true }; }
         if (ot.k === 'js') return { code: `${paren(o.code)}[${n.computed ? numberKey(n.property) : jsName(n.property.name)}]`, t: T.js, inout: false };
         if (n.object.type === 'Identifier' && n.object._b && bindingFn(n.object._b)) return { code: `${bindingName(n.object._b)}_v[${memberKey(n)}]`, t: T.js, inout: false };
         return null;
