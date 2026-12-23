@@ -25,6 +25,9 @@ final class PHLiveObj {
     private let pipe: MTLRenderPipelineState, ds: MTLDepthStencilState
     private var groups: [String: Group] = [:]
     private var hide = Set<ObjectIdentifier>()
+    // the models LIVE draws in detail (their vertex arrays, kept): the game's copies of them are never drawn while
+    // LIVE is on, also those it has not taken yet (rmlive.js floraGeo: the game's own tree drawn with the new one)
+    private var swapped: [ObjectIdentifier: JSNums] = [:]
     private var sig = 0, at = 0.0, pos: SIMD3<Double>?
 
     init?(device dev: MTLDevice, library lib: MTLLibrary, color: MTLPixelFormat, depth: MTLPixelFormat, samples: Int) {
@@ -64,7 +67,11 @@ final class PHLiveObj {
     // while LIVE is on: whether the engine leaves this mesh to LIVE
     func hides(_ m: JS) -> Bool {
         guard let o = m.asObj else { return false }
-        return hide.contains(ObjectIdentifier(o))
+        if hide.contains(ObjectIdentifier(o)) { return true }
+        guard !hide.isEmpty, !swapped.isEmpty else { return false }
+        let g = m["geo"]
+        guard g.asObj != nil, PHLiveObj.g(g, "inst").truthy, case .nums(let p) = g["pos"] else { return false }
+        return swapped[ObjectIdentifier(p)] === p
     }
 
     // the copies of each model round the camera (again when the meshes change, or the camera moved 5 m, or every 2 s)
@@ -93,6 +100,7 @@ final class PHLiveObj {
             if jsPending != nil { jsPending = nil; sw = .undefined }          // (the web's try: no swap for it)
             guard case .arr(let list) = sw, !list.a.isEmpty else { continue }
             hid.insert(ObjectIdentifier(mo))
+            if case .nums(let p) = gm["pos"], swapped[ObjectIdentifier(p)] == nil, swapped.count < 64 { swapped[ObjectIdentifier(p)] = p }
             var entries = list.a.map { (e: $0, liveMin: Double?.none) }
             // the game's tufts (their swap is the meadow: grass colored as the ground): drawn by LIVE past the meadow
             if list.a.contains(where: { PHLiveObj.g($0["mat"], "groundCol").truthy }) {
@@ -142,7 +150,9 @@ final class PHLiveObj {
             G.buf = G.n > 0 ? G.list.withUnsafeBytes { dev.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) } : nil
             G.list = []
         }
-        if groups.count > 400 { groups = groups.filter { $0.value.n > 0 } }
+        // a group with no copies this time goes, and with it its hold on the geometry: the game makes its grass (and
+        // trees) again as new objects, and each old one was kept, with its GPU buffers (Van: 100 MB a second)
+        groups = groups.filter { $0.value.n > 0 }
     }
     // a copy: the mesh's matrix times its own (column-major, as GL), and its tint
     private func put(_ G: Group, _ a: [Double], _ b: [Double], _ c: (Double, Double, Double)) {
