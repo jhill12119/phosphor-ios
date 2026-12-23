@@ -135,8 +135,9 @@ if let n = parityFrames {
     }
     settle()
     for f in 1...n {
-        let t = Double(f) * 1000 / 60
+        let t = Double(f) * 1000 / 60, t1 = Date()
         JSHost.advance(to: t); JSHost.frame(now: t); settle()
+        if env["HQ"] != nil, Date().timeIntervalSince(t1) > 2 { print("hq: frame \(f) took \(Int(Date().timeIntervalSince(t1))) s, status \"\(JSHost.lastEngine["hq"]["status"].s)\", \(JSHost.inFlight) requests open") }
         if shots.contains(f) { shot?("parity-\(f)") }
     }
     // PLAY_ONLY: the frames above only let the page settle; no parity shots or diagnostics, straight to the play check
@@ -204,6 +205,7 @@ if let n = parityFrames {
         func layers() -> Int { jsKeys(H["layers"]).count }
         while Date() < until && (H["env"].isNullish || !H["status"].s.isEmpty) {
             f += 1; let t = Double(f) * 1000 / 60; JSHost.advance(to: t); JSHost.frame(now: t); settle()
+            if f % 30 == 0 { print("hq: waiting, frame \(f), status \"\(H["status"].s)\", layers \(layers())") }
         }
         print("hq: on=\(H["on"].s) env=\(H["env"].isNullish ? "none" : "set") lods=\(H["envLods"].s) layers=\(layers()) of 16 res=\(H["res"].s) status=\"\(H["status"].s)\" sky=\(H["sky"]["key"].s)")
         print("hq: classes " + jsKeys(H["layers"]).sorted().joined(separator: ","))
