@@ -7,6 +7,7 @@ on:
       wmo: { description: "the -O build whole-module (about 45 min) instead of file by file", type: boolean, default: false }
       program: { description: "translate and run the whole game", type: boolean, default: true }
       parity: { description: "compare frames with the web game in Chrome", type: boolean, default: true }
+      hq: { description: "also start twice with high graphics on (about 30 min more)", type: boolean, default: false }
 jobs:
   # The whole game as one program (tools/js2swift/program.json): translate it, compile it with the runtime and the
   # headless host (Phosphor/JSPort), and run it (tools/js2swift/run): load time, frame time, what the host lacks.
@@ -107,7 +108,7 @@ jobs:
           if grep -qE '^fly: (failed|NOT done|NO PLANE)' mem-swift.txt 2>/dev/null; then echo "::error::fly check: $(grep -m1 -E '^fly: (failed|NOT done|NO PLANE)' mem-swift.txt)"; exit 1; fi
       # HIGH GRAPHICS (hq.js, Options): the sky photo and material textures from Poly Haven, then a frame drawn with it
       - name: High graphics check
-        if: always() && inputs.parity
+        if: always() && inputs.hq
         run: |
           test -x islander-o || exit 0
           (LV_DIR=$PWD/lv-hq HQ=1 TT_FLY=60 PLAY_ONLY=1 ISLANDER_DETAIL=project PARITY_FRAMES=60 PARITY_SHOTS= perl -e 'alarm shift; exec @ARGV' 900 ./islander-o 0 > hq-swift.txt 2>&1; echo "exit $?" >> hq-swift.txt) &
