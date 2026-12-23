@@ -27,6 +27,7 @@ const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html?pid=' + i
     }, islander);
     const prog = require(path.join(REPO, 'tools/js2swift/program.json'));
     const have = new Set(prog.units.flatMap(u => u.program || [u.file]).map(f => path.basename(f)));
+    if (process.env.LIVE === '1') have.add('rmlive.js');   // LIVE: the web's own (the app's is native, so it is not in the program)
     const html = await (await fetch(URL0.replace(/\?.*$/, ''))).text();
     const inl = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)], big = inl.reduce((a, b) => b[1].length > a[1].length ? b : a);
     const page0 = html.replace(/<script>([\s\S]*?)<\/script>/g, (m) => m === big[0] ? m : '<script></script>');
@@ -83,6 +84,33 @@ const URL0 = 'https://dev.aqua-studios.com/editor/3-world/creator.html?pid=' + i
     await page.screenshot({ path: path.join(outDir, `fly-${engine}.png`) });
     console.log(`RESULT ${engine}: ${ok ? 'FLYING: black screen gone, our plane in the list and drawn' : 'NOT FLYING'} after ${((Date.now() - tf) / 1000).toFixed(0)} s`);
     for (const e of [...new Set(errs)].slice(0, 12)) console.log(e);
+    // LIVE=1: once seated, high graphics on, then LIVE (rmlive.js), a few seconds of its frames, and what it says
+    let liveOk = true;
+    if (ok && process.env.LIVE === '1') {
+        const before = errs.length;
+        const hq = await page.evaluate(() => { const b = document.querySelector('[data-hq1]'); if (b) b.click(); return !!b; });
+        let st = null;
+        for (let i = 0; i < 30; i++) {          // the sky picture loads before high graphics draws
+            await page.waitForTimeout(500);
+            st = await page.evaluate(() => ({ on: !!(window.owHQ && window.owHQ.on), env: !!(window.owHQ && window.owHQ.env) }));
+            if (st.on && st.env) break;
+        }
+        await page.evaluate(() => { const L = window.owLive; if (L) { L.on = true; L.err = ''; L.lastT = 0; L.ema = 16; } });
+        const why = await page.evaluate(() => window.owLive ? '' : `no owLive: engine ${typeof engine}, gl ${typeof engine !== 'undefined' && engine.gl ? (engine.gl.constructor && engine.gl.constructor.name) : 'none'}, owHQ ${!!window.owHQ}, rmlive script ${!!document.querySelector('script[src*="rmlive"]')}, same hq ${typeof engine !== 'undefined' && engine.hq === window.owHQ}, page ${location.pathname}${location.search.slice(0, 40)}, load ${(performance.getEntriesByType('navigation')[0] || {}).type}`);
+        if (why) console.log('LIVE: ' + why);
+        const t0 = Date.now(); let s = null;
+        for (let i = 0; i < 8; i++) {
+            await page.waitForTimeout(1000);
+            s = await page.evaluate(() => { const L = window.owLive || {}; return { on: !!L.on, err: L.err || '', fps: Math.round(L.fps || 0), si: L.si }; });
+            console.log(`LIVE ${((Date.now() - t0) / 1000).toFixed(0)} s: on ${s.on} fps ${s.fps} scale step ${s.si}${s.err ? ' error: ' + s.err : ''}`);
+            if (s.err) break;
+        }
+        await page.screenshot({ path: path.join(outDir, `fly-${engine}-live.png`) });
+        const fresh = [...new Set(errs.slice(before))];
+        liveOk = !!(s && s.on && !s.err && fresh.filter(e => !/Pointer lock/.test(e)).length === 0);
+        console.log(`RESULT LIVE ${engine}: ${liveOk ? 'ON, no errors' : 'FAILED'} (high graphics ${hq ? 'switched' : 'switch not found'}, on ${st && st.on}, sky ${st && st.env})`);
+        for (const e of fresh.slice(0, 12)) console.log('  since LIVE: ' + e);
+    }
     await browser.close();
-    process.exitCode = ok ? 0 : 1;
+    process.exitCode = ok && liveOk ? 0 : 1;
 })().catch(e => { console.log('script failed: ' + e.message); process.exit(2); });
