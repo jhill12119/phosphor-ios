@@ -116,11 +116,13 @@ final class WaterPasses {
     }
 
     // ends `enc` with the frame so far in `grab`, and continues the pass in a new encoder
-    func split(_ enc: MTLRenderCommandEncoder, _ cmd: MTLCommandBuffer, last: Bool) -> MTLRenderCommandEncoder {
+    // (between: passes of its own on the grab before the pass goes on, as LIVE's bloom)
+    func split(_ enc: MTLRenderCommandEncoder, _ cmd: MTLCommandBuffer, last: Bool, between: ((MTLCommandBuffer) -> Void)? = nil) -> MTLRenderCommandEncoder {
         enc.endEncoding()
         if let tex = base.colorAttachments[0].texture, tex.sampleCount == 1, let g = grab, let b = cmd.makeBlitCommandEncoder() {
             b.copy(from: tex, to: g); b.endEncoding()
         }
+        between?(cmd)
         let enc = cmd.makeRenderCommandEncoder(descriptor: piece(last: last))!
         ShadowSlots.off(enc, dev); VertexColor.white(enc)
         return enc

@@ -987,3 +987,87 @@ fragment LiveShowOut liveShowFS(LiveFullOut i [[stage_in]], constant float4& S [
     o.d = td.read(q).r;
     return o;
 }
+
+// ---- LIVE's bloom (rmlive.js FS_BRIGHT, FS_BLUR, FS_DOWN, FS_GLOW without the lamps' glow picture and depth of
+// field): the light above about white, found again from the finished screen by undoing its tone curve, blurred at
+// a quarter and a sixteenth of the screen and added back before the tone curve
+static float3 lvUnAces(float3 g) {
+    float3 y = min(pow(max(g, float3(0.0)), float3(2.2)), float3(0.985));
+    float3 a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y, c = -0.14 * y;
+    return (-b + sqrt(b * b - 4.0 * a * c)) / (2.0 * a);
+}
+fragment float4 liveBrightFS(LiveFullOut i [[stage_in]], texture2d<float> src [[texture(0)]]) {
+    int2 b = int2(i.pos.xy) * 4, mx = int2(int(src.get_width()) - 1, int(src.get_height()) - 1);
+    float3 c = float3(0.0);
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
+        float3 v = lvUnAces(src.read(uint2(min(b + int2(x, y), mx))).rgb);
+        c += v * smoothstep(0.7, 2.0, dot(v, float3(0.2126, 0.7152, 0.0722)));
+    }
+    return float4(c / 16.0, 1.0);
+}
+fragment float4 liveDownFS(LiveFullOut i [[stage_in]], constant float2& stp [[buffer(0)]], texture2d<float> src [[texture(0)]]) {
+    float2 uv = i.pos.xy * stp, st = 1.0 / float2(src.get_width(), src.get_height());
+    float3 c = float3(0.0);
+    for (int y = -1; y <= 1; y += 2) for (int x = -1; x <= 1; x += 2) c += src.sample(liveHS, uv + float2(x, y) * st).rgb * 0.25;
+    return float4(c, 1.0);
+}
+fragment float4 liveBlurFS(LiveFullOut i [[stage_in]], constant float2& dir [[buffer(0)]], texture2d<float> src [[texture(0)]]) {
+    float2 uv = i.pos.xy / float2(src.get_width(), src.get_height());
+    const float W[5] = { 0.227, 0.194, 0.122, 0.054, 0.016 };
+    float3 c = src.sample(liveHS, uv).rgb * W[0];
+    for (int k = 1; k < 5; k++) c += (src.sample(liveHS, uv + dir * float(k)).rgb + src.sample(liveHS, uv - dir * float(k)).rgb) * W[k];
+    return float4(c, 1.0);
+}
+fragment float4 liveGlowFS(LiveFullOut i [[stage_in]], constant float& K [[buffer(0)]], texture2d<float> src [[texture(0)]],
+                           texture2d<float> b1 [[texture(1)]], texture2d<float> b2 [[texture(2)]]) {
+    float3 g = src.read(uint2(i.pos.xy)).rgb;
+    float2 uv = i.pos.xy / float2(src.get_width(), src.get_height());
+    float3 b = (b1.sample(liveHS, uv).rgb * 0.6 + b2.sample(liveHS, uv).rgb * 0.4) * K;
+    if (max(b.r, max(b.g, b.b)) < 1e-4) return float4(g, 1.0);
+    float3 x = lvUnAces(g);
+    float3 lin = pow(max(g, float3(0.0)), float3(2.2)) + hqACES(x + b) - hqACES(x);
+    return float4(pow(clamp(lin, 0.0, 1.0), float3(1.0 / 2.2)), 1.0);
+}
+
+// ---- the lens flare (phosphor.js FLARE_FS, scene.lensFlare and glintFlare; on with LIVE): core glow, streak, a chain
+// of ghosts through the middle, a halo ring and dust on the lens, added. In aspect-corrected NDC, y up.
+struct Flare { float4 sun; float4 tint; };   // sun: xy position, z aspect, w fade; tint: rgb, w viewport height
+fragment float4 flareFS(LiveFullOut i [[stage_in]], constant Flare& F [[buffer(0)]], constant float2& vp [[buffer(1)]]) {
+    float2 uv = float2(i.pos.x / vp.x * 2.0 - 1.0, 1.0 - i.pos.y / vp.y * 2.0);
+    uv.x *= F.sun.z;
+    float2 sp = F.sun.xy; float3 tint = F.tint.rgb;
+    float3 col = float3(0.0);
+    float d = length(uv - sp);
+    col += tint * 0.55 / (1.0 + d * d * 2500.0);
+    col += tint * 0.18 / (1.0 + d * d * 350.0);
+    col += tint * 0.10 * exp(-abs(uv.y - sp.y) * 60.0) * exp(-abs(uv.x - sp.x) * 3.5);
+    for (int k = 1; k <= 5; k++) {
+        float2 gp = sp * (1.0 - float(k) * 0.45);
+        float gs = 0.035 + float(k) * 0.022;
+        float g = 1.0 - smoothstep(gs * 0.35, gs, length(uv - gp));
+        float3 gt = mix(tint, tint.brg, float(k) * 0.17);
+        col += gt * g * (0.075 - 0.009 * float(k));
+    }
+    float ring = abs(length(uv - sp * 0.4) - 0.32);
+    col += tint * 0.05 * (1.0 - smoothstep(0.0, 0.05, ring));
+    col += tint * 0.06 / (1.0 + d * d * 40.0);
+    float2 duv = uv - sp * 0.18;
+    for (int l = 0; l < 2; l++) {
+        float sc2 = l == 0 ? 46.0 : 93.0;
+        float2 cell = floor(duv * sc2 + float(l) * 17.3);
+        float h1 = fract(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+        float h2 = fract(sin(dot(cell, float2(269.5, 183.3))) * 28001.8384);
+        float h3 = fract(sin(dot(cell, float2(419.2, 371.9))) * 17371.3231);
+        float2 cuv = fract(duv * sc2 + float(l) * 17.3) - 0.5 - (float2(h1, h2) - 0.5) * 0.7;
+        float speck = (1.0 - smoothstep(0.03 + h2 * 0.09, 0.16 + h2 * 0.2, length(cuv))) * step(0.6, h1);
+        float3 dcol = mix(tint, float3(0.35 + 0.65 * h2, 0.35 + 0.65 * h3, 0.35 + 0.65 * fract(h1 * 7.13)), 0.6);
+        col += dcol * speck * (0.015 + 0.03 * h3) * exp(-d * d * 1.1);
+    }
+    return float4(col * F.sun.w, 1.0);
+}
+// the flare's probes: a few pixels where the sun is, depth tested against the frame (counted, never drawn)
+vertex LiveFullOut flareProbeVS(uint vid [[vertex_id]], constant float4& P [[buffer(0)]], constant float& A [[buffer(1)]]) {
+    const float2 Q[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
+    LiveFullOut o; o.pos = float4(P.xy + Q[vid] * float2(P.w / A, P.w), P.z, 1.0); return o;
+}
+fragment float4 flareProbeFS(LiveFullOut i [[stage_in]]) { return float4(1.0, 0.0, 1.0, 1.0); }

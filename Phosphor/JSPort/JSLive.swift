@@ -19,7 +19,7 @@ enum JSLive {
         let si = 3.0
         #endif
         let o = JSObject([("on", .bool(false)), ("err", .str("")), ("si", .num(si)), ("ema", .num(16)), ("fps", .num(0)),
-                          ("glow", .num(0)), ("dof", .num(0))])
+                          ("glow", .num(0.35)), ("dof", .num(0))])
         L = o
         jsGlobal["owLive"] = .obj(o)
         let b = doc.method("createElement", .str("button"))

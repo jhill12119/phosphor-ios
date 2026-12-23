@@ -80,10 +80,14 @@ final class PHMetal {
     // LIVE (PHLive), made the first frame it draws
     private var live: PHLive?, liveTried = false
     private let liveMake: () -> PHLive?
+    // the camera effects (PHPost): LIVE's bloom, the lens flare
+    private var post: PHPost?, postTried = false
+    private let postMake: () -> PHPost?
 
     init?(device dev: MTLDevice, library lib: MTLLibrary, color: MTLPixelFormat, depth: MTLPixelFormat, samples: Int, terrainTextures: URL?) {
         self.dev = dev
         liveMake = { PHLive(device: dev, library: lib, color: color, depth: depth, samples: samples) }
+        postMake = { PHPost(device: dev, library: lib, color: color, depth: depth, samples: samples) }
         func vd(_ attrs: [(Int, MTLVertexFormat, Int)]) -> MTLVertexDescriptor {
             let d = MTLVertexDescriptor()
             for (i, f, stride) in attrs {
@@ -333,7 +337,37 @@ final class PHMetal {
                          return (p, c, g.count, g.indexed ? g.idx : nil, g.hasCol)
                      })
         }
-        var enc = passes.begin(pass, cmd, grabs: waters.isEmpty ? 0 : 1)
+        // the lens flare (phosphor.js: scene.lensFlare, and with LIVE) and LIVE's bloom
+        let vpRect = JSHost.lastEngine.asObj != nil && !JSHost.lastEngine["_vpRect"].isNullish
+        let lensFlare = scene["lensFlare"].truthy || liveOn, glintFlare = scene["glintFlare"].truthy
+        let glowK: Float = { guard liveOn, let L = JSLive.L else { return 0 }; let v = L["glow"]; return v.isNullish || v.n.isNaN ? 0.35 : Float(v.n) }()
+        if (lensFlare || glintFlare || glowK > 0) && !vpRect && post == nil && !postTried { postTried = true; post = postMake() }
+        let fbTex = pass.colorAttachments[0].texture
+        let vw = fbTex?.width ?? Int(size.width), vh = fbTex?.height ?? Int(size.height)
+        var sunSrc: PHPost.Src?, glintSrc: PHPost.Src?, glintZ: Float?
+        if post != nil && !vpRect && (lensFlare || glintFlare) {
+            let skyV = scene["sky"], l0: JS = { if case .arr(let ls) = scene["lights"], let f = ls.a.first { return f }; return .undefined }()
+            let sd = !skyV.isNullish && !skyV["sunDir"].isNullish ? PHMetal.v3(skyV["sunDir"], [-0.4, -0.35, -0.6])
+                : l0.asObj != nil && !l0["dir"].isNullish ? PHMetal.v3(l0["dir"], [-0.4, -0.35, -0.6]) : SIMD3<Float>(-0.4, -0.35, -0.6)
+            let pv = proj * view, cam = PHMetal.v3(camera["position"])
+            func projSun(_ d: SIMD3<Float>) -> PHPost.Src? {
+                let c = pv * SIMD4<Float>(cam - d * 900, 1)
+                guard c.w > 0 else { return nil }
+                let nx = c.x / c.w, ny = c.y / c.w
+                let fade = max(0, 1 - max(0, max(abs(nx), abs(ny)) - 0.85) / 0.45)
+                return fade > 0.01 ? PHPost.Src(nx: nx, ny: ny, nz: min(c.z / c.w, 0.99995), fade: fade) : nil
+            }
+            if lensFlare { sunSrc = projSun(sd) }
+            if glintFlare { glintSrc = projSun(SIMD3(sd.x, -sd.y, sd.z)) }
+            if glintSrc != nil, scene["glintOcclude"].truthy, case .num(let gy) = scene["glintY"] {
+                var md = SIMD3<Float>(-sd.x, sd.y, -sd.z); md = simd_length(md) > 0 ? simd_normalize(md) : md
+                let t = md.y < -1e-4 ? (Float(gy) - cam.y) / md.y : -1
+                if t > 0.05 { let c = pv * SIMD4<Float>(cam + md * (t * 0.985), 1); if c.w > 0 { glintZ = min(c.z / c.w, 0.99995) } }
+            }
+        }
+        let counters = post?.prepare(pass, want: sunSrc != nil || (glintSrc != nil && glintZ != nil))
+        let bloom: Bool = { if case .arr = scene["meshes"] { return glowK > 0 && post != nil && !vpRect }; return false }()
+        var enc = passes.begin(pass, cmd, grabs: waters.isEmpty && !bloom ? 0 : 1)
         defer { enc.endEncoding() }
         bindShadows(enc)
         hqBind(enc)
@@ -467,6 +501,15 @@ final class PHMetal {
             }
         }
         if !waters.isEmpty { enc = drawWater(waters, enc, cmd, pass, &F, eye: eye, size: size) }
+        if let po = post, sunSrc != nil || glintSrc != nil {
+            let skyV = scene["sky"], tint = !skyV.isNullish && !skyV["sunColor"].isNullish ? PHMetal.v3(skyV["sunColor"], [1, 0.95, 0.8]) : SIMD3<Float>(1, 0.95, 0.8)
+            po.flare(enc, cmd, counters: counters, sun: sunSrc, glint: glintSrc, glintZ: glintZ, glintOcclude: scene["glintOcclude"].truthy,
+                     lensFlare: lensFlare, tint: tint, width: vw, height: vh)
+        }
+        if bloom, let po = post {
+            enc = passes.split(enc, cmd, last: true, between: { c in if let g = self.passes.grab { po.bloomLevels(c, src: g) } })
+            if let g = passes.grab { po.bloomComposite(enc, src: g, k: glowK) }
+        }
     }
     static func describe(_ geo: JS) -> String {
         guard case .obj(let o) = geo else { return "geo is \(geo.typeOf)" }
