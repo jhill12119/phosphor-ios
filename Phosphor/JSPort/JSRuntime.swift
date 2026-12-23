@@ -630,6 +630,18 @@ enum JS {
                 let given: ArraySlice<JS> = m == "push" || m == "unshift" ? args[...] : m == "splice" ? args.dropFirst(2) : m == "fill" ? args.prefix(1) : []
                 if given.contains(where: { if case .num = $0 { return false }; return true }) { return jsArrayMethod(a.upgrade(), m, args) }
             }
+            // the typed arrays' copying methods straight on their numbers: through jsArrayMethod each call first made
+            // the whole array JS values (build.js hqSplit, a subarray and a set per triangle of a cabin: minutes)
+            switch m {
+            case "subarray", "slice":
+                let n = a.a.count, f = args.first ?? .undefined, st = args.isEmpty ? 0 : jsInt(f.n), e = args.count > 1 ? jsInt(args[1].n) : n
+                let lo = st < 0 ? max(0, n + st) : min(n, st), hi = e < 0 ? max(0, n + e) : min(n, e)
+                let r = JSNums(lo < hi ? Array(a.a[lo..<hi]) : [], kind: a.kind); r.isBuffer = a.isBuffer && m == "slice"; return .nums(r)
+            case "set":
+                let src = args.first ?? .undefined
+                if case .nums(let sn) = src, sn.gen == nil { a.set(sn, args.count > 1 ? args[1].n : 0); return .undefined }
+            default: break
+            }
             return jsArrayMethod(JSArray(a.a.map { .num($0) }), m, args, typed: a)
         case .map(let mp):
             switch m {
