@@ -1,3 +1,4 @@
+// The city river's course (riverOf) is drawn after the Chicago River: map data (c) OpenStreetMap contributors, ODbL.
 /* Phosphor infinite terrain: the engine-independent core.
  *
  * - height(x, z): a seeded, deterministic height function (meters). Same seed, same world, on
@@ -98,10 +99,10 @@ function core() {
     }
     // the international island itself (one object, kept): its city, and xb, how far out (b) its crossing runways'
     // corridor runs (RWY.XB, less where that would come near the spawn's island; 0: too short, none)
-    const intlO = { s: null, x: null, z: null, c: null };
+    const intlO = { s: null, x: null, z: null, g: null, c: null };
     function intlObj(s, isl) {
-        if (intlO.s === s && intlO.x === isl.x && intlO.z === isl.z) return intlO.c;
-        const I = intlCell(s, isl), gx = I.gx, gz = I.gz; let c = islandCell0(gx, gz, s, isl);
+        if (intlO.s === s && intlO.x === isl.x && intlO.z === isl.z && intlO.g === isl.gen) return intlO.c;
+        const I = intlCell(s, isl), gx = I.gx, gz = I.gz; let c = is2(isl) ? g2City(gx, gz, s, isl) : islandCell0(gx, gz, s, isl);
         if (!c || !c.city) { const x = (gx + 0.5) * ISL_CELL + hash(gx, gz, s + 5103) * 600, z = (gz + 0.5) * ISL_CELL + hash(gx, gz, s + 5107) * 600;
             c = { gx, gz, x, z, r: Math.min(1400, Math.hypot(x - isl.x, z - isl.z) - ISL_SPAWN_R - 1100), city: true }; }
         c.intl = true; const o = airportO(c, s), W = (a, b) => [c.x - a * o[1] + b * o[0], c.z + a * o[0] + b * o[1]]; c.xb = 0;
@@ -109,17 +110,101 @@ function core() {
             for (let b = RWY.BI1; b <= B && ok; b += 100) for (const a of [RWY.XA0, RWY.XA1]) { const p = W(a, b); if (Math.hypot(p[0] - isl.x, p[1] - isl.z) < ISL_SPAWN_R + 450) ok = false; }
             if (ok) { c.xb = B; break; } }
         c.sfo = true; for (const a of [RWY.TA0, RWY.TA1]) for (let b = RWY.BI1; b <= RWY.TB1; b += 125) { const p = W(a, b); if (Math.hypot(p[0] - isl.x, p[1] - isl.z) < ISL_SPAWN_R + 450) c.sfo = false; }
-        intlO.s = s; intlO.x = isl.x; intlO.z = isl.z; intlO.c = c; return c;
+        intlO.s = s; intlO.x = isl.x; intlO.z = isl.z; intlO.g = isl.gen; intlO.c = c; return c;
     }
     function islandCell(gx, gz, s, isl) {
         if (isl && isl.map) { const M = mapOf(isl); return M ? M.cells.get(gx + ',' + gz) || null : null; }   // a map not come yet: nothing
         const I = intlCell(s, isl);
         if (gx === I.gx && gz === I.gz) return intlObj(s, isl);
+        if (is2(isl)) return g2Cell(gx, gz, s, isl);
         const c = islandCell0(gx, gz, s, isl);
         if (!c || c.spawn) return c;
         // an island in the way of the international airport's corridors (with 350 m of sea between) is left out
         const K = intlObj(s, isl); return runwayD(K, c.x, c.z, s) < c.r + 350 ? null : c;
     }
+    // ---- the newer layout (isl.gen 2): every island where it was (the same middles, cities and names; the spawn's island
+    // untouched), but larger. City islands 1750 m or so; some of them big (1900 to 2400 m, never two near each other; the
+    // international one where it fits), most of those with a river through downtown and a branch off it; the other islands
+    // 900 m or so, one in five up to 1700 with a river of its own at times. Each gives way to what is round it, a strait
+    // (G2G) kept between. A city's cell also says: big; ab, how far its airport is moved out from the middle; two, a second
+    // runway; rv, the river; bh, which way its public beach lies.
+    const G2S = 1.07, G2G = 280, g2C = new Map(); let g2K = '';
+    const is2 = (isl) => !!isl && isl.gen === 2 && !isl.map;
+    function g2At(k, s, isl, f) { const K = s + ',' + isl.x + ',' + isl.z; if (g2K !== K) { g2C.clear(); g2K = K; } let v = g2C.get(k); if (v === undefined) { v = f(); if (g2C.size > 8000) g2C.clear(); g2C.set(k, v); } return v; }
+    const g2Old = (gx, gz, s, isl) => g2At('o' + gx + ',' + gz, s, isl, () => { const I = intlCell(s, isl); let c = islandCell0(gx, gz, s, isl);
+        if (gx !== I.gx || gz !== I.gz) return c;
+        return { gx, gz, x: c ? c.x : (gx + 0.5) * ISL_CELL + hash(gx, gz, s + 5103) * 600, z: c ? c.z : (gz + 0.5) * ISL_CELL + hash(gx, gz, s + 5107) * 600, r: 1375, city: true, intl: true }; });
+    const g2Dist = (c, q) => Math.hypot(c.x - q.x, c.z - q.z), g2Far = (c, isl) => Math.hypot(c.x - isl.x, c.z - isl.z) - ISL_SPAWN_R - 700;
+    const g2Room = (c, R, q) => (g2Dist(c, q) - G2G) / G2S - R;                   // the radius left beside q, itself R
+    function g2Near(c, s, isl, f) { for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { if (!i && !j) continue; const q = g2Old(c.gx + i, c.gz + j, s, isl); if (q && !q.spawn) f(q); } }
+    const g2Rank = (c, s) => c.intl ? -2 : hash(c.gx, c.gz, s + 5151);
+    // a big city's radius, or 0
+    const g2Big = (gx, gz, s, isl) => g2At('b' + gx + ',' + gz, s, isl, () => { const c = g2Old(gx, gz, s, isl); if (!c || !c.city) return 0;
+        const k = g2Rank(c, s); if (k > 0) return 0; let r = Math.min(2280 + hash(gx, gz, s + 5137) * 120, g2Far(c, isl));
+        g2Near(c, s, isl, (q) => { if (!q.city) return; if (g2Rank(q, s) < k) r = 0; r = Math.min(r, g2Room(c, 1300, q)); });
+        return r >= 1900 ? r : 0; });
+    const g2City = (gx, gz, s, isl) => g2At('c' + gx + ',' + gz, s, isl, () => { const o = g2Old(gx, gz, s, isl); if (!o || !o.city) return null;
+        const big = g2Big(gx, gz, s, isl); let r = big || Math.min(1750 + hash(gx, gz, s + 5137) * 75, g2Far(o, isl));
+        if (!big) g2Near(o, s, isl, (q) => { if (!q.city) return; const b = g2Big(q.gx, q.gz, s, isl); r = Math.min(r, b ? g2Room(o, b, q) : g2Room(o, 0, q) / 2); });
+        const c = { gx, gz, x: o.x, z: o.z, r: Math.max(1300, r), city: true, g2: true, big: !!big, ab: 0 }; if (o.intl) c.intl = true;
+        const O = airportO(c, s), Rp = CITY_IN * c.r;
+        if (!o.intl) { c.two = c.big; const B = c.two ? RWY.BI1 : RWY.B1;             // the airport out toward the plateau's edge, its runways on the island
+            c.ab = Math.max(0, 100 * Math.floor(Math.min(Math.sqrt((Rp + 40) * (Rp + 40) - 160000) - 640, Math.sqrt(Math.max(0, 0.774 * c.r * c.r - RWY.A * RWY.A)) - B) / 100)); }
+        const sd = hash(gx, gz, s + 5155) < 0 ? -1 : 1;
+        if (big && (o.intl || hash(gx, gz, s + 5153) < 0.5)) c.rv = { o: O, sd, rp: Rp, W: 30, k0: gx, k1: gz };
+        const ba = -0.72 * sd, bb = -0.694; c.bh = [-ba * O[1] + bb * O[0], ba * O[0] + bb * O[1]];
+        return c; });
+    const g2Cell = (gx, gz, s, isl) => g2At('i' + gx + ',' + gz, s, isl, () => { const o = g2Old(gx, gz, s, isl); if (!o || o.spawn) return o; if (o.city) return g2City(gx, gz, s, isl);
+        let r = hash(gx, gz, s + 5161) < -0.6 ? 1500 + 200 * hash(gx, gz, s + 5163) : 920 + 240 * hash(gx, gz, s + 5109);
+        r = Math.min(r, g2Far(o, isl), runwayD(intlObj(s, isl), o.x, o.z, s) - 330);
+        g2Near(o, s, isl, (q) => { r = Math.min(r, q.city ? g2Room(o, g2City(q.gx, q.gz, s, isl).r, q) : Math.max(g2Room(o, 0, q) / 2, g2Room(o, 1160, q))); });
+        if (r < 380) return null;
+        const c = { gx, gz, x: o.x, z: o.z, r, g2: true };
+        if (r > 1250 && hash(gx, gz, s + 5165) < 0.2) { const a = Math.PI * hash(gx, gz, s + 5167); c.rv = { o: [Math.cos(a), Math.sin(a)], wild: true, sd: 1, rp: 0.1 * r, W: 24, k0: gx, k1: gz }; }
+        return c; });
+    // ---- the rivers' courses. A city's is the Chicago River's own (its middle line, from map data), fitted to the island: the
+    // fork at Wolf Point, the north branch stepping away, the south branch bending off, the main stem out to the water; the
+    // bends made a little stronger. Each city has it mirrored, stretched and bent in its own way. a along the runway, b to the
+    // airport (which stays clear). A wild island's river swings from side to side.
+    const RIV_N = [[2900, 60], [2500, 150], [2150, 130], [1850, 10], [1600, -70], [1390, 30], [1200, 110], [1020, 90], [880, -20], [770, -140], [620, -215], [470, -225], [330, -300], [170, -400], [30, -440],
+        [-150, -420], [-330, -375], [-520, -410], [-720, -510], [-930, -560], [-1140, -520], [-1340, -420], [-1560, -390], [-1820, -470], [-2150, -520], [-2500, -430], [-2900, -350]];
+    const RIV_E = [[-560, 130], [-700, 160], [-860, 90], [-1020, 40], [-1190, 100], [-1360, 200], [-1540, 215], [-1760, 120], [-2050, 60], [-2400, 130], [-2900, 170]];
+    // a smooth line through the points, every 16 m or so: [u, v, half width] (u runs one way all along)
+    function rivLine(P, W, rp, R) {
+        const o = [];
+        for (let i = 0; i < P.length - 1; i++) { const p0 = P[Math.max(0, i - 1)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(P.length - 1, i + 2)], n = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 16));
+            for (let k = 0; k < n; k++) { const t = k / n, t2 = t * t, t3 = t2 * t, q = [0, 1].map(d => 0.5 * (2 * p1[d] + (p2[d] - p0[d]) * t + (2 * p0[d] - 5 * p1[d] + 4 * p2[d] - p3[d]) * t2 + (3 * p1[d] - p0[d] - 3 * p2[d] + p3[d]) * t3)); o.push(q); } }
+        o.push(P[P.length - 1].slice()); for (const q of o) q.push(W + 45 * smooth(0, R - rp, Math.hypot(q[0], q[1]) - rp)); return o;
+    }
+    // { sw: false: u is a, v is b (true: the other way round); p: the line } for the stem and the branch
+    function riverOf(c) {
+        const R = c.rv; if (!R) return []; if (R.L) return R.L; const h = (n) => hash(R.k0, R.k1 + n * 17, 9173), S = R.sd;
+        const make = (P, sw, seed) => { let q = P; if (q[0][0] > q[q.length - 1][0]) q = q.slice().reverse(); return { sw, p: rivLine(q, R.W, R.rp, c.r) }; };
+        if (R.wild) { const n = 9, P = []; for (let i = 0; i <= n; i++) P.push([(i / n * 2 - 1) * 1.35 * c.r, (i & 1 ? 1 : -1) * c.r * (0.13 + 0.07 * h(i))]); return (R.L = [make(P, false)]); }
+        const kx = 1 + 0.09 * h(1), jog = (P, n, fix) => P.map((q, i) => i === fix ? q : [q[0], q[1] + 38 * h(n + i)]);
+        const N = jog(RIV_N, 10).map(q => [q[0] * kx * S, q[1]]), L0 = make(N, false), at = (a) => { const p = L0.p; let i = 0; while (i < p.length - 2 && p[i + 1][0] < a) i++; const t = (a - p[i][0]) / (p[i + 1][0] - p[i][0]); return p[i][1] + (p[i + 1][1] - p[i][1]) * t; };
+        const E = jog(RIV_E, 50).map(q => [q[0], q[1] * S]), f = 95 * S; E.unshift([at(f), f]);                      // the branch leaves the stem at the fork
+        return (R.L = [L0, make(E, true)]);
+    }
+    // the nearest point of one line: [distance, index, part of the way to the next]
+    function rivNear(L, a, b, far) {
+        const p = L.p, u = L.sw ? b : a, v = L.sw ? a : b; let lo = 0, hi = p.length - 1; if (hi < 1) return null;
+        while (hi - lo > 1) { const m = (lo + hi) >> 1; if (p[m][0] <= u) lo = m; else hi = m; }
+        let best = far == null ? 1e9 : far, bi = -1, bt = 0;
+        const seg = (i) => { const A = p[i], B = p[i + 1], x = B[0] - A[0], y = B[1] - A[1], t = Math.max(0, Math.min(1, ((u - A[0]) * x + (v - A[1]) * y) / (x * x + y * y))), d = Math.hypot(u - A[0] - x * t, v - A[1] - y * t); if (d < best) { best = d; bi = i; bt = t; } };
+        for (let i = lo; i < p.length - 1; i++) { if (p[i][0] - u > best) break; seg(i); }
+        for (let i = lo - 1; i >= 0; i--) { if (u - p[i + 1][0] > best) break; seg(i); }
+        return bi < 0 ? null : [best, bi, bt];
+    }
+    const rivAB = (c, x, z) => { const o = c.rv.o, dx = x - c.x, dz = z - c.z; return [-dx * o[1] + dz * o[0], dx * o[0] + dz * o[1]]; };
+    // how far (meters) the point lies outside an island's river (below 0 in it; 1e9 from lim, 700 m, on)
+    function riverD(c, x, z, lim) {
+        if (!c.rv) return 1e9; const [a, b] = rivAB(c, x, z); let d = 1e9;
+        for (const L of riverOf(c)) { const q = rivNear(L, a, b, (lim || 700) + 76); if (q) d = Math.min(d, q[0] - L.p[q[1]][2] - (L.p[q[1] + 1][2] - L.p[q[1]][2]) * q[2]); }
+        return d;
+    }
+    // how far (meters) to the side of the middle of a city's public beach the point lies (1e9: the other way from the city)
+    function beachD(c, x, z) { const n = c.bh; if (!n) return 1e9; const dx = x - c.x, dz = z - c.z; return dx * n[0] + dz * n[1] > 0 ? Math.abs(dx * n[1] - dz * n[0]) : 1e9; }
     function islandCell0(gx, gz, s, isl) {
         const sgx = Math.floor(isl.x / ISL_CELL), sgz = Math.floor(isl.z / ISL_CELL);
         if (gx === sgx && gz === sgz) return { gx, gz, x: isl.x, z: isl.z, r: ISL_SPAWN_R, spawn: true };
@@ -161,7 +246,7 @@ function core() {
         const gx = Math.floor(x / ISL_CELL), gz = Math.floor(z / ISL_CELL);
         for (let j = gz - 1; j <= gz + 1; j++) for (let i = gx - 1; i <= gx + 1; i++) {
             const c = islandCell(i, j, s, isl);
-            if (c && c.city && (Math.hypot(x - c.x, z - c.z) < c.r * (CITY_FLAT + (m || 0)) || runwayD(c, x, z, s) < 12)) return c;
+            if (c && c.city && (Math.hypot(x - c.x, z - c.z) < c.r * (CITY_FLAT + (m || 0)) || runwayD(c, x, z, s) < 12 || (c.bh && beachD(c, x, z) < 260 && Math.hypot(x - c.x, z - c.z) < c.r * 1.05))) return c;
         }
         return null;
     }
@@ -185,8 +270,8 @@ function core() {
     function airportO(c, s) { if (c.ao != null || c.ang != null) return apDir(c); if (c._ao && c._ao.s === s) return c._ao.o; const o = AP_DIRS[Math.floor(hh4(seedHash(s), c.gx + 130000, c.gz, 4) * 4)]; c._ao = { s, o }; return o; }
     // how far (meters) the point lies outside the runway corridor of a city island (0 inside)
     function runwayD(c, x, z, s) {
-        const o = airportO(c, s), dx = x - c.x, dz = z - c.z, a = -dx * o[1] + dz * o[0], b = dx * o[0] + dz * o[1];
-        if (!c.intl) return Math.hypot(Math.max(0, Math.abs(a) - RWY.A), Math.max(0, RWY.B0 - b, b - RWY.B1));
+        const o = airportO(c, s), dx = x - c.x, dz = z - c.z, a = -dx * o[1] + dz * o[0], b = dx * o[0] + dz * o[1] - (c.ab || 0);
+        if (!c.intl) return Math.hypot(Math.max(0, Math.abs(a) - RWY.A), Math.max(0, RWY.B0 - b, b - (c.two ? RWY.BI1 : RWY.B1)));
         const d1 = Math.hypot(Math.max(0, Math.abs(a) - RWY.AI), Math.max(0, RWY.B0 - b, b - RWY.BI1));
         const d2 = c.xb ? Math.min(d1, Math.hypot(Math.max(0, RWY.XA0 - a, a - RWY.XA1), Math.max(0, RWY.B0 - b, b - c.xb))) : d1;
         return c.sfo ? Math.min(d2, Math.hypot(Math.max(0, RWY.TA0 - a, a - RWY.TA1), Math.max(0, RWY.BI1 - 30 - b, b - RWY.TB1))) : d2;
@@ -343,7 +428,19 @@ function core() {
                 const d = Math.min(c && c.city ? runwayD(c, x, z, s) : 1e9, runwayD(intlObj(s, isl), x, z, s)); if (d >= RWY.SLOPE) return h;
                 return g0 + (h - g0) * smooth(0, RWY.SLOPE, d);                   // the runway's corridor
             };
-            const base = function (x, z) {
+            const base = is2(isl) ? function (x, z) {
+                let d = islandD(x, z, s, isl, near); const c = near.c, floor = -40 + 6 * fbm(x / 900, z / 900, 3, s + 5117); if (!c) return floor;
+                // the coast as steep in meters as a smaller island's, however large this one is
+                const r0 = c.city ? 1375 : c.spawn ? c.r : 900; if (c.r > r0) d = 1 + (d - 1) * c.r / r0;
+                if (d > 1.15 && !(c.rv && riverD(c, x, z) < 0)) return floor;
+                const k = 1 - smooth(0.72, 1.12, d); let h, f = 0;
+                if (c.city) { f = 1 - smooth(CITY_FLAT, CITY_FLAT + 0.08, near.e); h = f >= 1 ? g0 : g0 + (1 - f) * 0.25 * (land(x, z, 1) - g0); } else h = land(x, z, smooth(0.45, 0.85, d));
+                h = floor + (h - floor) * k;
+                if (c.bh && f < 1) { const w = 1 - smooth(230, 360, beachD(c, x, z));    // the public beach: sand sloping to the water, level ground behind it
+                    if (w > 0) { const m = (0.83 - d) * r0, hb = m > 0 ? g0 * (1 - Math.exp(-m / 42)) : m > -70 ? 0.055 * m : Math.max(floor, -3.85 + 0.14 * (m + 70)); h += (hb - h) * w * (1 - f); } }
+                if (c.rv) { const q = riverD(c, x, z, 12 + (1 - f) * 640); if (q < 640) { const e = -7 + (h + 7) * smooth(1, 10 + (1 - f) * (110 + Math.min(520, Math.max(0, h) * 1.1)), q); if (e < h) h = e; } }
+                return h;
+            } : function (x, z) {
                 const d = islandD(x, z, s, isl, near);
                 if (d > 1.15) return -40 + 6 * fbm(x / 900, z / 900, 3, s + 5117);
                 const k = 1 - smooth(0.72, 1.12, d);                            // 1 inland, 0 at sea
@@ -385,8 +482,15 @@ function core() {
     //   [0] dry  0..1  grass turning tan and dry      [1] sand 0..1  desert sand
     //   [2] forest 0..1  how thick the woods are here (before altitude and dryness)
     // drawn (a drawn map: no deserts or dry patches, as nothing to draw them with; the woods as anywhere)
-    function makeBiome(seed, drawn) {
+    function makeBiome(seed, drawn, isl) {
         const s = seed | 0;
+        // a newer city's level ground, but for its beach: 1 grass down to the plateau's height (0 where it is not)
+        const lawn = !drawn && isl && isl.gen === 2 ? (x, z, h) => {
+            if (h < 1.2 && h > 0) return 0; const gx = Math.floor(x / ISL_CELL), gz = Math.floor(z / ISL_CELL);
+            for (let j = gz - 1; j <= gz + 1; j++) for (let i = gx - 1; i <= gx + 1; i++) { const c = islandCell(i, j, s, isl); if (!c || (h > 0 ? !c.city : !c.rv)) continue; if (h <= 0) { if (Math.hypot(x - c.x, z - c.z) < c.r * 1.1 && riverD(c, x, z, 14) < 14) return -1; continue; } const e = Math.hypot(x - c.x, z - c.z) / c.r; if (e > 0.78) continue;
+                return smooth(1.2, 2.2, h) * (1 - smooth(0.7, 0.78, e)) * (e < 0.6 ? 1 : smooth(235, 310, beachD(c, x, z))); }
+            return 0;
+        } : null;
         return function biome(x, z, h, out) {
             const low = 1 - smooth(140, 300, h);                       // deserts lie low
             const d = fbm(x / 9000, z / 9000, 4, s + 101) + 0.035 * fbm(x / 600, z / 600, 2, s + 103);
@@ -399,7 +503,8 @@ function core() {
             const forest = smooth(-0.02, 0.2, f) * (1 - 0.75 * dry) * (1 - sand);
             if (drawn && BAYM) { const u = bayUrban(BAYM.bay, x, z); out[0] = 0.4 * (1 - u) * smooth(4, 30, h); out[1] = 0; out[2] = smooth(0.05, 0.3, f) * (1 - smooth(0.04, 0.25, u)); out[3] = u; return out; }   // the bay: golden hills, the towns paved
             if (drawn) { out[0] = 0; out[1] = 0; out[2] = smooth(-0.02, 0.2, f); return out; }
-            out[0] = dry; out[1] = sand; out[2] = forest;
+            out[0] = dry; out[1] = sand; out[2] = forest; out[3] = 0;
+            if (lawn) { const l = lawn(x, z, h); if (l < 0) { out[0] = out[1] = 0; out[3] = 2; } else if (l > 0) { out[0] *= 1 - 0.7 * l; out[1] *= 1 - l; out[3] = -l; } }   // (below 0: grass, no beach)
             return out;
         };
     }
@@ -466,7 +571,7 @@ function core() {
         return { x0, z0, size, pos, nor, uv, idx, col, minY: minY - skirt, maxY, tris: nTri, surfaceTris: 2 * GRID * GRID };
     }
 
-    return { hash, noised, fbm, eroded, ridged, smooth, makeHeight, makeBiome, buildNode, islandCell, islandD, cityAt, airportO, runwayD, RWY, mapOf, MAP_R, MAP_AIR_B, ISL_CELL, CITY_H, CITY_FLAT, CITY_IN, CITY_SINK, bayPut, bayDrop, bayHas, BT_S };
+    return { hash, noised, fbm, eroded, ridged, smooth, makeHeight, makeBiome, buildNode, islandCell, riverD, riverOf, rivNear, beachD, islandD, cityAt, airportO, runwayD, RWY, mapOf, MAP_R, MAP_AIR_B, ISL_CELL, CITY_H, CITY_FLAT, CITY_IN, CITY_SINK, bayPut, bayDrop, bayHas, BT_S };
 }
 
 const C = core();
@@ -488,7 +593,7 @@ class Terrain {
         this.floor = 0;                         // the finest level made now
         this.islands = o.islands || null;      // { x, z } of the spawn: islands in a sea; null: one land
         this.height = C.makeHeight(this.seed, this.islands);
-        this.biome = C.makeBiome(this.seed, !!(this.islands && this.islands.map));
+        this.biome = C.makeBiome(this.seed, !!(this.islands && this.islands.map), this.islands);
         this.origin = [0, 0];                   // world meters (multiples of REBASE)
         this.nodes = new Map();                 // key -> {key, level, x0, z0, size, state, data, used}
         this.queue = []; this.busy = 0; this.frame = 0;
@@ -498,7 +603,7 @@ class Terrain {
         if (this.useWorker) {
             try {
                 const src = '(' + core.toString() + ')';
-                const body = `const C = ${src}(); const height = C.makeHeight(${this.seed}, ${islSrc(this.islands)}), biome = C.makeBiome(${this.seed}, ${!!(this.islands && this.islands.map)});
+                const body = `const C = ${src}(); const height = C.makeHeight(${this.seed}, ${islSrc(this.islands)}), biome = C.makeBiome(${this.seed}, ${!!(this.islands && this.islands.map)}, ${islSrc(this.islands)});
                     onmessage = e => { const q = e.data; ${BAY_MSG} const d = C.buildNode(height, q.x0, q.z0, q.size, q.grid, biome);
                         postMessage({ key: q.key, d }, [d.pos.buffer, d.nor.buffer, d.uv.buffer, d.idx.buffer, d.col.buffer]); };`;
                 const url = URL.createObjectURL(new Blob([body], { type: 'text/javascript' }));

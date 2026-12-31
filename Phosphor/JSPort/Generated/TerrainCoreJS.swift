@@ -12,6 +12,12 @@ final class TerrainCoreJS {
     var CITY_SINK: Double = 0.0
     var intlC: JS = JS.undefined
     var intlO: JS = JS.undefined
+    var G2S: Double = 0.0
+    var G2G: Double = 0.0
+    var g2C: JS = JS.undefined
+    var g2K: JS = JS.undefined
+    var RIV_N: JS = JS.undefined
+    var RIV_E: JS = JS.undefined
     var idK: JS = JS.undefined
     var idC: JS = JS.undefined
     var RWY: JS = JS.undefined
@@ -37,7 +43,13 @@ final class TerrainCoreJS {
         CITY_IN = 0.64
         CITY_SINK = 0.5
         intlC = JS.object(names: [(jn_s, JS.null), (jn_x, JS.null), (jn_z, JS.null), (jn_v, JS.null)])
-        intlO = JS.object(names: [(jn_s, JS.null), (jn_x, JS.null), (jn_z, JS.null), (jn_c, JS.null)])
+        intlO = JS.object(names: [(jn_s, JS.null), (jn_x, JS.null), (jn_z, JS.null), (jn_g, JS.null), (jn_c, JS.null)])
+        G2S = 1.07
+        G2G = 280.0
+        g2C = JS.map(JSMap())
+        g2K = JS.str("")
+        RIV_N = { () -> JS in var jsL = [JS](); jsL.reserveCapacity(27); jsL.append(JS.nums(JSNums([2900.0, 60.0]))); jsL.append(JS.nums(JSNums([2500.0, 150.0]))); jsL.append(JS.nums(JSNums([2150.0, 130.0]))); jsL.append(JS.nums(JSNums([1850.0, 10.0]))); jsL.append(JS.nums(JSNums([1600.0, jsNeg_l(70.0)]))); jsL.append(JS.nums(JSNums([1390.0, 30.0]))); jsL.append(JS.nums(JSNums([1200.0, 110.0]))); jsL.append(JS.nums(JSNums([1020.0, 90.0]))); jsL.append(JS.nums(JSNums([880.0, jsNeg_l(20.0)]))); jsL.append(JS.nums(JSNums([770.0, jsNeg_l(140.0)]))); jsL.append(JS.nums(JSNums([620.0, jsNeg_l(215.0)]))); jsL.append(JS.nums(JSNums([470.0, jsNeg_l(225.0)]))); jsL.append(JS.nums(JSNums([330.0, jsNeg_l(300.0)]))); jsL.append(JS.nums(JSNums([170.0, jsNeg_l(400.0)]))); jsL.append(JS.nums(JSNums([30.0, jsNeg_l(440.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(150.0), jsNeg_l(420.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(330.0), jsNeg_l(375.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(520.0), jsNeg_l(410.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(720.0), jsNeg_l(510.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(930.0), jsNeg_l(560.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(1140.0), jsNeg_l(520.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(1340.0), jsNeg_l(420.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(1560.0), jsNeg_l(390.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(1820.0), jsNeg_l(470.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(2150.0), jsNeg_l(520.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(2500.0), jsNeg_l(430.0)]))); jsL.append(JS.nums(JSNums([jsNeg_l(2900.0), jsNeg_l(350.0)]))); return JS.array(jsL) }()
+        RIV_E = JS.array([JS.nums(JSNums([jsNeg_l(560.0), 130.0])), JS.nums(JSNums([jsNeg_l(700.0), 160.0])), JS.nums(JSNums([jsNeg_l(860.0), 90.0])), JS.nums(JSNums([jsNeg_l(1020.0), 40.0])), JS.nums(JSNums([jsNeg_l(1190.0), 100.0])), JS.nums(JSNums([jsNeg_l(1360.0), 200.0])), JS.nums(JSNums([jsNeg_l(1540.0), 215.0])), JS.nums(JSNums([jsNeg_l(1760.0), 120.0])), JS.nums(JSNums([jsNeg_l(2050.0), 60.0])), JS.nums(JSNums([jsNeg_l(2400.0), 130.0])), JS.nums(JSNums([jsNeg_l(2900.0), 170.0]))])
         idK = JS.object(names: [(jn_gx, JS.num(Double.nan)), (jn_gz, JS.num(Double.nan)), (jn_s, JS.num(Double.nan)), (jn_isl, JS.null), (jn_ix, JS.num(Double.nan)), (jn_iz, JS.num(Double.nan)), (jn_M, JS.null)])
         idC = JS.array([])
         RWY = JS.object(names: [(jn_RL, JS.num(1000.0)), (jn_A, JS.num(1030.0)), (jn_AI, JS.num(1630.0)), (jn_B0, JS.num(538.0)), (jn_B1, JS.num(657.0)), (jn_SLOPE, JS.num(70.0)), (jn_BI1, JS.num(905.0)), (jn_XA0, JS.num(jsNeg_l(1460.0))), (jn_XA1, JS.num(jsNeg_l(1130.0))), (jn_XB, JS.num(2800.0)), (jn_TA0, JS.num(jsNeg_l(900.0))), (jn_TA1, JS.num(420.0)), (jn_TB1, JS.num(2280.0))])
@@ -270,13 +282,13 @@ final class TerrainCoreJS {
         func W(_ a: Double, _ b: Double) -> JS {
             return JS.array([JS.num(jsAdd_l(jsSub_l((c[jn_x]).n, jsMul_l(a, (o[1.0]).n)), jsMul_l(b, (o[0.0]).n))), jsAddJ_l(jsAddJ_l(c[jn_z], JS.num(jsMul_l(a, (o[0.0]).n))), JS.num(jsMul_l(b, (o[1.0]).n)))])
         }
-        if ((jsStrictEq(intlO[jn_s], s) && jsStrictEq(intlO[jn_x], isl[jn_x])) && jsStrictEq(intlO[jn_z], isl[jn_z])) {
+        if (((jsStrictEq(intlO[jn_s], s) && jsStrictEq(intlO[jn_x], isl[jn_x])) && jsStrictEq(intlO[jn_z], isl[jn_z])) && jsStrictEq(intlO[jn_g], isl[jn_gen])) {
             return intlO[jn_c]
         }
         I = intlCell(s, isl)
         gx = I[jn_gx]
         gz = I[jn_gz]
-        c = islandCell0(gx, gz, s.n, isl)
+        c = (is2(isl) ? (try g2City(gx, gz, s, isl)) : islandCell0(gx, gz, s.n, isl))
         if (!c.truthy || !((c[jn_city]).truthy)) {
             x = jsAdd_l(jsMul_l(jsAddJ_l(gx, JS.num(0.5)).n, ISL_CELL), jsMul_l(hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5103.0)).n), 600.0))
             z = jsAdd_l(jsMul_l(jsAddJ_l(gz, JS.num(0.5)).n, ISL_CELL), jsMul_l(hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5107.0)).n), 600.0))
@@ -335,6 +347,7 @@ final class TerrainCoreJS {
         intlO[jn_s] = s
         intlO[jn_x] = isl[jn_x]
         intlO[jn_z] = isl[jn_z]
+        intlO[jn_g] = isl[jn_gen]
         intlO[jn_c] = c
         return c
     }
@@ -352,12 +365,469 @@ final class TerrainCoreJS {
         if (jsStrictEq(gx, I[jn_gx]) && jsStrictEq(gz, I[jn_gz])) {
             return (try intlObj(s, isl))
         }
+        if is2(isl) {
+            return (try g2Cell(gx, gz, s, isl))
+        }
         c = islandCell0(gx, gz, s.n, isl)
         if (!c.truthy || (c[jn_spawn]).truthy) {
             return c
         }
         K = (try intlObj(s, isl))
         return (((try runwayD(K, (c[jn_x]).n, (c[jn_z]).n, s)) < jsAddJ_l(c[jn_r], JS.num(350.0)).n) ? JS.null : c)
+    }
+
+    func is2(_ isl: JS) -> Bool {
+        return ((!(!isl.truthy) && jsStrictEq(isl[jn_gen], JS.num(2.0))) && !((isl[jn_map]).truthy))
+    }
+
+    func g2At(_ k: JS, _ s: JS, _ isl: JS, _ f: JS) throws -> JS {
+        var K: JS = JS.undefined
+        var v: JS = JS.undefined
+        K = jsAddJ_l(jsAddJ_l(jsAddJ_l(jsAddJ_l(s, JS.str(",")), isl[jn_x]), JS.str(",")), isl[jn_z])
+        if !jsStrictEq(g2K, K) {
+            _ = (try jsR_l(g2C.method(jn_clear)))
+            g2K = K
+        }
+        v = (try jsR_l(g2C.method(jn_get, k)))
+        if jsStrictEq(v, JS.undefined) {
+            v = (try jsR_l(f.call()))
+            if ((g2C[jn_size]).n > 8000.0) {
+                _ = (try jsR_l(g2C.method(jn_clear)))
+            }
+            _ = (try jsR_l(g2C.method(jn_set, k, v)))
+        }
+        return v
+    }
+
+    func g2Old(_ gx: JS, _ gz: JS, _ s: JS, _ isl: JS) throws -> JS {
+        return (try g2At(jsAddJ_l(jsAddJ_l(jsAddJ_l(JS.str("o"), gx), JS.str(",")), gz), s, isl, JS.fn { [self] (jsA: [JS]) -> JS in
+        var I: JS = JS.undefined
+        var c: JS = JS.undefined
+        I = intlCell(s, isl)
+        c = islandCell0(gx, gz, s.n, isl)
+        if (!jsStrictEq(gx, I[jn_gx]) || !jsStrictEq(gz, I[jn_gz])) {
+            return c
+        }
+        return JS.object(names: [(jn_gx, gx), (jn_gz, gz), (jn_x, (c.truthy ? c[jn_x] : JS.num(jsAdd_l(jsMul_l(jsAddJ_l(gx, JS.num(0.5)).n, ISL_CELL), jsMul_l(hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5103.0)).n), 600.0))))), (jn_z, (c.truthy ? c[jn_z] : JS.num(jsAdd_l(jsMul_l(jsAddJ_l(gz, JS.num(0.5)).n, ISL_CELL), jsMul_l(hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5107.0)).n), 600.0))))), (jn_r, JS.num(1375.0)), (jn_city, JS.bool(true)), (jn_intl, JS.bool(true))])
+    }))
+    }
+
+    func g2Dist(_ c: JS, _ q: JS) -> Double {
+        return jsHypot_l(jsSub_l((c[jn_x]).n, (q[jn_x]).n), jsSub_l((c[jn_z]).n, (q[jn_z]).n))
+    }
+
+    func g2Far(_ c: JS, _ isl: JS) -> Double {
+        return jsSub_l(jsSub_l(jsHypot_l(jsSub_l((c[jn_x]).n, (isl[jn_x]).n), jsSub_l((c[jn_z]).n, (isl[jn_z]).n)), ISL_SPAWN_R), 700.0)
+    }
+
+    func g2Room(_ c: JS, _ R: Double, _ q: JS) -> Double {
+        return jsSub_l(jsDiv_l(jsSub_l(g2Dist(c, q), G2G), G2S), R)
+    }
+
+    func g2Near(_ c: JS, _ s: JS, _ isl: JS, _ f: JS) throws {
+        var j: Double = 0.0
+        var i: Double = 0.0
+        var q: JS = JS.undefined
+        j = jsNeg_l(2.0)
+        var _first11 = true
+        while true {
+            if !_first11 {
+                j += 1
+            }
+            _first11 = false
+            if !(j <= 2.0) { break }
+            i = jsNeg_l(2.0)
+            var _first12 = true
+            while true {
+                if !_first12 {
+                    i += 1
+                }
+                _first12 = false
+                if !(i <= 2.0) { break }
+                if (!jsTruthy_l(i) && !jsTruthy_l(j)) {
+                    continue
+                }
+                q = (try g2Old(jsAddJ_l(c[jn_gx], JS.num(i)), jsAddJ_l(c[jn_gz], JS.num(j)), s, isl))
+                if (q.truthy && !((q[jn_spawn]).truthy)) {
+                    _ = (try jsR_l(f.call(q)))
+                }
+            }
+        }
+    }
+
+    func g2Rank(_ c: JS, _ s: Double) -> Double {
+        return ((c[jn_intl]).truthy ? jsNeg_l(2.0) : hash((c[jn_gx]).n, (c[jn_gz]).n, jsAdd_l(s, 5151.0)))
+    }
+
+    func g2Big(_ gx: JS, _ gz: JS, _ s: JS, _ isl: JS) throws -> JS {
+        return (try g2At(jsAddJ_l(jsAddJ_l(jsAddJ_l(JS.str("b"), gx), JS.str(",")), gz), s, isl, jsFnT { [self] (jsA: [JS]) throws -> JS in
+        var c: JS = JS.undefined
+        var k: Double = 0.0
+        var r: Double = 0.0
+        c = (try g2Old(gx, gz, s, isl))
+        if (!c.truthy || !((c[jn_city]).truthy)) {
+            return JS.num(0.0)
+        }
+        k = g2Rank(c, s.n)
+        if (k > 0.0) {
+            return JS.num(0.0)
+        }
+        r = jsMin_l(jsAdd_l(2280.0, jsMul_l(hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5137.0)).n), 120.0)), g2Far(c, isl))
+        (try g2Near(c, s, isl, JS.fn { [self] (jsA: [JS]) -> JS in
+        let q: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        if !((q[jn_city]).truthy) {
+            return JS.undefined
+        }
+        if (g2Rank(q, s.n) < k) {
+            r = 0.0
+        }
+        r = jsMin_l(r, g2Room(c, 1300.0, q))
+        return JS.undefined
+    }))
+        return JS.num(((r >= 1900.0) ? r : 0.0))
+    }))
+    }
+
+    func g2City(_ gx: JS, _ gz: JS, _ s: JS, _ isl: JS) throws -> JS {
+        return (try g2At(jsAddJ_l(jsAddJ_l(jsAddJ_l(JS.str("c"), gx), JS.str(",")), gz), s, isl, jsFnT { [self] (jsA: [JS]) throws -> JS in
+        var o: JS = JS.undefined
+        var big: JS = JS.undefined
+        var r: JS = JS.undefined
+        var c: JS = JS.undefined
+        var O: JS = JS.undefined
+        var Rp: Double = 0.0
+        var sd: Double = 0.0
+        var ba: Double = 0.0
+        var bb: Double = 0.0
+        var B: JS = JS.undefined
+        o = (try g2Old(gx, gz, s, isl))
+        if (!o.truthy || !((o[jn_city]).truthy)) {
+            return JS.null
+        }
+        big = (try g2Big(gx, gz, s, isl))
+        r = jsOr_l(big, JS.num(jsMin_l(jsAdd_l(1750.0, jsMul_l(hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5137.0)).n), 75.0)), g2Far(o, isl))))
+        if !big.truthy {
+            (try g2Near(o, s, isl, jsFnT { [self] (jsA: [JS]) throws -> JS in
+        let q: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        var b: JS = JS.undefined
+        if !((q[jn_city]).truthy) {
+            return JS.undefined
+        }
+        b = (try g2Big(q[jn_gx], q[jn_gz], s, isl))
+        r = JS.num(jsMin_l(r.n, (b.truthy ? g2Room(o, b.n, q) : jsDiv_l(g2Room(o, 0.0, q), 2.0))))
+        return JS.undefined
+    }))
+        }
+        c = JS.object(names: [(jn_gx, gx), (jn_gz, gz), (jn_x, o[jn_x]), (jn_z, o[jn_z]), (jn_r, JS.num(jsMax_l(1300.0, r.n))), (jn_city, JS.bool(true)), (jn_g2, JS.bool(true)), (jn_big, JS.bool(!(!big.truthy))), (jn_ab, JS.num(0.0))])
+        if (o[jn_intl]).truthy {
+            c[jn_intl] = JS.bool(true)
+        }
+        O = (try airportO(c, s))
+        Rp = jsMul_l(CITY_IN, (c[jn_r]).n)
+        if !((o[jn_intl]).truthy) {
+            c[jn_two] = c[jn_big]
+            B = ((c[jn_two]).truthy ? RWY[jn_BI1] : RWY[jn_B1])
+            c[jn_ab] = JS.num(jsMax_l(0.0, jsMul_l(100.0, (jsDiv_l(jsMin_l(jsSub_l((jsSub_l(jsMul_l(jsAdd_l(Rp, 40.0), jsAdd_l(Rp, 40.0)), 160000.0)).squareRoot(), 640.0), jsSub_l((jsMax_l(0.0, jsSub_l(jsMul_l(jsMul_l(0.774, (c[jn_r]).n), (c[jn_r]).n), jsMul_l((RWY[jn_A]).n, (RWY[jn_A]).n)))).squareRoot(), B.n)), 100.0)).rounded(.down))))
+        }
+        sd = ((hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5155.0)).n) < 0.0) ? jsNeg_l(1.0) : 1.0)
+        if (big.truthy && ((o[jn_intl]).truthy || (hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5153.0)).n) < 0.5))) {
+            c[jn_rv] = JS.object(names: [(jn_o, O), (jn_sd, JS.num(sd)), (jn_rp, JS.num(Rp)), (jn_W, JS.num(30.0)), (jn_k0, gx), (jn_k1, gz)])
+        }
+        ba = jsMul_l(jsNeg_l(0.72), sd)
+        bb = jsNeg_l(0.694)
+        c[jn_bh] = JS.nums(JSNums([jsAdd_l(jsMul_l(jsNeg_l(ba), (O[1.0]).n), jsMul_l(bb, (O[0.0]).n)), jsAdd_l(jsMul_l(ba, (O[0.0]).n), jsMul_l(bb, (O[1.0]).n))]))
+        return c
+    }))
+    }
+
+    func g2Cell(_ gx: JS, _ gz: JS, _ s: JS, _ isl: JS) throws -> JS {
+        return (try g2At(jsAddJ_l(jsAddJ_l(jsAddJ_l(JS.str("i"), gx), JS.str(",")), gz), s, isl, jsFnT { [self] (jsA: [JS]) throws -> JS in
+        var o: JS = JS.undefined
+        var r: Double = 0.0
+        var c: JS = JS.undefined
+        var a: Double = 0.0
+        o = (try g2Old(gx, gz, s, isl))
+        if (!o.truthy || (o[jn_spawn]).truthy) {
+            return o
+        }
+        if (o[jn_city]).truthy {
+            return (try g2City(gx, gz, s, isl))
+        }
+        r = ((hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5161.0)).n) < jsNeg_l(0.6)) ? jsAdd_l(1500.0, jsMul_l(200.0, hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5163.0)).n))) : jsAdd_l(920.0, jsMul_l(240.0, hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5109.0)).n))))
+        r = jsMin_l(r, g2Far(o, isl), jsSub_l((try runwayD((try intlObj(s, isl)), (o[jn_x]).n, (o[jn_z]).n, s)), 330.0))
+        (try g2Near(o, s, isl, jsFnT { [self] (jsA: [JS]) throws -> JS in
+        let q: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        r = jsMin_l(r, ((q[jn_city]).truthy ? g2Room(o, ((try g2City(q[jn_gx], q[jn_gz], s, isl))[jn_r]).n, q) : jsMax_l(jsDiv_l(g2Room(o, 0.0, q), 2.0), g2Room(o, 1160.0, q))))
+        return JS.undefined
+    }))
+        if (r < 380.0) {
+            return JS.null
+        }
+        c = JS.object(names: [(jn_gx, gx), (jn_gz, gz), (jn_x, o[jn_x]), (jn_z, o[jn_z]), (jn_r, JS.num(r)), (jn_g2, JS.bool(true))])
+        if ((r > 1250.0) && (hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5165.0)).n) < 0.2)) {
+            a = jsMul_l(Double.pi, hash(gx.n, gz.n, jsAddJ_l(s, JS.num(5167.0)).n))
+            c[jn_rv] = JS.object(names: [(jn_o, JS.nums(JSNums([Foundation.cos(a), Foundation.sin(a)]))), (jn_wild, JS.bool(true)), (jn_sd, JS.num(1.0)), (jn_rp, JS.num(jsMul_l(0.1, r))), (jn_W, JS.num(24.0)), (jn_k0, gx), (jn_k1, gz)])
+        }
+        return c
+    }))
+    }
+
+    func rivLine(_ P: JS, _ W: Double, _ rp: Double, _ R: Double) throws -> JS {
+        var o: JS = JS.undefined
+        var i: Double = 0.0
+        var n: Double = 0.0
+        var k: Double = 0.0
+        var q: JS = JS.undefined
+        var q_2: JS = JS.undefined
+        o = JS.array([])
+        i = 0.0
+        var _first13 = true
+        while true {
+            if !_first13 {
+                i += 1
+            }
+            _first13 = false
+            if !(i < jsSub_l(P["length"].n, 1.0)) { break }
+            var p0: JS = JS.undefined
+            var p1: JS = JS.undefined
+            var p2: JS = JS.undefined
+            var p3: JS = JS.undefined
+            p0 = P[jsMax_l(0.0, jsSub_l(i, 1.0))]
+            p1 = P[i]
+            p2 = P[jsAdd_l(i, 1.0)]
+            p3 = P[jsMin_l(jsSub_l(P["length"].n, 1.0), jsAdd_l(i, 2.0))]
+            n = jsMax_l(2.0, (jsDiv_l(jsHypot_l(jsSub_l((p2[0.0]).n, (p1[0.0]).n), jsSub_l((p2[1.0]).n, (p1[1.0]).n)), 16.0)).rounded(.up))
+            k = 0.0
+            var _first14 = true
+            while true {
+                if !_first14 {
+                    k += 1
+                }
+                _first14 = false
+                if !(k < n) { break }
+                var t: Double = 0.0
+                var t2: Double = 0.0
+                var t3: Double = 0.0
+                t = jsDiv_l(k, n)
+                t2 = jsMul_l(t, t)
+                t3 = jsMul_l(t2, t)
+                q = (try jsR_l(JS.nums(JSNums([0.0, 1.0])).method("map", JS.fn { [self] (jsA: [JS]) -> JS in
+        let d: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        return JS.num(jsMul_l(0.5, jsAdd_l(jsAdd_l(jsAdd_l(jsMul_l(2.0, (p1[d]).n), jsMul_l(jsSub_l((p2[d]).n, (p0[d]).n), t)), jsMul_l(jsSub_l(jsAdd_l(jsSub_l(jsMul_l(2.0, (p0[d]).n), jsMul_l(5.0, (p1[d]).n)), jsMul_l(4.0, (p2[d]).n)), (p3[d]).n), t2)), jsMul_l(jsAddJ_l(JS.num(jsSub_l(jsSub_l(jsMul_l(3.0, (p1[d]).n), (p0[d]).n), jsMul_l(3.0, (p2[d]).n))), p3[d]).n, t3))))
+    })))
+                _ = (try jsR_l(o.method(jn_push, q)))
+            }
+        }
+        _ = (try jsR_l(o.method(jn_push, (try jsR_l((P[jsSub_l(P["length"].n, 1.0)]).method(jn_slice))))))
+        for _it15 in jsIter(o) {
+            q_2 = _it15
+            _ = (try jsR_l(q_2.method(jn_push, JS.num(jsAdd_l(W, jsMul_l(45.0, smooth(0.0, jsSub_l(R, rp), jsSub_l(jsHypot_l((q_2[0.0]).n, (q_2[1.0]).n), rp))))))))
+        }
+        return o
+    }
+
+    func riverOf(_ c: JS) throws -> JS {
+        var R: JS = JS.undefined
+        var S: JS = JS.undefined
+        var kx: Double = 0.0
+        var N: JS = JS.undefined
+        var L0: JS = JS.undefined
+        var E: JS = JS.undefined
+        var f: Double = 0.0
+        var n: Double = 0.0
+        var P: JS = JS.undefined
+        var i: Double = 0.0
+        func h(_ n: Double) -> Double {
+            return hash((R[jn_k0]).n, jsAddJ_l(R[jn_k1], JS.num(jsMul_l(n, 17.0))).n, 9173.0)
+        }
+        func make(_ P: JS, _ sw: Bool, _ seed: JS) throws -> JS {
+            var q: JS = JS.undefined
+            q = P
+            if jsLess((q[jsSub_l(q["length"].n, 1.0)])[0.0], (q[0.0])[0.0]) {
+                q = (try jsR_l((try jsR_l(q.method(jn_slice))).method(jn_reverse)))
+            }
+            return JS.object(names: [(jn_sw, JS.bool(sw)), (jn_p, (try rivLine(q, (R[jn_W]).n, (R[jn_rp]).n, (c[jn_r]).n)))])
+        }
+        func jog(_ P: JS, _ n: Double, _ fix: JS) throws -> JS {
+            return (try jsR_l(P.method(jn_map, JS.fn { [self] (jsA: [JS]) -> JS in
+        let q: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        let i: JS = (jsA.count > 1 ? jsA[1] : JS.undefined)
+        return (jsStrictEq(i, fix) ? q : JS.array([q[0.0], jsAddJ_l(q[1.0], JS.num(jsMul_l(38.0, h(jsAddJ_l(JS.num(n), i).n))))]))
+    })))
+        }
+        func at(_ a: Double) -> JS {
+            var p: JS = JS.undefined
+            var i: Double = 0.0
+            var t: Double = 0.0
+            p = L0[jn_p]
+            i = 0.0
+            while ((i < jsSub_l(p["length"].n, 2.0)) && (((p[jsAdd_l(i, 1.0)])[0.0]).n < a)) {
+                i += 1
+            }
+            t = jsDiv_l(jsSub_l(a, ((p[i])[0.0]).n), jsSub_l(((p[jsAdd_l(i, 1.0)])[0.0]).n, ((p[i])[0.0]).n))
+            return jsAddJ_l((p[i])[1.0], JS.num(jsMul_l(jsSub_l(((p[jsAdd_l(i, 1.0)])[1.0]).n, ((p[i])[1.0]).n), t)))
+        }
+        R = c[jn_rv]
+        if !R.truthy {
+            return JS.array([])
+        }
+        if (R[jn_L]).truthy {
+            return R[jn_L]
+        }
+        S = R[jn_sd]
+        if (R[jn_wild]).truthy {
+            n = 9.0
+            P = JS.array([])
+            i = 0.0
+            var _first16 = true
+            while true {
+                if !_first16 {
+                    i += 1
+                }
+                _first16 = false
+                if !(i <= n) { break }
+                _ = (try jsR_l(P.method(jn_push, JS.nums(JSNums([jsMul_l(jsMul_l(jsSub_l(jsMul_l(jsDiv_l(i, n), 2.0), 1.0), 1.35), (c[jn_r]).n), jsMul_l(jsMul_l((jsTruthy_l(jsBitAnd_l(i, 1.0)) ? 1.0 : jsNeg_l(1.0)), (c[jn_r]).n), jsAdd_l(0.13, jsMul_l(0.07, h(i))))])))))
+            }
+            return (try { R[jn_L] = JS.array([(try make(P, false, JS.undefined))]); return R[jn_L] }())
+        }
+        kx = jsAdd_l(1.0, jsMul_l(0.09, h(1.0)))
+        N = (try jsR_l((try jog(RIV_N, 10.0, JS.undefined)).method(jn_map, JS.fn { [self] (jsA: [JS]) -> JS in
+        let q: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        return JS.array([JS.num(jsMul_l(jsMul_l((q[0.0]).n, kx), S.n)), q[1.0]])
+    })))
+        L0 = (try make(N, false, JS.undefined))
+        E = (try jsR_l((try jog(RIV_E, 50.0, JS.undefined)).method(jn_map, JS.fn { [self] (jsA: [JS]) -> JS in
+        let q: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        return JS.array([q[0.0], JS.num(jsMul_l((q[1.0]).n, S.n))])
+    })))
+        f = jsMul_l(95.0, S.n)
+        _ = (try jsR_l(E.method(jn_unshift, JS.array([at(f), JS.num(f)]))))
+        return (try { R[jn_L] = JS.array([L0, (try make(E, true, JS.undefined))]); return R[jn_L] }())
+    }
+
+    func rivNear(_ L: JS, _ a: JS, _ b: JS, _ far: JS) -> JS {
+        var p: JS = JS.undefined
+        var u: JS = JS.undefined
+        var v: JS = JS.undefined
+        var lo: Double = 0.0
+        var hi: Double = 0.0
+        var best: JS = JS.undefined
+        var bi: Double = 0.0
+        var bt: Double = 0.0
+        var m: Double = 0.0
+        var i: Double = 0.0
+        var i_2: Double = 0.0
+        func seg(_ i: Double) {
+            var A: JS = JS.undefined
+            var B: JS = JS.undefined
+            var x: Double = 0.0
+            var y: Double = 0.0
+            var t: Double = 0.0
+            var d: Double = 0.0
+            A = p[i]
+            B = p[jsAdd_l(i, 1.0)]
+            x = jsSub_l((B[0.0]).n, (A[0.0]).n)
+            y = jsSub_l((B[1.0]).n, (A[1.0]).n)
+            t = jsMax_l(0.0, jsMin_l(1.0, jsDiv_l(jsAdd_l(jsMul_l(jsSub_l(u.n, (A[0.0]).n), x), jsMul_l(jsSub_l(v.n, (A[1.0]).n), y)), jsAdd_l(jsMul_l(x, x), jsMul_l(y, y)))))
+            d = jsHypot_l(jsSub_l(jsSub_l(u.n, (A[0.0]).n), jsMul_l(x, t)), jsSub_l(jsSub_l(v.n, (A[1.0]).n), jsMul_l(y, t)))
+            if (d < best.n) {
+                best = JS.num(d)
+                bi = i
+                bt = t
+            }
+        }
+        p = L[jn_p]
+        u = ((L[jn_sw]).truthy ? b : a)
+        v = ((L[jn_sw]).truthy ? a : b)
+        lo = 0.0
+        hi = jsSub_l(p["length"].n, 1.0)
+        if (hi < 1.0) {
+            return JS.null
+        }
+        while (jsSub_l(hi, lo) > 1.0) {
+            m = jsShr_l(jsAdd_l(lo, hi), 1.0)
+            if jsLessEq((p[m])[0.0], u) {
+                lo = m
+            } else {
+                hi = m
+            }
+        }
+        best = (far.isNullish ? JS.num(1000000000.0) : far)
+        bi = jsNeg_l(1.0)
+        bt = 0.0
+        i = lo
+        var _first17 = true
+        while true {
+            if !_first17 {
+                i += 1
+            }
+            _first17 = false
+            if !(i < jsSub_l(p["length"].n, 1.0)) { break }
+            if (jsSub_l(((p[i])[0.0]).n, u.n) > best.n) {
+                break
+            }
+            seg(i)
+        }
+        i_2 = jsSub_l(lo, 1.0)
+        var _first18 = true
+        while true {
+            if !_first18 {
+                i_2 -= 1
+            }
+            _first18 = false
+            if !(i_2 >= 0.0) { break }
+            if (jsSub_l(u.n, ((p[jsAdd_l(i_2, 1.0)])[0.0]).n) > best.n) {
+                break
+            }
+            seg(i_2)
+        }
+        return ((bi < 0.0) ? JS.null : JS.array([best, JS.num(bi), JS.num(bt)]))
+    }
+
+    func rivAB(_ c: JS, _ x: Double, _ z: Double) -> JSNums {
+        var o: JS = JS.undefined
+        var dx: Double = 0.0
+        var dz: Double = 0.0
+        o = (c[jn_rv])[jn_o]
+        dx = jsSub_l(x, (c[jn_x]).n)
+        dz = jsSub_l(z, (c[jn_z]).n)
+        return JSNums([jsAdd_l(jsMul_l(jsNeg_l(dx), (o[1.0]).n), jsMul_l(dz, (o[0.0]).n)), jsAdd_l(jsMul_l(dx, (o[0.0]).n), jsMul_l(dz, (o[1.0]).n))])
+    }
+
+    func riverD(_ c: JS, _ x: JS, _ z: JS, _ lim: Double) throws -> Double {
+        var a: Double = 0.0
+        var b: Double = 0.0
+        var d: Double = 0.0
+        var L: JS = JS.undefined
+        var q: JS = JS.undefined
+        if !((c[jn_rv]).truthy) {
+            return 1000000000.0
+        }
+        let _t1: JSNums = rivAB(c, x.n, z.n)
+        a = _t1[0.0]
+        b = _t1[1.0]
+        d = 1000000000.0
+        for _it19 in jsIter((try riverOf(c))) {
+            L = _it19
+            q = rivNear(L, JS.num(a), JS.num(b), JS.num(jsAdd_l(jsOrN_l(lim, 700.0), 76.0)))
+            if q.truthy {
+                d = jsMin_l(d, jsSub_l(jsSub_l((q[0.0]).n, (((L[jn_p])[q[1.0]])[2.0]).n), jsMul_l(jsSub_l((((L[jn_p])[jsAddJ_l(q[1.0], JS.num(1.0))])[2.0]).n, (((L[jn_p])[q[1.0]])[2.0]).n), (q[2.0]).n)))
+            }
+        }
+        return d
+    }
+
+    func beachD(_ c: JS, _ x: Double, _ z: Double) -> Double {
+        var n: JS = JS.undefined
+        var dx: Double = 0.0
+        var dz: Double = 0.0
+        n = c[jn_bh]
+        if !n.truthy {
+            return 1000000000.0
+        }
+        dx = jsSub_l(x, (c[jn_x]).n)
+        dz = jsSub_l(z, (c[jn_z]).n)
+        return ((jsAdd_l(jsMul_l(dx, (n[0.0]).n), jsMul_l(dz, (n[1.0]).n)) > 0.0) ? Swift.abs(jsSub_l(jsMul_l(dx, (n[1.0]).n), jsMul_l(dz, (n[0.0]).n))) : 1000000000.0)
     }
 
     func islandCell0(_ gx: JS, _ gz: JS, _ s: Double, _ isl: JS) -> JS {
@@ -407,20 +877,20 @@ final class TerrainCoreJS {
         if (((((!jsStrictEq(idK[jn_gx], JS.num(gx)) || !jsStrictEq(idK[jn_gz], JS.num(gz))) || !jsStrictEq(idK[jn_s], s)) || !jsStrictEq(idK[jn_isl], isl)) || !jsStrictEq(idK[jn_M], M)) || (isl.truthy && (!jsStrictEq(idK[jn_ix], isl[jn_x]) || !jsStrictEq(idK[jn_iz], isl[jn_z])))) {
             idC[jn_length] = JS.num(0.0)
             j = jsSub_l(gz, 1.0)
-            var _first11 = true
+            var _first20 = true
             while true {
-                if !_first11 {
+                if !_first20 {
                     j += 1
                 }
-                _first11 = false
+                _first20 = false
                 if !(j <= jsAdd_l(gz, 1.0)) { break }
                 i = jsSub_l(gx, 1.0)
-                var _first12 = true
+                var _first21 = true
                 while true {
-                    if !_first12 {
+                    if !_first21 {
                         i += 1
                     }
-                    _first12 = false
+                    _first21 = false
                     if !(i <= jsAdd_l(gx, 1.0)) { break }
                     _ = (try jsR_l(idC.method(jn_push, (try islandCell(JS.num(i), JS.num(j), s, isl)))))
                 }
@@ -436,12 +906,12 @@ final class TerrainCoreJS {
         d = 9.0
         nc = JS.null
         n = 0.0
-        var _first13 = true
+        var _first22 = true
         while true {
-            if !_first13 {
+            if !_first22 {
                 n += 1
             }
-            _first13 = false
+            _first22 = false
             if !(n < 9.0) { break }
             c = idC[n]
             if !c.truthy {
@@ -474,23 +944,23 @@ final class TerrainCoreJS {
         gx = (jsDiv_l(x, ISL_CELL)).rounded(.down)
         gz = (jsDiv_l(z, ISL_CELL)).rounded(.down)
         j = jsSub_l(gz, 1.0)
-        var _first14 = true
+        var _first23 = true
         while true {
-            if !_first14 {
+            if !_first23 {
                 j += 1
             }
-            _first14 = false
+            _first23 = false
             if !(j <= jsAdd_l(gz, 1.0)) { break }
             i = jsSub_l(gx, 1.0)
-            var _first15 = true
+            var _first24 = true
             while true {
-                if !_first15 {
+                if !_first24 {
                     i += 1
                 }
-                _first15 = false
+                _first24 = false
                 if !(i <= jsAdd_l(gx, 1.0)) { break }
                 c = (try islandCell(JS.num(i), JS.num(j), s, isl))
-                if (try ((c.truthy && (c[jn_city]).truthy) && (try ((jsHypot_l(jsSub_l(x, (c[jn_x]).n), jsSub_l(z, (c[jn_z]).n)) < jsMul_l((c[jn_r]).n, jsAddJ_l(JS.num(CITY_FLAT), jsOr_l(m, JS.num(0.0))).n)) || ((try runwayD(c, x, z, s)) < 12.0))))) {
+                if (try ((c.truthy && (c[jn_city]).truthy) && ((try ((jsHypot_l(jsSub_l(x, (c[jn_x]).n), jsSub_l(z, (c[jn_z]).n)) < jsMul_l((c[jn_r]).n, jsAddJ_l(JS.num(CITY_FLAT), jsOr_l(m, JS.num(0.0))).n)) || ((try runwayD(c, x, z, s)) < 12.0))) || (((c[jn_bh]).truthy && (beachD(c, x, z) < 260.0)) && (jsHypot_l(jsSub_l(x, (c[jn_x]).n), jsSub_l(z, (c[jn_z]).n)) < jsMul_l((c[jn_r]).n, 1.05)))))) {
                     return c
                 }
             }
@@ -509,12 +979,12 @@ final class TerrainCoreJS {
         t = JS.str(s.s)
         h = 2166136261.0
         k = 0.0
-        var _first16 = true
+        var _first25 = true
         while true {
-            if !_first16 {
+            if !_first25 {
                 k += 1
             }
-            _first16 = false
+            _first25 = false
             if !(k < t["length"].n) { break }
             h = (try jsR_l(jsImul_l(jsBitXor_l(h, (try jsR_l(t.method(jn_charCodeAt, JS.num(k)))).n), 16777619.0)))
         }
@@ -559,9 +1029,9 @@ final class TerrainCoreJS {
         dx = jsSub_l(x, (c[jn_x]).n)
         dz = jsSub_l(z, (c[jn_z]).n)
         a = jsAdd_l(jsMul_l(jsNeg_l(dx), (o[1.0]).n), jsMul_l(dz, (o[0.0]).n))
-        b = jsAdd_l(jsMul_l(dx, (o[0.0]).n), jsMul_l(dz, (o[1.0]).n))
+        b = jsSub_l(jsAdd_l(jsMul_l(dx, (o[0.0]).n), jsMul_l(dz, (o[1.0]).n)), jsOr_l(c[jn_ab], JS.num(0.0)).n)
         if !((c[jn_intl]).truthy) {
-            return jsHypot_l(jsMax_l(0.0, jsSub_l(Swift.abs(a), (RWY[jn_A]).n)), jsMax_l(0.0, jsSub_l((RWY[jn_B0]).n, b), jsSub_l(b, (RWY[jn_B1]).n)))
+            return jsHypot_l(jsMax_l(0.0, jsSub_l(Swift.abs(a), (RWY[jn_A]).n)), jsMax_l(0.0, jsSub_l((RWY[jn_B0]).n, b), jsSub_l(b, ((c[jn_two]).truthy ? RWY[jn_BI1] : RWY[jn_B1]).n)))
         }
         d1 = jsHypot_l(jsMax_l(0.0, jsSub_l(Swift.abs(a), (RWY[jn_AI]).n)), jsMax_l(0.0, jsSub_l((RWY[jn_B0]).n, b), jsSub_l(b, (RWY[jn_BI1]).n)))
         d2 = ((c[jn_xb]).truthy ? jsMin_l(d1, jsHypot_l(jsMax_l(0.0, jsSub_l((RWY[jn_XA0]).n, a), jsSub_l(a, (RWY[jn_XA1]).n)), jsMax_l(0.0, jsSub_l((RWY[jn_B0]).n, b), jsSub_l(b, (c[jn_xb]).n)))) : d1)
@@ -606,12 +1076,12 @@ final class TerrainCoreJS {
         t = JS.str(jsAtob(jsOr_l(b, JS.str("")).s))
         u = JSNums(count: jsCount_l(t["length"].n), kind: .u8)
         i = 0.0
-        var _first17 = true
+        var _first26 = true
         while true {
-            if !_first17 {
+            if !_first26 {
                 i += 1
             }
-            _first17 = false
+            _first26 = false
             if !(i < t["length"].n) { break }
             u[i] = (try jsR_l(t.method(jn_charCodeAt, JS.num(i)))).n
         }
@@ -716,20 +1186,20 @@ final class TerrainCoreJS {
         j0 = (jsDiv_l(jsSub_l(z0.n, 40.0), BT_S)).rounded(.down)
         j1 = (jsDiv_l(jsAddJ_l(jsAddJ_l(z0, size), JS.num(40.0)).n, BT_S)).rounded(.down)
         j = j0
-        var _first18 = true
+        var _first27 = true
         while true {
-            if !_first18 {
+            if !_first27 {
                 j += 1
             }
-            _first18 = false
+            _first27 = false
             if !(j <= j1) { break }
             i = i0
-            var _first19 = true
+            var _first28 = true
             while true {
-                if !_first19 {
+                if !_first28 {
                     i += 1
                 }
-                _first19 = false
+                _first28 = false
                 if !(i <= i1) { break }
                 if (try (bayHas(B, i, j) && !((try jsR_l(BAYT.method(jn_has, jsAddJ_l(jsAddJ_l(JS.num(i), JS.str("_")), JS.num(j))))).truthy))) {
                     return false
@@ -775,8 +1245,8 @@ final class TerrainCoreJS {
         var gz_2: Double = 0.0
         var key_2: JS = JS.undefined
         var c_2: JS = JS.undefined
-        for _it20 in jsIter(jsOr_l(D[jn_sites], JS.array([]))) {
-            q = _it20
+        for _it29 in jsIter(jsOr_l(D[jn_sites], JS.array([]))) {
+            q = _it29
             ao = jsBitAnd_l(jsBitOr_l((q[jn_ao]).n, 0.0), 3.0)
             ang = ((jsStrictEq(JS.str((q[jn_ang]).typeOf), JS.str("number")) && (q[jn_ang]).n.isFinite) ? q[jn_ang] : JS.null)
             o = (!ang.isNullish ? JS.nums(JSNums([Foundation.cos(ang.n), Foundation.sin(ang.n)])) : AP_DIRS[ao])
@@ -805,8 +1275,8 @@ final class TerrainCoreJS {
             _ = (try jsR_l((M[jn_sites]).method(jn_push, c)))
             _ = (try jsR_l((M[jn_cells]).method(jn_set, key, c)))
         }
-        for _it21 in jsIter(jsOr_l(D[jn_ports], JS.array([]))) {
-            p = _it21
+        for _it30 in jsIter(jsOr_l(D[jn_ports], JS.array([]))) {
+            p = _it30
             gx_2 = (jsDiv_l((p[jn_x]).n, ISL_CELL)).rounded(.down)
             gz_2 = (jsDiv_l((p[jn_z]).n, ISL_CELL)).rounded(.down)
             key_2 = jsAddJ_l(jsAddJ_l(JS.num(gx_2), JS.str(",")), JS.num(gz_2))
@@ -858,31 +1328,31 @@ final class TerrainCoreJS {
         H = JSNums(count: jsCount_l(jsMul_l(tex, tex)), kind: .f32)
         bin = JS.str(jsAtob(jsOr_l(D[jn_h], JS.str("")).s))
         i = 0.0
-        var _first22 = true
+        var _first31 = true
         while true {
-            if !_first22 {
+            if !_first31 {
                 i += 1
             }
-            _first22 = false
+            _first31 = false
             if !(i < H.length) { break }
             H[i] = mapLv(((i < bin["length"].n) ? (try jsR_l(bin.method(jn_charCodeAt, JS.num(i)))) : JS.num(0.0)).n)
         }
         M = JS.object(names: [(jn_n, JS.num(n)), (jn_tex, JS.num(tex)), (jn_T, JS.num(T)), (jn_x0, JS.num(jsMul_l(gx0, ISL_CELL))), (jn_z0, JS.num(jsMul_l(gz0, ISL_CELL))), (jn_H, JS.nums(H)), (jn_cells, JS.map(JSMap())), (jn_site, JS.map(JSMap())), (jn_sites, JS.array([]))])
         j = 0.0
-        var _first23 = true
+        var _first32 = true
         while true {
-            if !_first23 {
+            if !_first32 {
                 j += 1
             }
-            _first23 = false
+            _first32 = false
             if !(j < n) { break }
             i_2 = 0.0
-            var _first24 = true
+            var _first33 = true
             while true {
-                if !_first24 {
+                if !_first33 {
                     i_2 += 1
                 }
-                _first24 = false
+                _first33 = false
                 if !(i_2 < n) { break }
                 k = 0.0
                 sx = 0.0
@@ -892,20 +1362,20 @@ final class TerrainCoreJS {
                 c0 = (jsDiv_l(jsMul_l(j, tex), n)).rounded(.down)
                 c1 = (jsDiv_l(jsMul_l(jsAdd_l(j, 1.0), tex), n)).rounded(.down)
                 v = c0
-                var _first25 = true
+                var _first34 = true
                 while true {
-                    if !_first25 {
+                    if !_first34 {
                         v += 1
                     }
-                    _first25 = false
+                    _first34 = false
                     if !(v < c1) { break }
                     u = a
-                    var _first26 = true
+                    var _first35 = true
                     while true {
-                        if !_first26 {
+                        if !_first35 {
                             u += 1
                         }
-                        _first26 = false
+                        _first35 = false
                         if !(u < b) { break }
                         if (H[jsAdd_l(jsMul_l(v, tex), u)] > 0.0) {
                             k += 1
@@ -921,20 +1391,20 @@ final class TerrainCoreJS {
                 z = jsAddJ_l(M[jn_z0], JS.num(jsMul_l(jsAdd_l(jsDiv_l(sz, k), 0.5), T)))
                 r = 0.0
                 v_2 = c0
-                var _first27 = true
+                var _first36 = true
                 while true {
-                    if !_first27 {
+                    if !_first36 {
                         v_2 += 1
                     }
-                    _first27 = false
+                    _first36 = false
                     if !(v_2 < c1) { break }
                     u_2 = a
-                    var _first28 = true
+                    var _first37 = true
                     while true {
-                        if !_first28 {
+                        if !_first37 {
                             u_2 += 1
                         }
-                        _first28 = false
+                        _first37 = false
                         if !(u_2 < b) { break }
                         if (H[jsAdd_l(jsMul_l(v_2, tex), u_2)] > 0.0) {
                             r = jsMax_l(r, jsHypot_l(jsSub_l(jsAddJ_l(M[jn_x0], JS.num(jsMul_l(jsAdd_l(u_2, 0.5), T))).n, x.n), jsSub_l(jsAddJ_l(M[jn_z0], JS.num(jsMul_l(jsAdd_l(v_2, 0.5), T))).n, z.n)))
@@ -971,20 +1441,20 @@ final class TerrainCoreJS {
         gx = (jsDiv_l(x, ISL_CELL)).rounded(.down)
         gz = (jsDiv_l(z, ISL_CELL)).rounded(.down)
         j = jsSub_l(gz, 1.0)
-        var _first29 = true
+        var _first38 = true
         while true {
-            if !_first29 {
+            if !_first38 {
                 j += 1
             }
-            _first29 = false
+            _first38 = false
             if !(j <= jsAdd_l(gz, 1.0)) { break }
             i = jsSub_l(gx, 1.0)
-            var _first30 = true
+            var _first39 = true
             while true {
-                if !_first30 {
+                if !_first39 {
                     i += 1
                 }
-                _first30 = false
+                _first39 = false
                 if !(i <= jsAdd_l(gx, 1.0)) { break }
                 c = (try jsR_l((M[jn_site]).method(jn_get, jsAddJ_l(jsAddJ_l(JS.num(i), JS.str(",")), JS.num(j)))))
                 if !c.truthy {
@@ -1076,20 +1546,20 @@ final class TerrainCoreJS {
             gx = (jsDiv_l(x, ISL_CELL)).rounded(.down)
             gz = (jsDiv_l(z, ISL_CELL)).rounded(.down)
             j = jsSub_l(gz, 1.0)
-            var _first31 = true
+            var _first40 = true
             while true {
-                if !_first31 {
+                if !_first40 {
                     j += 1
                 }
-                _first31 = false
+                _first40 = false
                 if !(j <= jsAdd_l(gz, 1.0)) { break }
                 i = jsSub_l(gx, 1.0)
-                var _first32 = true
+                var _first41 = true
                 while true {
-                    if !_first32 {
+                    if !_first41 {
                         i += 1
                     }
-                    _first32 = false
+                    _first41 = false
                     if !(i <= jsAdd_l(gx, 1.0)) { break }
                     c = (try jsR_l((M[jn_site]).method(jn_get, jsAddJ_l(jsAddJ_l(JS.num(i), JS.str(",")), JS.num(j)))))
                     if !c.truthy {
@@ -1159,40 +1629,18 @@ final class TerrainCoreJS {
         var near: JS = JS.undefined
         var g0: Double = 0.0
         var height_v: JS = JS.undefined
-        func height(_ x: JS, _ z: JS) throws -> Double {
-            var h: Double = 0.0
+        var base: JS = JS.undefined
+        func height(_ x: JS, _ z: JS) throws -> JS {
+            var h: JS = JS.undefined
             var c: JS = JS.undefined
             var d: Double = 0.0
-            h = (try base(x, z))
+            h = (try jsR_l(base.call(x, z)))
             c = near[jn_c]
             d = jsMin_l(((c.truthy && (c[jn_city]).truthy) ? (try runwayD(c, x.n, z.n, JS.num(s))) : 1000000000.0), (try runwayD((try intlObj(JS.num(s), isl)), x.n, z.n, JS.num(s))))
             if (d >= (RWY[jn_SLOPE]).n) {
                 return h
             }
-            return jsAdd_l(g0, jsMul_l(jsSub_l(h, g0), smooth(0.0, (RWY[jn_SLOPE]).n, d)))
-        }
-        func base(_ x: JS, _ z: JS) throws -> Double {
-            var d: Double = 0.0
-            var k: Double = 0.0
-            var h: JS = JS.undefined
-            var floor_: Double = 0.0
-            var f: Double = 0.0
-            var g0: Double = 0.0
-            d = (try islandD(x.n, z.n, JS.num(s), isl, near))
-            if (d > 1.15) {
-                return jsAdd_l(jsNeg_l(40.0), jsMul_l(6.0, fbm(jsDiv_l(x.n, 900.0), jsDiv_l(z.n, 900.0), 3.0, jsAdd_l(s, 5117.0))))
-            }
-            k = jsSub_l(1.0, smooth(0.72, 1.12, d))
-            h = JS.undefined
-            if ((near[jn_c]).truthy && ((near[jn_c])[jn_city]).truthy) {
-                f = jsSub_l(1.0, smooth(CITY_FLAT, jsAdd_l(CITY_FLAT, 0.08), (near[jn_e]).n))
-                g0 = jsSub_l(CITY_H, CITY_SINK)
-                h = JS.num(((f >= 1.0) ? g0 : jsAdd_l(g0, jsMul_l(jsMul_l(jsSub_l(1.0, f), 0.25), jsSub_l((try jsR_l(land.call(x, z, JS.num(1.0)))).n, g0)))))
-            } else {
-                h = (try jsR_l(land.call(x, z, JS.num(smooth(0.45, 0.85, d)))))
-            }
-            floor_ = jsAdd_l(jsNeg_l(40.0), jsMul_l(6.0, fbm(jsDiv_l(x.n, 900.0), jsDiv_l(z.n, 900.0), 3.0, jsAdd_l(s, 5117.0))))
-            return jsAdd_l(floor_, jsMul_l(jsSub_l(h.n, floor_), k))
+            return JS.num(jsAdd_l(g0, jsMul_l(jsSub_l(h.n, g0), smooth(0.0, (RWY[jn_SLOPE]).n, d))))
         }
         s = jsBitOr_l(seed, 0.0)
         if (isl.truthy && (isl[jn_map]).truthy) {
@@ -1202,7 +1650,88 @@ final class TerrainCoreJS {
             land = (try makeHeight(seed, JS.null))
             near = JS.object(names: [(jn_c, JS.null), (jn_e, JS.num(9.0))])
             g0 = jsSub_l(CITY_H, CITY_SINK)
-            height_v = jsFnT { [self] (jsA: [JS]) throws -> JS in return JS.num(try height((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined))) }
+            height_v = jsFnT { [self] (jsA: [JS]) throws -> JS in return try height((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined)) }
+            base = (is2(isl) ? jsFnT { [self] (jsA: [JS]) throws -> JS in
+        let x: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        let z: JS = (jsA.count > 1 ? jsA[1] : JS.undefined)
+        var d: Double = 0.0
+        var c: JS = JS.undefined
+        var floor_: Double = 0.0
+        var r0: JS = JS.undefined
+        var k: Double = 0.0
+        var h: JS = JS.undefined
+        var f: Double = 0.0
+        var w: Double = 0.0
+        var m: Double = 0.0
+        var hb: Double = 0.0
+        var q: Double = 0.0
+        var e: Double = 0.0
+        d = (try islandD(x.n, z.n, JS.num(s), isl, near))
+        c = near[jn_c]
+        floor_ = jsAdd_l(jsNeg_l(40.0), jsMul_l(6.0, fbm(jsDiv_l(x.n, 900.0), jsDiv_l(z.n, 900.0), 3.0, jsAdd_l(s, 5117.0))))
+        if !c.truthy {
+            return JS.num(floor_)
+        }
+        r0 = ((c[jn_city]).truthy ? JS.num(1375.0) : ((c[jn_spawn]).truthy ? c[jn_r] : JS.num(900.0)))
+        if jsLess(r0, c[jn_r]) {
+            d = jsAdd_l(1.0, jsDiv_l(jsMul_l(jsSub_l(d, 1.0), (c[jn_r]).n), r0.n))
+        }
+        if (try ((d > 1.15) && !(try ((c[jn_rv]).truthy && ((try riverD(c, x, z, Double.nan)) < 0.0))))) {
+            return JS.num(floor_)
+        }
+        k = jsSub_l(1.0, smooth(0.72, 1.12, d))
+        h = JS.undefined
+        f = 0.0
+        if (c[jn_city]).truthy {
+            f = jsSub_l(1.0, smooth(CITY_FLAT, jsAdd_l(CITY_FLAT, 0.08), (near[jn_e]).n))
+            h = JS.num(((f >= 1.0) ? g0 : jsAdd_l(g0, jsMul_l(jsMul_l(jsSub_l(1.0, f), 0.25), jsSub_l((try jsR_l(land.call(x, z, JS.num(1.0)))).n, g0)))))
+        } else {
+            h = (try jsR_l(land.call(x, z, JS.num(smooth(0.45, 0.85, d)))))
+        }
+        h = JS.num(jsAdd_l(floor_, jsMul_l(jsSub_l(h.n, floor_), k)))
+        if ((c[jn_bh]).truthy && (f < 1.0)) {
+            w = jsSub_l(1.0, smooth(230.0, 360.0, beachD(c, x.n, z.n)))
+            if (w > 0.0) {
+                m = jsMul_l(jsSub_l(0.83, d), r0.n)
+                hb = ((m > 0.0) ? jsMul_l(g0, jsSub_l(1.0, Foundation.exp(jsDiv_l(jsNeg_l(m), 42.0)))) : ((m > jsNeg_l(70.0)) ? jsMul_l(0.055, m) : jsMax_l(floor_, jsAdd_l(jsNeg_l(3.85), jsMul_l(0.14, jsAdd_l(m, 70.0))))))
+                h = jsAddJ_l(h, JS.num(jsMul_l(jsMul_l(jsSub_l(hb, h.n), w), jsSub_l(1.0, f))))
+            }
+        }
+        if (c[jn_rv]).truthy {
+            q = (try riverD(c, x, z, jsAdd_l(12.0, jsMul_l(jsSub_l(1.0, f), 640.0))))
+            if (q < 640.0) {
+                e = jsAdd_l(jsNeg_l(7.0), jsMul_l(jsAddJ_l(h, JS.num(7.0)).n, smooth(1.0, jsAdd_l(10.0, jsMul_l(jsSub_l(1.0, f), jsAdd_l(110.0, jsMin_l(520.0, jsMul_l(jsMax_l(0.0, h.n), 1.1))))), q)))
+                if (e < h.n) {
+                    h = JS.num(e)
+                }
+            }
+        }
+        return h
+    } : jsFnT { [self] (jsA: [JS]) throws -> JS in
+        let x: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        let z: JS = (jsA.count > 1 ? jsA[1] : JS.undefined)
+        var d: Double = 0.0
+        var k: Double = 0.0
+        var h: JS = JS.undefined
+        var floor_: Double = 0.0
+        var f: Double = 0.0
+        var g0: Double = 0.0
+        d = (try islandD(x.n, z.n, JS.num(s), isl, near))
+        if (d > 1.15) {
+            return JS.num(jsAdd_l(jsNeg_l(40.0), jsMul_l(6.0, fbm(jsDiv_l(x.n, 900.0), jsDiv_l(z.n, 900.0), 3.0, jsAdd_l(s, 5117.0)))))
+        }
+        k = jsSub_l(1.0, smooth(0.72, 1.12, d))
+        h = JS.undefined
+        if ((near[jn_c]).truthy && ((near[jn_c])[jn_city]).truthy) {
+            f = jsSub_l(1.0, smooth(CITY_FLAT, jsAdd_l(CITY_FLAT, 0.08), (near[jn_e]).n))
+            g0 = jsSub_l(CITY_H, CITY_SINK)
+            h = JS.num(((f >= 1.0) ? g0 : jsAdd_l(g0, jsMul_l(jsMul_l(jsSub_l(1.0, f), 0.25), jsSub_l((try jsR_l(land.call(x, z, JS.num(1.0)))).n, g0)))))
+        } else {
+            h = (try jsR_l(land.call(x, z, JS.num(smooth(0.45, 0.85, d)))))
+        }
+        floor_ = jsAdd_l(jsNeg_l(40.0), jsMul_l(6.0, fbm(jsDiv_l(x.n, 900.0), jsDiv_l(z.n, 900.0), 3.0, jsAdd_l(s, 5117.0))))
+        return JS.num(jsAdd_l(floor_, jsMul_l(jsSub_l(h.n, floor_), k)))
+    })
             height_v[jn_cityAt] = jsFnT { [self] (jsA: [JS]) throws -> JS in
         let x: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
         let z: JS = (jsA.count > 1 ? jsA[1] : JS.undefined)
@@ -1242,12 +1771,63 @@ final class TerrainCoreJS {
     }
     }
 
-    func makeBiome(_ seed: Double, _ drawn: JS) -> JS {
+    func makeBiome(_ seed: Double, _ drawn: JS, _ isl: JS) -> JS {
         var s: Double = 0.0
+        var lawn: JS = JS.undefined
         s = jsBitOr_l(seed, 0.0)
-        return JS.fn { [self] (jsA: [JS]) -> JS in
-        let x: Double = (jsA.count > 0 ? jsA[0] : JS.undefined).n
-        let z: Double = (jsA.count > 1 ? jsA[1] : JS.undefined).n
+        lawn = (((!drawn.truthy && isl.truthy) && jsStrictEq(isl[jn_gen], JS.num(2.0))) ? jsFnT { [self] (jsA: [JS]) throws -> JS in
+        let x: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        let z: JS = (jsA.count > 1 ? jsA[1] : JS.undefined)
+        let h: Double = (jsA.count > 2 ? jsA[2] : JS.undefined).n
+        var gx: Double = 0.0
+        var gz: Double = 0.0
+        var j: Double = 0.0
+        var i: Double = 0.0
+        var c: JS = JS.undefined
+        var e: Double = 0.0
+        if ((h < 1.2) && (h > 0.0)) {
+            return JS.num(0.0)
+        }
+        gx = (jsDiv_l(x.n, ISL_CELL)).rounded(.down)
+        gz = (jsDiv_l(z.n, ISL_CELL)).rounded(.down)
+        j = jsSub_l(gz, 1.0)
+        var _first42 = true
+        while true {
+            if !_first42 {
+                j += 1
+            }
+            _first42 = false
+            if !(j <= jsAdd_l(gz, 1.0)) { break }
+            i = jsSub_l(gx, 1.0)
+            var _first43 = true
+            while true {
+                if !_first43 {
+                    i += 1
+                }
+                _first43 = false
+                if !(i <= jsAdd_l(gx, 1.0)) { break }
+                c = (try islandCell(JS.num(i), JS.num(j), JS.num(s), isl))
+                if (!c.truthy || ((h > 0.0) ? !((c[jn_city]).truthy) : !((c[jn_rv]).truthy))) {
+                    continue
+                }
+                if (h <= 0.0) {
+                    if (try ((jsHypot_l(jsSub_l(x.n, (c[jn_x]).n), jsSub_l(z.n, (c[jn_z]).n)) < jsMul_l((c[jn_r]).n, 1.1)) && ((try riverD(c, x, z, 14.0)) < 14.0))) {
+                        return JS.num(jsNeg_l(1.0))
+                    }
+                    continue
+                }
+                e = jsDiv_l(jsHypot_l(jsSub_l(x.n, (c[jn_x]).n), jsSub_l(z.n, (c[jn_z]).n)), (c[jn_r]).n)
+                if (e > 0.78) {
+                    continue
+                }
+                return JS.num(jsMul_l(jsMul_l(smooth(1.2, 2.2, h), jsSub_l(1.0, smooth(0.7, 0.78, e))), ((e < 0.6) ? 1.0 : smooth(235.0, 310.0, beachD(c, x.n, z.n)))))
+            }
+        }
+        return JS.num(0.0)
+    } : JS.null)
+        return jsFnT { [self] (jsA: [JS]) throws -> JS in
+        let x: JS = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        let z: JS = (jsA.count > 1 ? jsA[1] : JS.undefined)
         let h: JS = (jsA.count > 2 ? jsA[2] : JS.undefined)
         let out: JS = (jsA.count > 3 ? jsA[3] : JS.undefined)
         var low: Double = 0.0
@@ -1260,17 +1840,18 @@ final class TerrainCoreJS {
         var f: Double = 0.0
         var forest: Double = 0.0
         var u: Double = 0.0
+        var l: JS = JS.undefined
         low = jsSub_l(1.0, smooth(140.0, 300.0, h.n))
-        d = jsAdd_l(fbm(jsDiv_l(x, 9000.0), jsDiv_l(z, 9000.0), 4.0, jsAdd_l(s, 101.0)), jsMul_l(0.035, fbm(jsDiv_l(x, 600.0), jsDiv_l(z, 600.0), 2.0, jsAdd_l(s, 103.0))))
+        d = jsAdd_l(fbm(jsDiv_l(x.n, 9000.0), jsDiv_l(z.n, 9000.0), 4.0, jsAdd_l(s, 101.0)), jsMul_l(0.035, fbm(jsDiv_l(x.n, 600.0), jsDiv_l(z.n, 600.0), 2.0, jsAdd_l(s, 103.0))))
         sand = jsMul_l(smooth(0.375, 0.405, d), low)
         ring = jsMul_l(smooth(0.29, 0.375, d), low)
-        p = fbm(jsDiv_l(x, 1800.0), jsDiv_l(z, 1800.0), 4.0, jsAdd_l(s, 113.0))
+        p = fbm(jsDiv_l(x.n, 1800.0), jsDiv_l(z.n, 1800.0), 4.0, jsAdd_l(s, 113.0))
         patch = jsMul_l(jsMul_l(smooth(0.2, 0.32, p), 0.85), jsSub_l(1.0, smooth(380.0, 560.0, h.n)))
         dry = jsMax_l(ring, patch, sand)
-        f = jsAdd_l(fbm(jsDiv_l(x, 700.0), jsDiv_l(z, 700.0), 4.0, jsAdd_l(s, 127.0)), jsMul_l(0.3, fbm(jsDiv_l(x, 110.0), jsDiv_l(z, 110.0), 2.0, jsAdd_l(s, 131.0))))
+        f = jsAdd_l(fbm(jsDiv_l(x.n, 700.0), jsDiv_l(z.n, 700.0), 4.0, jsAdd_l(s, 127.0)), jsMul_l(0.3, fbm(jsDiv_l(x.n, 110.0), jsDiv_l(z.n, 110.0), 2.0, jsAdd_l(s, 131.0))))
         forest = jsMul_l(jsMul_l(smooth(jsNeg_l(0.02), 0.2, f), jsSub_l(1.0, jsMul_l(0.75, dry))), jsSub_l(1.0, sand))
         if (drawn.truthy && BAYM.truthy) {
-            u = bayUrban(BAYM[jn_bay], x, z)
+            u = bayUrban(BAYM[jn_bay], x.n, z.n)
             out[0.0] = JS.num(jsMul_l(jsMul_l(0.4, jsSub_l(1.0, u)), smooth(4.0, 30.0, h.n)))
             out[1.0] = JS.num(0.0)
             out[2.0] = JS.num(jsMul_l(smooth(0.05, 0.3, f), jsSub_l(1.0, smooth(0.04, 0.25, u))))
@@ -1286,6 +1867,18 @@ final class TerrainCoreJS {
         out[0.0] = JS.num(dry)
         out[1.0] = JS.num(sand)
         out[2.0] = JS.num(forest)
+        out[3.0] = JS.num(0.0)
+        if lawn.truthy {
+            l = (try jsR_l(lawn.call(x, z, h)))
+            if (l.n < 0.0) {
+                out[0.0] = { out[1.0] = JS.num(0.0); return out[1.0] }()
+                out[3.0] = JS.num(2.0)
+            } else if (l.n > 0.0) {
+                out[0.0] = JS.num(jsMul_l((out[0.0]).n, jsSub_l(1.0, jsMul_l(0.7, l.n))))
+                out[1.0] = JS.num(jsMul_l((out[1.0]).n, jsSub_l(1.0, l.n)))
+                out[3.0] = JS.num(jsNeg_l(l.n))
+            }
+        }
         return out
     }
     }
@@ -1368,20 +1961,20 @@ final class TerrainCoreJS {
         step = jsDiv_l(size.n, GRID.n)
         H = JSNums(count: jsCount_l(jsMul_l(jsAddJ_l(n, JS.num(2.0)).n, jsAddJ_l(n, JS.num(2.0)).n)), kind: .f64)
         j = jsNeg_l(1.0)
-        var _first33 = true
+        var _first44 = true
         while true {
-            if !_first33 {
+            if !_first44 {
                 j += 1
             }
-            _first33 = false
+            _first44 = false
             if !(j <= n.n) { break }
             i = jsNeg_l(1.0)
-            var _first34 = true
+            var _first45 = true
             while true {
-                if !_first34 {
+                if !_first45 {
                     i += 1
                 }
-                _first34 = false
+                _first45 = false
                 if !(i <= n.n) { break }
                 H[jsAdd_l(jsMul_l(jsAdd_l(j, 1.0), jsAddJ_l(n, JS.num(2.0)).n), jsAdd_l(i, 1.0))] = (try jsR_l(height.call(jsAddJ_l(x0, JS.num(jsMul_l(i, step))), jsAddJ_l(z0, JS.num(jsMul_l(j, step)))))).n
             }
@@ -1396,20 +1989,20 @@ final class TerrainCoreJS {
         bo = JSNums([0.0, 0.0, 0.0, 0.0])
         if biome.truthy {
             j_2 = 0.0
-            var _first35 = true
+            var _first46 = true
             while true {
-                if !_first35 {
+                if !_first46 {
                     j_2 += 1
                 }
-                _first35 = false
+                _first46 = false
                 if !(j_2 < n.n) { break }
                 i_2 = 0.0
-                var _first36 = true
+                var _first47 = true
                 while true {
-                    if !_first36 {
+                    if !_first47 {
                         i_2 += 1
                     }
-                    _first36 = false
+                    _first47 = false
                     if !(i_2 < n.n) { break }
                     bo[3.0] = 0.0
                     _ = (try jsR_l(biome.call(jsAddJ_l(x0, JS.num(jsMul_l(i_2, step))), jsAddJ_l(z0, JS.num(jsMul_l(j_2, step))), JS.num(hAt(i_2, j_2)), JS.nums(bo))))
@@ -1423,20 +2016,20 @@ final class TerrainCoreJS {
         maxY = jsNeg_l(Double.infinity)
         v = 0.0
         j_3 = 0.0
-        var _first37 = true
+        var _first48 = true
         while true {
-            if !_first37 {
+            if !_first48 {
                 j_3 += 1
             }
-            _first37 = false
+            _first48 = false
             if !(j_3 < n.n) { break }
             i_3 = 0.0
-            var _first38 = true
+            var _first49 = true
             while true {
-                if !_first38 {
+                if !_first49 {
                     i_3 += 1
                 }
-                _first38 = false
+                _first49 = false
                 if !(i_3 < n.n) { break }
                 y = hAt(i_3, j_3)
                 _ = put(i_3, j_3, y)
@@ -1452,20 +2045,20 @@ final class TerrainCoreJS {
         idx = JSNums(count: jsCount_l(jsMul_l(nTri, 3.0)), kind: .u32)
         k = 0.0
         j_4 = 0.0
-        var _first39 = true
+        var _first50 = true
         while true {
-            if !_first39 {
+            if !_first50 {
                 j_4 += 1
             }
-            _first39 = false
+            _first50 = false
             if !(j_4 < GRID.n) { break }
             i_4 = 0.0
-            var _first40 = true
+            var _first51 = true
             while true {
-                if !_first40 {
+                if !_first51 {
                     i_4 += 1
                 }
-                _first40 = false
+                _first51 = false
                 if !(i_4 < GRID.n) { break }
                 a = jsAdd_l(jsMul_l(j_4, n.n), i_4)
                 b = jsAdd_l(a, 1.0)
@@ -1488,23 +2081,23 @@ final class TerrainCoreJS {
         let j: Double = (jsA.count > 0 ? jsA[0] : JS.undefined).n
         return JS.nums(JSNums([0.0, jsSub_l(GRID.n, j)]))
     })))); return JS.array(jsL) }())
-        for _it41 in jsIter(edges) {
-            e = _it41
+        for _it52 in jsIter(edges) {
+            e = _it52
             low = (try jsR_l(e.method(jn_map, JS.fn { [self] (jsA: [JS]) -> JS in
         var i: JS = JS.undefined
         var j: JS = JS.undefined
-        let _t1 = (jsA.count > 0 ? jsA[0] : JS.undefined)
-        i = _t1[0.0]
-        j = _t1[1.0]
+        let _t2 = (jsA.count > 0 ? jsA[0] : JS.undefined)
+        i = _t2[0.0]
+        j = _t2[1.0]
         return JS.num(put(i.n, j.n, jsSub_l(hAt(i.n, j.n), skirt)))
     })))
             t = 0.0
-            var _first42 = true
+            var _first53 = true
             while true {
-                if !_first42 {
+                if !_first53 {
                     t += 1
                 }
-                _first42 = false
+                _first53 = false
                 if !(t < GRID.n) { break }
                 a_2 = jsAddJ_l(JS.num(jsMul_l(((e[t])[1.0]).n, n.n)), (e[t])[0.0])
                 b_2 = jsAddJ_l(JS.num(jsMul_l(((e[jsAdd_l(t, 1.0)])[1.0]).n, n.n)), (e[jsAdd_l(t, 1.0)])[0.0])
@@ -1518,7 +2111,7 @@ final class TerrainCoreJS {
     private var _exports: JS? = nil
     var exports: JS {
         if let e = _exports { return e }
-        let e = { () -> JS in let jsO = JSObject(); jsO[jn_hash] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(hash((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_noised] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.nums(noised((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_fbm] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(fbm((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined).n)) }; jsO[jn_eroded] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(eroded((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined).n)) }; jsO[jn_ridged] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(ridged((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined).n)) }; jsO[jn_smooth] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(smooth((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_makeHeight] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try makeHeight((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined)) }; jsO[jn_makeBiome] = JS.fn { [self] (jsA: [JS]) -> JS in return makeBiome((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined)) }; jsO[jn_buildNode] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try buildNode((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined), (jsA.count > 4 ? jsA[4] : JS.undefined), (jsA.count > 5 ? jsA[5] : JS.undefined)) }; jsO[jn_islandCell] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try islandCell((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined)) }; jsO[jn_islandD] = jsFnT { [self] (jsA: [JS]) throws -> JS in return JS.num(try islandD((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined), (jsA.count > 4 ? jsA[4] : JS.undefined))) }; jsO[jn_cityAt] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try cityAt((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined), (jsA.count > 4 ? jsA[4] : JS.undefined)) }; jsO[jn_airportO] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try airportO((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined)) }; jsO[jn_runwayD] = jsFnT { [self] (jsA: [JS]) throws -> JS in return JS.num(try runwayD((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined))) }; jsO[jn_RWY] = RWY; jsO[jn_mapOf] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try mapOf((jsA.count > 0 ? jsA[0] : JS.undefined)) }; jsO[jn_MAP_5f_R] = JS.num(MAP_R); jsO[jn_MAP_5f_AIR_5f_B] = JS.num(MAP_AIR_B); jsO[jn_ISL_5f_CELL] = JS.num(ISL_CELL); jsO[jn_CITY_5f_H] = JS.num(CITY_H); jsO[jn_CITY_5f_FLAT] = JS.num(CITY_FLAT); jsO[jn_CITY_5f_IN] = JS.num(CITY_IN); jsO[jn_CITY_5f_SINK] = JS.num(CITY_SINK); jsO[jn_bayPut] = jsFnT { [self] (jsA: [JS]) throws -> JS in try bayPut((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined)); return JS.undefined }; jsO[jn_bayDrop] = jsFnT { [self] (jsA: [JS]) throws -> JS in try bayDrop((jsA.count > 0 ? jsA[0] : JS.undefined)); return JS.undefined }; jsO[jn_bayHas] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.bool(bayHas((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_BT_5f_S] = JS.num(BT_S); return JS.obj(jsO) }()
+        let e = { () -> JS in let jsO = JSObject(); jsO[jn_hash] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(hash((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_noised] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.nums(noised((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_fbm] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(fbm((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined).n)) }; jsO[jn_eroded] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(eroded((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined).n)) }; jsO[jn_ridged] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(ridged((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined).n)) }; jsO[jn_smooth] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(smooth((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_makeHeight] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try makeHeight((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined)) }; jsO[jn_makeBiome] = JS.fn { [self] (jsA: [JS]) -> JS in return makeBiome((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined)) }; jsO[jn_buildNode] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try buildNode((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined), (jsA.count > 4 ? jsA[4] : JS.undefined), (jsA.count > 5 ? jsA[5] : JS.undefined)) }; jsO[jn_islandCell] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try islandCell((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined)) }; jsO[jn_riverD] = jsFnT { [self] (jsA: [JS]) throws -> JS in return JS.num(try riverD((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined).n)) }; jsO[jn_riverOf] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try riverOf((jsA.count > 0 ? jsA[0] : JS.undefined)) }; jsO[jn_rivNear] = JS.fn { [self] (jsA: [JS]) -> JS in return rivNear((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined), (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined)) }; jsO[jn_beachD] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.num(beachD((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_islandD] = jsFnT { [self] (jsA: [JS]) throws -> JS in return JS.num(try islandD((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined), (jsA.count > 4 ? jsA[4] : JS.undefined))) }; jsO[jn_cityAt] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try cityAt((jsA.count > 0 ? jsA[0] : JS.undefined).n, (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined), (jsA.count > 3 ? jsA[3] : JS.undefined), (jsA.count > 4 ? jsA[4] : JS.undefined)) }; jsO[jn_airportO] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try airportO((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined)) }; jsO[jn_runwayD] = jsFnT { [self] (jsA: [JS]) throws -> JS in return JS.num(try runwayD((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n, (jsA.count > 3 ? jsA[3] : JS.undefined))) }; jsO[jn_RWY] = RWY; jsO[jn_mapOf] = jsFnT { [self] (jsA: [JS]) throws -> JS in return try mapOf((jsA.count > 0 ? jsA[0] : JS.undefined)) }; jsO[jn_MAP_5f_R] = JS.num(MAP_R); jsO[jn_MAP_5f_AIR_5f_B] = JS.num(MAP_AIR_B); jsO[jn_ISL_5f_CELL] = JS.num(ISL_CELL); jsO[jn_CITY_5f_H] = JS.num(CITY_H); jsO[jn_CITY_5f_FLAT] = JS.num(CITY_FLAT); jsO[jn_CITY_5f_IN] = JS.num(CITY_IN); jsO[jn_CITY_5f_SINK] = JS.num(CITY_SINK); jsO[jn_bayPut] = jsFnT { [self] (jsA: [JS]) throws -> JS in try bayPut((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined)); return JS.undefined }; jsO[jn_bayDrop] = jsFnT { [self] (jsA: [JS]) throws -> JS in try bayDrop((jsA.count > 0 ? jsA[0] : JS.undefined)); return JS.undefined }; jsO[jn_bayHas] = JS.fn { [self] (jsA: [JS]) -> JS in return JS.bool(bayHas((jsA.count > 0 ? jsA[0] : JS.undefined), (jsA.count > 1 ? jsA[1] : JS.undefined).n, (jsA.count > 2 ? jsA[2] : JS.undefined).n)) }; jsO[jn_BT_5f_S] = JS.num(BT_S); return JS.obj(jsO) }()
         _exports = e
         return e
     }
@@ -1538,12 +2131,13 @@ final class TerrainCoreJS {
 @inline(__always) fileprivate func jsMul_l(_ a: Double, _ b: Double) -> Double { a * b }
 @inline(__always) fileprivate func jsSub_l(_ a: Double, _ b: Double) -> Double { a - b }
 @inline(__always) fileprivate func jsAdd_l(_ a: Double, _ b: Double) -> Double { a + b }
+@inline(__always) fileprivate func jsOrN_l(_ a: Double, _ b: @autoclosure () throws -> Double) rethrows -> Double { try jsTruthy_l(a) ? a : b() }
+@inline(__always) fileprivate func jsTruthy_l(_ v: Double) -> Bool { v != 0 && !v.isNaN }
 @inline(__always) fileprivate func jsAnd_l(_ a: JS, _ b: @autoclosure () throws -> JS) rethrows -> JS { try a.truthy ? b() : a }
 @inline(__always) fileprivate func jsOr_l(_ a: JS, _ b: @autoclosure () throws -> JS) rethrows -> JS { try a.truthy ? a : b() }
 @inline(__always) fileprivate func jsHypot_l(_ a: Double...) -> Double { var s = 0.0; for v in a { s += v * v }; return s.squareRoot() }
 @inline(__always) fileprivate func jsMin_l(_ a: Double...) -> Double { var m = Double.infinity; for v in a { if v.isNaN { return .nan }; if v < m { m = v } }; return m }
 @inline(__always) fileprivate func jsMax_l(_ a: Double...) -> Double { var m = -Double.infinity; for v in a { if v.isNaN { return .nan }; if v > m { m = v } }; return m }
-@inline(__always) fileprivate func jsTruthy_l(_ v: Double) -> Bool { v != 0 && !v.isNaN }
 @inline(__always) fileprivate func jsImul_l(_ a: Double, _ b: Double) -> Double { Double(jsToInt32_l(a) &* jsToInt32_l(b)) }
 @inline(__always) fileprivate func jsToInt32_l(_ v: Double) -> Int32 {
     if v.isNaN || v.isInfinite { return 0 }
@@ -1572,6 +2166,7 @@ fileprivate let jn_CITY_5f_IN = JSName("CITY_IN")
 fileprivate let jn_CITY_5f_SINK = JSName("CITY_SINK")
 fileprivate let jn_H = JSName("H")
 fileprivate let jn_ISL_5f_CELL = JSName("ISL_CELL")
+fileprivate let jn_L = JSName("L")
 fileprivate let jn_M = JSName("M")
 fileprivate let jn_MAP_5f_AIR_5f_B = JSName("MAP_AIR_B")
 fileprivate let jn_MAP_5f_R = JSName("MAP_R")
@@ -1584,10 +2179,12 @@ fileprivate let jn_TA0 = JSName("TA0")
 fileprivate let jn_TA1 = JSName("TA1")
 fileprivate let jn_TB1 = JSName("TB1")
 fileprivate let jn_U = JSName("U")
+fileprivate let jn_W = JSName("W")
 fileprivate let jn_XA0 = JSName("XA0")
 fileprivate let jn_XA1 = JSName("XA1")
 fileprivate let jn_XB = JSName("XB")
 fileprivate let jn__5f_ao = JSName("_ao")
+fileprivate let jn_ab = JSName("ab")
 fileprivate let jn_airOnly = JSName("airOnly")
 fileprivate let jn_airportO = JSName("airportO")
 fileprivate let jn_ang = JSName("ang")
@@ -1597,7 +2194,9 @@ fileprivate let jn_bay = JSName("bay")
 fileprivate let jn_bayDrop = JSName("bayDrop")
 fileprivate let jn_bayHas = JSName("bayHas")
 fileprivate let jn_bayPut = JSName("bayPut")
+fileprivate let jn_beachD = JSName("beachD")
 fileprivate let jn_bh = JSName("bh")
+fileprivate let jn_big = JSName("big")
 fileprivate let jn_buildNode = JSName("buildNode")
 fileprivate let jn_bw = JSName("bw")
 fileprivate let jn_c = JSName("c")
@@ -1605,12 +2204,16 @@ fileprivate let jn_cells = JSName("cells")
 fileprivate let jn_charCodeAt = JSName("charCodeAt")
 fileprivate let jn_city = JSName("city")
 fileprivate let jn_cityAt = JSName("cityAt")
+fileprivate let jn_clear = JSName("clear")
 fileprivate let jn_col = JSName("col")
 fileprivate let jn_delete = JSName("delete")
 fileprivate let jn_e = JSName("e")
 fileprivate let jn_eroded = JSName("eroded")
 fileprivate let jn_fbm = JSName("fbm")
 fileprivate let jn_force = JSName("force")
+fileprivate let jn_g = JSName("g")
+fileprivate let jn_g2 = JSName("g2")
+fileprivate let jn_gen = JSName("gen")
 fileprivate let jn_get = JSName("get")
 fileprivate let jn_gx = JSName("gx")
 fileprivate let jn_gx0 = JSName("gx0")
@@ -1630,6 +2233,8 @@ fileprivate let jn_islandD = JSName("islandD")
 fileprivate let jn_ix = JSName("ix")
 fileprivate let jn_iz = JSName("iz")
 fileprivate let jn_k = JSName("k")
+fileprivate let jn_k0 = JSName("k0")
+fileprivate let jn_k1 = JSName("k1")
 fileprivate let jn_labels = JSName("labels")
 fileprivate let jn_length = JSName("length")
 fileprivate let jn_lm = JSName("lm")
@@ -1651,16 +2256,24 @@ fileprivate let jn_oh = JSName("oh")
 fileprivate let jn_os = JSName("os")
 fileprivate let jn_ov = JSName("ov")
 fileprivate let jn_ow = JSName("ow")
+fileprivate let jn_p = JSName("p")
 fileprivate let jn_port = JSName("port")
 fileprivate let jn_ports = JSName("ports")
 fileprivate let jn_pos = JSName("pos")
 fileprivate let jn_push = JSName("push")
 fileprivate let jn_r = JSName("r")
 fileprivate let jn_ready = JSName("ready")
+fileprivate let jn_reverse = JSName("reverse")
 fileprivate let jn_ridged = JSName("ridged")
+fileprivate let jn_rivNear = JSName("rivNear")
+fileprivate let jn_riverD = JSName("riverD")
+fileprivate let jn_riverOf = JSName("riverOf")
 fileprivate let jn_roads = JSName("roads")
+fileprivate let jn_rp = JSName("rp")
 fileprivate let jn_runwayD = JSName("runwayD")
+fileprivate let jn_rv = JSName("rv")
 fileprivate let jn_s = JSName("s")
+fileprivate let jn_sd = JSName("sd")
 fileprivate let jn_set = JSName("set")
 fileprivate let jn_sfo = JSName("sfo")
 fileprivate let jn_site = JSName("site")
@@ -1670,19 +2283,23 @@ fileprivate let jn_slice = JSName("slice")
 fileprivate let jn_smooth = JSName("smooth")
 fileprivate let jn_spawn = JSName("spawn")
 fileprivate let jn_surfaceTris = JSName("surfaceTris")
+fileprivate let jn_sw = JSName("sw")
 fileprivate let jn_tex = JSName("tex")
 fileprivate let jn_th = JSName("th")
 fileprivate let jn_tris = JSName("tris")
 fileprivate let jn_tw = JSName("tw")
+fileprivate let jn_two = JSName("two")
 fileprivate let jn_u = JSName("u")
 fileprivate let jn_ub = JSName("ub")
 fileprivate let jn_uh = JSName("uh")
+fileprivate let jn_unshift = JSName("unshift")
 fileprivate let jn_url = JSName("url")
 fileprivate let jn_us = JSName("us")
 fileprivate let jn_uv = JSName("uv")
 fileprivate let jn_uw = JSName("uw")
 fileprivate let jn_v = JSName("v")
 fileprivate let jn_w = JSName("w")
+fileprivate let jn_wild = JSName("wild")
 fileprivate let jn_x = JSName("x")
 fileprivate let jn_x0 = JSName("x0")
 fileprivate let jn_xb = JSName("xb")

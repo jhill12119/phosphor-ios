@@ -73,20 +73,20 @@ final class FloraCoreJS {
         cj0 = jsRound_l(jsDiv_l(z0, cell))
         S = jsBitOr_l(seed, 0.0)
         j = 0.0
-        var _first43 = true
+        var _first54 = true
         while true {
-            if !_first43 {
+            if !_first54 {
                 j += 1
             }
-            _first43 = false
+            _first54 = false
             if !(j < n) { break }
             i = 0.0
-            var _first44 = true
+            var _first55 = true
             while true {
-                if !_first44 {
+                if !_first55 {
                     i += 1
                 }
-                _first44 = false
+                _first55 = false
                 if !(i < n) { break }
                 ci = jsAdd_l(ci0, i)
                 cj = jsAdd_l(cj0, j)
@@ -176,20 +176,20 @@ final class FloraCoreJS {
         cj0 = jsRound_l(jsDiv_l(z0, cell))
         S = jsAdd_l(jsBitOr_l(seed, 0.0), 101.0)
         j = 0.0
-        var _first45 = true
+        var _first56 = true
         while true {
-            if !_first45 {
+            if !_first56 {
                 j += 1
             }
-            _first45 = false
+            _first56 = false
             if !(j < n) { break }
             i = 0.0
-            var _first46 = true
+            var _first57 = true
             while true {
-                if !_first46 {
+                if !_first57 {
                     i += 1
                 }
-                _first46 = false
+                _first57 = false
                 if !(i < n) { break }
                 ci = jsAdd_l(ci0, i)
                 cj = jsAdd_l(cj0, j)
