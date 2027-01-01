@@ -50,6 +50,8 @@ function floraCore(C) {
             P[3] = (0.22 + 0.55 * forest + 0.4 * sand) * shore;                                    // palm: on the beach
             P[4] = 0.22 * Math.max(sand, C.smooth(0.45, 0.95, dry) * 0.45) * gauss(h, 40, 170)       // cactus: deserts, dry land
                  * (0.3 + 0.7 * u(ci >> 2, cj >> 2, S + 9)) * (1 - shore);
+            if (height.haw) { const w = dens * top * (1 - sand) * (1 - C.smooth(1, 1.3, dry)); P[0] = w * C.smooth(500, 1100, h) * 0.8; P[1] = w * (1 - 0.7 * C.smooth(700, 1500, h)) * (1 - 0.8 * Math.min(1, dry)) * (1 - shore); P[2] = P[4] = 0;
+                P[3] = Math.max((0.25 + 0.5 * forest) * shore * (dry > 1 ? 0.35 : 1), dens * 0.22 * (1 - C.smooth(60, 220, h)) * (1 - 0.6 * Math.min(1, dry))); }   // Hawaii
             let sum = P[0] + P[1] + P[2] + P[3] + P[4];
             const keep = Math.min(0.92, sum);
             if (u(ci, cj, S + 3) >= keep) continue;

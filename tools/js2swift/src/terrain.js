@@ -239,6 +239,46 @@ function core() {
         if (near) { near.c = nc; near.e = d; }
         return d + 0.22 * (nc && nc.city ? 0.35 : 1) * fbm(x / 520, z / 520, 4, s + 5113);
     }
+    // ---- a newer city's shore. shoreM: how far inland of the water's edge a point lies, in meters or near it (below 0: out at sea)
+    const shoreK = (c, d) => (0.83 - (c.r > 1375 ? 1 + (d - 1) * c.r / 1375 : d)) * 1375;
+    const shoreM = (c, x, z, s) => shoreK(c, Math.hypot(x - c.x, z - c.z) / c.r + 0.077 * fbm(x / 520, z / 520, 4, s + 5113));
+    // the beach's height that far in
+    const shoreH = (m, wide, floor) => m >= 90 ? CITY_H - CITY_SINK : m > 0 ? (CITY_H - CITY_SINK) * (1 - Math.pow(1 - m / 90, 1.6)) : m > (wide ? -70 : -25) ? 0.055 * m : Math.max(floor, wide ? -3.85 + 0.14 * (m + 70) : -1.375 + 0.16 * (m + 25));
+    // out to where a city's river runs between quays (from the middle): short of where its mouth meets the shore
+    function cityRim(c, s) {
+        if (c.rim != null) return c.rim; let m = c.r * 0.86; const o = c.rv.o, lo = c.r * CITY_FLAT;
+        for (const L of riverOf(c)) for (const q of L.p) { const a = L.sw ? q[1] : q[0], b = L.sw ? q[0] : q[1], e = Math.hypot(a, b); if (e > lo && e < m && shoreM(c, c.x - a * o[1] + b * o[0], c.z + a * o[0] + b * o[1], s) < 90 + q[2]) m = e; }
+        return (c.rim = Math.max(lo, m) - 14);
+    }
+    // does the block i, j (100 m squares from the island's middle), its streets and the walk round them (60 m either way) fit?
+    const FITS = [[0, 0]]; for (const a of [-60, -30, 0, 30, 60]) FITS.push([a, -60], [a, 60], [-60, a], [60, a]);
+    function cityFits(c, i, j, s) {
+        const M = c.fit || (c.fit = new Map()), k = i * 1000 + j; let v = M.get(k); if (v !== undefined) return v;
+        const X = c.x + i * 100, Z = c.z + j * 100, o = airportO(c, s); v = Math.hypot(i, j) * 100 < c.r * 1.05 && (i * o[0] + j * o[1]) * 100 + 45 <= 392 + (c.ab || 0);
+        for (let n = 0; v && n < FITS.length; n++) { const x = X + FITS[n][0], z = Z + FITS[n][1], m = shoreM(c, x, z, s); if (m < 8 || m < 105 && beachD(c, x, z) < 250) v = false;
+            else if (c.rv) { const e = smooth(cityRim(c, s), cityRim(c, s) + 0.08 * c.r, Math.hypot(x - c.x, z - c.z)); if (riverD(c, x, z, 140) < 17 + 95 * e) v = false; } }
+        M.set(k, v); return v;
+    }
+    // does the block stand right on the water (in stretches of two by two or so, away from the river, the runways and the big beach)?
+    function cityWater(c, i, j, s) {
+        const M = c.wat || (c.wat = new Map()), k = i * 1000 + j; let v = M.get(k); if (v !== undefined) return v; v = false; const X = c.x + i * 100, Z = c.z + j * 100;
+        if (cityFits(c, i, j, s) && hash(Math.floor(i / 2) + c.gx * 91, Math.floor(j / 2) + c.gz * 57, s + 5171) > -0.25 && beachD(c, X, Z) > 400 && runwayD(c, X, Z, s) > 260 && !(c.rv && riverD(c, X, Z, 320) < 300))
+            for (const [a, b] of AP_DIRS) if (!cityFits(c, i + a, j + b, s) && [-40, 0, 40].every(t => shoreM(c, X + a * 120 + b * t, Z + b * 120 + a * t, s) < 52)) v = true;
+        M.set(k, v); return v;
+    }
+    let fitW = 99;   // (fitD's second answer: how far from the nearest block on the water)
+    // how far (meters) from the nearest block's ground the point lies (0 on it; 99: none within 40 m)
+    function fitD(c, x, z, s) {
+        const i = Math.round((x - c.x) / 100), j = Math.round((z - c.z) / 100); let d = 99; fitW = 99;
+        for (let b = j - 1; b <= j + 1; b++) for (let a = i - 1; a <= i + 1; a++) { const e = Math.hypot(Math.max(0, Math.abs(x - c.x - a * 100) - 60), Math.max(0, Math.abs(z - c.z - b * 100) - 60)); if (e < d && e < 40 && cityFits(c, a, b, s)) d = e; if (e < fitW && e < 75 && cityWater(c, a, b, s)) fitW = e; }
+        return d;
+    }
+    // is it the city's ground (no wild trees or grass): its blocks, its beaches, the airport, the river's banks
+    function g2Ground(c, x, z, s) {
+        const m = shoreM(c, x, z, s); if (m < -20) return false; if (m < 75 || fitD(c, x, z, s) < 40) return true;
+        const o = airportO(c, s), dx = x - c.x, dz = z - c.z; if (Math.abs(-dx * o[1] + dz * o[0]) < 1100 && dx * o[0] + dz * o[1] > 380 + (c.ab || 0)) return true;
+        return !!c.rv && riverD(c, x, z, 140) < (Math.hypot(dx, dz) < cityRim(c, s) + 40 ? 130 : 30);
+    }
     // the city island whose plateau (with a margin m, of its radius) holds the point, or null; its airport's
     // runway corridor counts too
     function cityAt(x, z, s, isl, m) {
@@ -246,7 +286,7 @@ function core() {
         const gx = Math.floor(x / ISL_CELL), gz = Math.floor(z / ISL_CELL);
         for (let j = gz - 1; j <= gz + 1; j++) for (let i = gx - 1; i <= gx + 1; i++) {
             const c = islandCell(i, j, s, isl);
-            if (c && c.city && (Math.hypot(x - c.x, z - c.z) < c.r * (CITY_FLAT + (m || 0)) || runwayD(c, x, z, s) < 12 || (c.bh && beachD(c, x, z) < 260 && Math.hypot(x - c.x, z - c.z) < c.r * 1.05))) return c;
+            if (c && c.city && (c.g2 ? Math.hypot(x - c.x, z - c.z) < c.r * 1.12 && g2Ground(c, x, z, s) : Math.hypot(x - c.x, z - c.z) < c.r * (CITY_FLAT + (m || 0))) || c && c.city && ( runwayD(c, x, z, s) < 12 || (c.bh && beachD(c, x, z) < 260 && Math.hypot(x - c.x, z - c.z) < c.r * 1.05))) return c;
         }
         return null;
     }
@@ -299,12 +339,12 @@ function core() {
     // loaded near the camera (the page's bayTick below, the workers get each one as it arrives: bayPut); everywhere else
     // an overview (D.bay.ov, every D.bay.os meters). Tiles that hold only open sea are not on the server (D.bay.has).
     const BT_S = 2048, BT_G = 64, BT_N = BT_G + 3, BT_G0 = BT_S / BT_G, BAYT = new Map(); let BAYM = null;
-    const bayPut = (k, a) => { BAYT.set(k, a); }, bayDrop = (k) => { BAYT.delete(k); };
+    const bayPut = (k, a) => { BAYT.set(k, a instanceof ArrayBuffer ? { h: new Int16Array(a, 0, BT_N * BT_N), b: new Uint8Array(a, BT_N * BT_N * 2) } : a); if (a.byteLength === 796706) BAYT.set(k, { h: new Int16Array(a, 0, 515 * 515), b: new Uint8Array(a, 515 * 515 * 2), G: 512, k: 100 }); }, bayDrop = (k) => { BAYT.delete(k); };
     const b64i16 = (b) => { const t = atob(b || ''), u = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; };
     function bayDecode(D) {
         const B = D.bay, ob = b64i16(B.ov), ov = new Int16Array(ob.buffer, 0, ob.length >> 1), U = b64i16(B.u), has = b64i16(B.has);
         const M = { n: D.n | 0, x0: 0, z0: 0, cells: new Map(), site: new Map(), sites: [], bay: { ov, U, has, ow: B.ow | 0, oh: B.oh | 0, os: B.os, tw: B.tw | 0, th: B.th | 0, url: B.url || 'bay/', w: B.w, h: B.h, hbS: B.hb, bw: B.bw | 0, bh: B.bh | 0,
-            lm: B.lm, labels: B.labels, mapk: B.mapk, roads: B.roads, hr: B.hr, us: B.us, uw: B.uw | 0, uh: B.uh | 0, ub: B.ub } };   // the landmarks, the map's names and pictures, the roads (build.js bayx.part.js)
+            haw: !!B.haw, ovs: B.ovs === 1 ? 1 : 10, hg: B.hg ? b64i16(B.hg) : null, gw: B.gw | 0, gh: B.gh | 0, src: B, lm: B.lm, labels: B.labels, mapk: B.mapk, roads: B.roads, hr: B.hr, us: B.us, uw: B.uw | 0, uh: B.uh | 0, ub: B.ub } };   // the landmarks, the map's names and pictures, the roads (build.js bayx.part.js)
         mapSites(M, D); BAYM = M; return M;
     }
     const cr4 = (a, b, c, d, t) => b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
@@ -313,9 +353,36 @@ function core() {
         const fu = x / B.os, fv = z / B.os, u = Math.floor(fu), v = Math.floor(fv), tu = fu - u, tv = fv - v;
         const at = (a, b) => a < 0 || b < 0 || a >= B.ow || b >= B.oh ? -400 : B.ov[b * B.ow + a];
         const h = (at(u, v) * (1 - tu) + at(u + 1, v) * tu) * (1 - tv) + (at(u, v + 1) * (1 - tu) + at(u + 1, v + 1) * tu) * tv;
-        return h / 10;
+        return h / B.ovs;
+    }
+    // Hawaii: t/ every 32 m where it has come, else g/ every 128 m, else the overview
+    const HG_S = BT_S * 4, hgHas = (B, i, j) => { if (i < 0 || j < 0 || i >= B.gw || j >= B.gh) return false; const k = j * B.gw + i; return !!(B.hg[k >> 3] & (1 << (k & 7))); };
+    const HT = { a: null, S: 0, i: 0, j: 0 };
+    function hawTile(B, x, z) {
+        let i = Math.floor(x / BT_S), j = Math.floor(z / BT_S), a = BAYT.get(i + '_' + j), S = BT_S;
+        if (!a) { S = HG_S; i = Math.floor(x / S); j = Math.floor(z / S); a = BAYT.get('g' + i + '_' + j); }
+        HT.a = a || null; HT.S = S; HT.i = i; HT.j = j; return a;
+    }
+    function hawBase(M, x, z) {
+        const B = M.bay, q = hawTile(B, x, z); if (!q) return Math.max(-250, bayOv(B, x, z)); const a = q.h, BT_G = q.G || 64, BT_N = BT_G + 3, st = HT.S / BT_G;   // Wailea's two tiles: every 4 m, in centimeters
+        const fu = (x - HT.i * HT.S) / st + 1, fv = (z - HT.j * HT.S) / st + 1, u = Math.min(BT_G, Math.floor(fu)), v = Math.min(BT_G, Math.floor(fv)), tu = fu - u, tv = fv - v;
+        const row = (r) => { const o = r * BT_N + u; return cr4(a[o - 1], a[o], a[o + 1], a[o + 2], tu); };
+        return Math.max(-250, cr4(row(v - 1), row(v), row(v + 1), row(v + 2), tv) / (q.k || 7));
+    }
+    // what the ground is: dry (0..1, lava over 1), sand, woods
+    function hawBio(M, x, z, h, out) {
+        const B = M.bay, q = hawTile(B, x, z), u = bayUrban(B, x, z) * (q && q.G ? 1 - hawHand(B, x, z) : 1); let d = 0.4, s = 0, f = 0.3;
+        if (q) {
+            const W = q.G, BT_G = W ? 256 : 64, BT_N = W ? 258 : 67, e = W ? 0.5 : 1, st = HT.S / BT_G, fu = (x - HT.i * HT.S) / st + e, fv = (z - HT.j * HT.S) / st + e, a = Math.min(BT_G, Math.floor(fu)), c = Math.min(BT_G, Math.floor(fv)), tu = fu - a, tv = fv - c, b = q.b, N = BT_N * BT_N;
+            const at = (k) => { const o = k * N + c * BT_N + a; return (b[o] * (1 - tu) + b[o + 1] * tu) * (1 - tv) + (b[o + BT_N] * (1 - tu) + b[o + BT_N + 1] * tu) * tv; };
+            d = at(0) / 127; s = at(1) / 255; f = at(2) / 255;
+        }
+        const pv = smooth(0.12, 0.6, u) * 0.55, low = 1 - smooth(2.2, 4.5, h);
+        out[0] = Math.max(d, low * (1 - smooth(0.15, 0.5, s)) * (1 - u) * 1.7);          // the shore: sand where there is a beach, black rock where not
+        out[1] = smooth(0.1, 0.55, s) * (1 - smooth(5, 9, h)); out[2] = f * (1 - smooth(0.04, 0.2, u)); out[3] = h < 6 ? Math.min(pv, 0) - (1 - out[1]) : pv; return out;
     }
     function bayBase(M, x, z) {
+        if (M.bay.haw) return hawBase(M, x, z);
         const B = M.bay, i = Math.floor(x / BT_S), j = Math.floor(z / BT_S), a = bayHas(B, i, j) && BAYT.get(i + '_' + j);
         if (!a) return Math.max(-60, bayOv(B, x, z));
         const fu = (x - i * BT_S) / BT_G0 + 1, fv = (z - j * BT_S) / BT_G0 + 1, u = Math.min(BT_G, Math.floor(fu)), v = Math.min(BT_G, Math.floor(fv)), tu = fu - u, tv = fv - v;
@@ -324,10 +391,18 @@ function core() {
     }
     // a node or patch can be built once every tile under it has come (the page keeps a ring of them round the camera)
     function bayReady(M, x0, z0, size) {
+        if (M.bay.haw) {                                                                // small: the fine tiles; to 8 km: the middle ones; larger: the overview does
+            const B = M.bay, g = size > 1024, S = g ? HG_S : BT_S, p = g ? 'g' : ''; if (size > 8192) return true;
+            for (let j = Math.floor((z0 - 40) / S); j <= Math.floor((z0 + size + 40) / S); j++) for (let i = Math.floor((x0 - 40) / S); i <= Math.floor((x0 + size + 40) / S); i++)
+                if ((g ? hgHas(B, i, j) : bayHas(B, i, j)) && !BAYT.has(p + i + '_' + j)) return false;
+            return true;
+        }
         const B = M.bay, i0 = Math.floor((x0 - 40) / BT_S), i1 = Math.floor((x0 + size + 40) / BT_S), j0 = Math.floor((z0 - 40) / BT_S), j1 = Math.floor((z0 + size + 40) / BT_S);
         for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (bayHas(B, i, j) && !BAYT.has(i + '_' + j)) return false;
         return true;
     }
+    // Wailea, built by hand: 1 inside it (its own plants, no woods, no grass)
+    function hawHand(B, x, z) { const q = B.haw && BAYT.get(Math.floor(x / BT_S) + '_' + Math.floor(z / BT_S)); if (!q || !q.G) return 0; const u = Math.round((x - Math.floor(x / BT_S) * BT_S) / 8 + 0.5), v = Math.round((z - Math.floor(z / BT_S) * BT_S) / 8 + 0.5); return q.b[3 * 258 * 258 + Math.min(257, v) * 258 + Math.min(257, u)] / 255; }
     // built-up land (0..1, from how many buildings stand there): no woods, the ground paler
     function bayUrban(B, x, z) {
         const fu = x / B.os - 0.5, fv = z / B.os - 0.5, u = Math.floor(fu), v = Math.floor(fv), tu = fu - u, tv = fv - v;
@@ -339,7 +414,7 @@ function core() {
             const ao = (q.ao | 0) & 3, ang = typeof q.ang === 'number' && isFinite(q.ang) ? q.ang : null, o = ang != null ? [Math.cos(ang), Math.sin(ang)] : AP_DIRS[ao], air = q.k === 'air' || q.k === 'intlair';
             const x = air ? q.x - o[0] * MAP_AIR_B : q.x, z = air ? q.z - o[1] * MAP_AIR_B : q.z, gx = Math.floor(x / ISL_CELL), gz = Math.floor(z / ISL_CELL), key = gx + ',' + gz;
             if (M.site.has(key)) continue;                                             // one a cell (the editor keeps them so)
-            const c = { gx, gz, x, z, r: MAP_R, city: true, ao, ang, name: q.name ? String(q.name).slice(0, 40) : null, map: true };
+            const c = { gx, gz, x, z, r: MAP_R, city: true, ao, ang, name: q.name ? String(q.name).slice(0, 40) : null, map: true }; if (typeof q.h === 'number') c.H = q.h + CITY_SINK;
             if (q.k === 'city') c.noAir = true; if (air) c.airOnly = true;
             if (q.k === 'intl' || q.k === 'intlair') { c.intl = true; c.xb = typeof q.xb === 'number' ? Math.max(1900, Math.min(RWY.XB, q.xb)) : RWY.XB; c.sfo = true; }   // xb: a map may end the cross runways short
             M.site.set(key, c); M.sites.push(c); M.cells.set(key, c);
@@ -399,13 +474,13 @@ function core() {
         return h0 < -36 ? floor + (h - floor) * smooth(-39.5, -36, h0) : h;
     }
     function mapHeight(s, isl) {
-        const M = mapOf(isl), g0 = CITY_H - CITY_SINK;
+        const M = mapOf(isl), g1 = CITY_H - CITY_SINK;
         if (!M) { const sea = () => -40; sea.cityAt = () => null; return sea; }
         const height = function height(x, z) {
             let h = M.bay ? bayBase(M, x, z) : mapBase(M, x, z, s);
             const gx = Math.floor(x / ISL_CELL), gz = Math.floor(z / ISL_CELL);
             for (let j = gz - 1; j <= gz + 1; j++) for (let i = gx - 1; i <= gx + 1; i++) {
-                const c = M.site.get(i + ',' + j); if (!c) continue;
+                const c = M.site.get(i + ',' + j); if (!c) continue; const g0 = c.H != null ? c.H - CITY_SINK : g1;
                 if (!c.airOnly) { const d = Math.hypot(x - c.x, z - c.z), rp = c.r * CITY_FLAT; if (d < rp + 220) h = g0 + (h - g0) * smooth(rp, rp + 220, d); }
                 else { const d = mapAirD(c, x, z); if (d < 160) h = g0 + (h - g0) * smooth(0, 160, d); }
                 if (!c.noAir) { const d = runwayD(c, x, z, s); if (d < RWY.SLOPE) h = g0 + (h - g0) * smooth(0, RWY.SLOPE, d); }
@@ -414,7 +489,7 @@ function core() {
         };
         height.cityAt = (x, z, m) => mapSiteAt(M, x, z, s, m || 0, 12);
         height.map = M;
-        if (M.bay) { height.ready = (x0, z0, size) => bayReady(M, x0, z0, size); height.bare = (x, z) => bayUrban(M.bay, x, z) > 0.22; }   // the towns: no woods, no palms, no grass
+        if (M.bay) { height.ready = (x0, z0, size) => bayReady(M, x0, z0, size); height.bare = (x, z) => bayUrban(M.bay, x, z) > 0.22 || hawHand(M.bay, x, z) > 0.5; height.haw = M.bay.haw; }   // the towns: no woods, no palms, no grass
         return height;
     }
     function makeHeight(seed, isl) {
@@ -433,11 +508,15 @@ function core() {
                 // the coast as steep in meters as a smaller island's, however large this one is
                 const r0 = c.city ? 1375 : c.spawn ? c.r : 900; if (c.r > r0) d = 1 + (d - 1) * c.r / r0;
                 if (d > 1.15 && !(c.rv && riverD(c, x, z) < 0)) return floor;
+                if (c.city) {                                                    // level out to the shore: a bank where the blocks reach it, a beach where they do not
+                    const m = (0.83 - d) * r0; let h = g0;
+                    if (m < 90) { const w = 1 - smooth(230, 360, beachD(c, x, z)), a = shoreH(m, false, floor); h = w > 0 ? a + (shoreH(m, true, floor) - a) * w : a; if (m > -60) { const q = fitD(c, x, z, s); if (fitW < 75 && h > -4) h += (-4 - h) * (1 - smooth(34, 75, fitW)) * (1 - smooth(55, 88, m)); if (q < 14) h = g0 + (h - g0) * smooth(0, 14, q); } }
+                    if (c.rv) { const R = cityRim(c, s), e = smooth(R + 14, R + 14 + 0.08 * c.r, near.e * c.r), q = riverD(c, x, z, 12 + e * 95); if (q < 107) { const v = -7 + (h + 7) * smooth(1, 10 + e * 95, q); if (v < h) h = v; } }
+                    return h;
+                }
                 const k = 1 - smooth(0.72, 1.12, d); let h, f = 0;
-                if (c.city) { f = 1 - smooth(CITY_FLAT, CITY_FLAT + 0.08, near.e); h = f >= 1 ? g0 : g0 + (1 - f) * 0.25 * (land(x, z, 1) - g0); } else h = land(x, z, smooth(0.45, 0.85, d));
+                h = land(x, z, smooth(0.45, 0.85, d));
                 h = floor + (h - floor) * k;
-                if (c.bh && f < 1) { const w = 1 - smooth(230, 360, beachD(c, x, z));    // the public beach: sand sloping to the water, level ground behind it
-                    if (w > 0) { const m = (0.83 - d) * r0, hb = m > 0 ? g0 * (1 - Math.exp(-m / 42)) : m > -70 ? 0.055 * m : Math.max(floor, -3.85 + 0.14 * (m + 70)); h += (hb - h) * w * (1 - f); } }
                 if (c.rv) { const q = riverD(c, x, z, 12 + (1 - f) * 640); if (q < 640) { const e = -7 + (h + 7) * smooth(1, 10 + (1 - f) * (110 + Math.min(520, Math.max(0, h) * 1.1)), q); if (e < h) h = e; } }
                 return h;
             } : function (x, z) {
@@ -487,8 +566,8 @@ function core() {
         // a newer city's level ground, but for its beach: 1 grass down to the plateau's height (0 where it is not)
         const lawn = !drawn && isl && isl.gen === 2 ? (x, z, h) => {
             if (h < 1.2 && h > 0) return 0; const gx = Math.floor(x / ISL_CELL), gz = Math.floor(z / ISL_CELL);
-            for (let j = gz - 1; j <= gz + 1; j++) for (let i = gx - 1; i <= gx + 1; i++) { const c = islandCell(i, j, s, isl); if (!c || (h > 0 ? !c.city : !c.rv)) continue; if (h <= 0) { if (Math.hypot(x - c.x, z - c.z) < c.r * 1.1 && riverD(c, x, z, 14) < 14) return -1; continue; } const e = Math.hypot(x - c.x, z - c.z) / c.r; if (e > 0.78) continue;
-                return smooth(1.2, 2.2, h) * (1 - smooth(0.7, 0.78, e)) * (e < 0.6 ? 1 : smooth(235, 310, beachD(c, x, z))); }
+            for (let j = gz - 1; j <= gz + 1; j++) for (let i = gx - 1; i <= gx + 1; i++) { const c = islandCell(i, j, s, isl); if (!c || (h > 0 ? !c.city : !c.rv)) continue; if (h <= 0) { if (Math.hypot(x - c.x, z - c.z) < c.r * 1.1 && riverD(c, x, z, 14) < 14) return -1; continue; } const e = Math.hypot(x - c.x, z - c.z) / c.r; if (e > 1.12) continue;
+                return smooth(1.2, 2.2, h) * (beachD(c, x, z) > 310 || shoreM(c, x, z, s) > 100 ? 1 : smooth(235, 310, beachD(c, x, z))); }
             return 0;
         } : null;
         return function biome(x, z, h, out) {
@@ -501,6 +580,7 @@ function core() {
             const dry = Math.max(ring, patch, sand);
             const f = fbm(x / 700, z / 700, 4, s + 127) + 0.3 * fbm(x / 110, z / 110, 2, s + 131);
             const forest = smooth(-0.02, 0.2, f) * (1 - 0.75 * dry) * (1 - sand);
+            if (drawn && BAYM && BAYM.bay.haw) return hawBio(BAYM, x, z, h, out);
             if (drawn && BAYM) { const u = bayUrban(BAYM.bay, x, z); out[0] = 0.4 * (1 - u) * smooth(4, 30, h); out[1] = 0; out[2] = smooth(0.05, 0.3, f) * (1 - smooth(0.04, 0.25, u)); out[3] = u; return out; }   // the bay: golden hills, the towns paved
             if (drawn) { out[0] = 0; out[1] = 0; out[2] = smooth(-0.02, 0.2, f); return out; }
             out[0] = dry; out[1] = sand; out[2] = forest; out[3] = 0;
@@ -519,6 +599,7 @@ function core() {
         for (let j = -1; j <= n; j++)
             for (let i = -1; i <= n; i++)
                 H[(j + 1) * (n + 2) + (i + 1)] = height(x0 + i * step, z0 + j * step);
+        if (height.haw && size >= 2048) for (let i = 0; i < H.length; i++) if (H[i] < 0) H[i] = H[i] * 3 - size / 400;   // far off the sea floor lies deeper: no flicker against the sea
         const hAt = (i, j) => H[(j + 1) * (n + 2) + (i + 1)];
         const skirt = step * 1.5 + size * 0.01;
         const nv = n * n + 4 * n;
@@ -571,7 +652,7 @@ function core() {
         return { x0, z0, size, pos, nor, uv, idx, col, minY: minY - skirt, maxY, tris: nTri, surfaceTris: 2 * GRID * GRID };
     }
 
-    return { hash, noised, fbm, eroded, ridged, smooth, makeHeight, makeBiome, buildNode, islandCell, riverD, riverOf, rivNear, beachD, islandD, cityAt, airportO, runwayD, RWY, mapOf, MAP_R, MAP_AIR_B, ISL_CELL, CITY_H, CITY_FLAT, CITY_IN, CITY_SINK, bayPut, bayDrop, bayHas, BT_S };
+    return { hgHas, HG_S, hash, noised, fbm, eroded, ridged, smooth, makeHeight, makeBiome, buildNode, islandCell, riverD, riverOf, rivNear, beachD, runwayD, shoreM, cityRim, cityFits, islandD, cityAt, airportO, runwayD, RWY, mapOf, MAP_R, MAP_AIR_B, ISL_CELL, CITY_H, CITY_FLAT, CITY_IN, CITY_SINK, bayPut, bayDrop, bayHas, BT_S };
 }
 
 const C = core();
@@ -586,13 +667,13 @@ class Terrain {
         this.SPLIT = o.split || 1.0;            // split while closer than SPLIT x size
         this.FAR = o.far || 6000;               // draw distance, meters
         this.REBASE = o.rebase || 1024;         // origin step, meters (a multiple of every texture tile)
-        this.CACHE = o.cache || 600;            // nodes kept built
+        this.CACHE = o.cache || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1 ? 320 : 600);            // nodes kept built
         // high up (over LOW m, 250 ft, above the ground) the finest nodes are not made: COARSE[0] m nodes from there,
         // COARSE[1] m over HIGH m; the finer ones made before are let go, and only COARSE_CACHE nodes are kept
         this.LOW = o.low || 76; this.HIGH = o.high || 600; this.COARSE = o.coarse || [256, 512]; this.COARSE_CACHE = o.coarseCache || 150;
         this.floor = 0;                         // the finest level made now
         this.islands = o.islands || null;      // { x, z } of the spawn: islands in a sea; null: one land
-        this.height = C.makeHeight(this.seed, this.islands);
+        this.height = C.makeHeight(this.seed, this.islands); if (this.height.haw) this.LEVELS = 11;
         this.biome = C.makeBiome(this.seed, !!(this.islands && this.islands.map), this.islands);
         this.origin = [0, 0];                   // world meters (multiples of REBASE)
         this.nodes = new Map();                 // key -> {key, level, x0, z0, size, state, data, used}
@@ -666,7 +747,7 @@ class Terrain {
                 // not every child is ready: keep drawing this node meanwhile (it is wanted too)
             }
             if (n.state === 'ready') return [n];
-            if (n.state === 'new' && (n.level > 5 || !this.height.ready || this.height.ready(n.x0, n.z0, n.size))) want.push(n);
+            if (n.state === 'new' && ((n.level > 5 && !this.height.haw) || !this.height.ready || this.height.ready(n.x0, n.z0, n.size))) want.push(n);
             if (n.level > 0 && n.level <= fl) { const r = had(n); if (r) return r; }   // just gone coarse: the finer ones drawn till it comes
             return null;
         };
@@ -734,8 +815,31 @@ class Terrain {
 // from them when it is dropped. bayTick keeps the tiles within R of the camera (nearest first, a few at a time).
 const BAY = { subs: new Set(), have: new Map(), busy: 0, R: 5600, KEEP: 8200, last: 0 };
 function bayBind(post) { BAY.subs.add(post); for (const [k, a] of BAY.have) post({ bt: k, d: a }); return () => BAY.subs.delete(post); }
+// Hawaii's two levels of tiles: the fine ones within R, the middle ones within RG (build.js hawFrame sets them)
+const HAW = { R: 5200, KEEP: 8200, RG: 34000 };
+function hawTick(B, cx, cz) {
+    const now = (global.performance || Date).now(), want = [], D = (i, j, S) => Math.hypot(Math.max(i * S - cx, 0, cx - (i + 1) * S), Math.max(j * S - cz, 0, cz - (j + 1) * S));
+    if (HAW.t && now - HAW.t < 50 && Math.hypot(cx - HAW.x, cz - HAW.z) < 400) return; HAW.t = now; HAW.x = cx; HAW.z = cz;
+    for (const g of [0, 1]) {
+        const S = g ? C.HG_S : C.BT_S, R = g ? HAW.RG : HAW.R, has = g ? C.hgHas : C.bayHas;
+        for (let j = Math.floor((cz - R) / S); j <= Math.floor((cz + R) / S); j++) for (let i = Math.floor((cx - R) / S); i <= Math.floor((cx + R) / S); i++) {
+            const k = (g ? 'g' : '') + i + '_' + j; if (!has(B, i, j) || BAY.have.has(k)) continue; const d = D(i, j, S); if (d < R) want.push([d / R, k, g, i, j]);
+        }
+    }
+    want.sort((a, b) => a[0] - b[0]);
+    for (const [, k, g, i, j] of want) {
+        if (BAY.busy >= 6) break; BAY.busy++; BAY.have.set(k, null);
+        fetch(B.url + (g ? 'g/' : k === '198_86' || k === '198_87' ? 'w/' : 't/') + i + '_' + j + '.bin').then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(a => {
+            BAY.busy--; if (!BAY.have.has(k)) return; BAY.have.set(k, a); C.bayPut(k, a); for (const f of BAY.subs) f({ bt: k, d: a });
+        }).catch(() => { BAY.busy--; setTimeout(() => BAY.have.delete(k), 2000); });
+    }
+    for (const [k, a] of BAY.have) {
+        if (!a) continue; const g = k[0] === 'g', [i, j] = k.slice(g ? 1 : 0).split('_').map(Number); if (D(i, j, g ? C.HG_S : C.BT_S) < (g ? HAW.RG * 1.35 : HAW.KEEP)) continue;
+        BAY.have.delete(k); C.bayDrop(k); for (const f of BAY.subs) f({ bdrop: k });
+    }
+}
 function bayTick(M, cx, cz) {
-    const B = M && M.bay; if (!B) return;
+    const B = M && M.bay; if (!B) return; if (B.haw) return hawTick(B, cx, cz);
     const S = C.BT_S, R = BAY.R, i0 = Math.floor((cx - R) / S), i1 = Math.floor((cx + R) / S), j0 = Math.floor((cz - R) / S), j1 = Math.floor((cz + R) / S), want = [];
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         if (!C.bayHas(B, i, j)) continue; const k = i + '_' + j; if (BAY.have.has(k)) continue;
@@ -761,9 +865,12 @@ function bayTick(M, cx, cz) {
 // a worker's message handler for the tiles (put in front of its own)
 const BAY_MSG = `if (q.bt) { C.bayPut(q.bt, q.d); return; } if (q.bdrop) { C.bayDrop(q.bdrop); return; }`;
 // an islands object as source for a worker: a drawn map's data goes with it (the page keeps it in self.PH_MAPS)
-function islSrc(isl) { return JSON.stringify(isl && isl.map ? Object.assign({}, isl, { mapData: (global.PH_MAPS || {})[isl.map] || null }) : isl || null); }
+function islSrc(isl) {
+    const D = isl && isl.map && (global.PH_MAPS || {})[isl.map];
+    if (D && D.bay && D.bay.haw) { const b = Object.assign({}, D.bay); for (const k of ['labels', 'hb', 'hr', 'ub', 'ca', 'cb', 'credit', 'lm']) delete b[k]; return JSON.stringify(Object.assign({}, isl, { mapData: Object.assign({}, D, { bay: b }) })); }   // the workers need the ground only
+    return JSON.stringify(isl && isl.map ? Object.assign({}, isl, { mapData: (global.PH_MAPS || {})[isl.map] || null }) : isl || null); }
 // coreSrc: the core's source, for workers of other tools (the world map) that need the same heights
-const API = { Terrain, core: C, islSrc, bayBind, bayTick, BAY, BAY_MSG, coreSrc: '(' + core.toString() + ')' };
+const API = { Terrain, core: C, islSrc, bayBind, bayTick, HAW, BAY, BAY_MSG, coreSrc: '(' + core.toString() + ')' };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 else global.PHTerrain = API;
 })(typeof self !== 'undefined' ? self : this);

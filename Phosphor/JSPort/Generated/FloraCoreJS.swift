@@ -62,6 +62,7 @@ final class FloraCoreJS {
         var v3: Double = 0.0
         var scale: Double = 0.0
         var tint: Double = 0.0
+        var w: Double = 0.0
         water = lv[0.0]
         snow = lv[1.0]
         tl = lv[2.0]
@@ -73,20 +74,20 @@ final class FloraCoreJS {
         cj0 = jsRound_l(jsDiv_l(z0, cell))
         S = jsBitOr_l(seed, 0.0)
         j = 0.0
-        var _first54 = true
+        var _first64 = true
         while true {
-            if !_first54 {
+            if !_first64 {
                 j += 1
             }
-            _first54 = false
+            _first64 = false
             if !(j < n) { break }
             i = 0.0
-            var _first55 = true
+            var _first65 = true
             while true {
-                if !_first55 {
+                if !_first65 {
                     i += 1
                 }
-                _first55 = false
+                _first65 = false
                 if !(i < n) { break }
                 ci = jsAdd_l(ci0, i)
                 cj = jsAdd_l(cj0, j)
@@ -115,6 +116,13 @@ final class FloraCoreJS {
                 P[2.0] = jsMul_l(jsMul_l(jsMul_l(jsMul_l(jsMul_l(dens, gauss(h.n, 190.0, 85.0)), top), jsSub_l(1.0, sand)), jsSub_l(1.0, jsMul_l(0.8, dry))), jsSub_l(1.0, shore))
                 P[3.0] = jsMul_l(jsAdd_l(jsAdd_l(0.22, jsMul_l(0.55, forest)), jsMul_l(0.4, sand)), shore)
                 P[4.0] = jsMul_l(jsMul_l(jsMul_l(jsMul_l(0.22, jsMax_l(sand, jsMul_l(C.smooth(0.45, 0.95, dry), 0.45))), gauss(h.n, 40.0, 170.0)), jsAdd_l(0.3, jsMul_l(0.7, u(jsShr_l(ci, 2.0), jsShr_l(cj, 2.0), jsAdd_l(S, 9.0))))), jsSub_l(1.0, shore))
+                if (height[jn_haw]).truthy {
+                    w = jsMul_l(jsMul_l(jsMul_l(dens, top), jsSub_l(1.0, sand)), jsSub_l(1.0, C.smooth(1.0, 1.3, dry)))
+                    P[0.0] = jsMul_l(jsMul_l(w, C.smooth(500.0, 1100.0, h.n)), 0.8)
+                    P[1.0] = jsMul_l(jsMul_l(jsMul_l(w, jsSub_l(1.0, jsMul_l(0.7, C.smooth(700.0, 1500.0, h.n)))), jsSub_l(1.0, jsMul_l(0.8, jsMin_l(1.0, dry)))), jsSub_l(1.0, shore))
+                    P[2.0] = { P[4.0] = 0.0; return P[4.0] }()
+                    P[3.0] = jsMax_l(jsMul_l(jsMul_l(jsAdd_l(0.25, jsMul_l(0.5, forest)), shore), ((dry > 1.0) ? 0.35 : 1.0)), jsMul_l(jsMul_l(jsMul_l(dens, 0.22), jsSub_l(1.0, C.smooth(60.0, 220.0, h.n))), jsSub_l(1.0, jsMul_l(0.6, jsMin_l(1.0, dry)))))
+                }
                 sum = jsAdd_l(jsAdd_l(jsAdd_l(jsAdd_l(P[0.0], P[1.0]), P[2.0]), P[3.0]), P[4.0])
                 keep = jsMin_l(0.92, sum)
                 if (u(ci, cj, jsAdd_l(S, 3.0)) >= keep) {
@@ -176,20 +184,20 @@ final class FloraCoreJS {
         cj0 = jsRound_l(jsDiv_l(z0, cell))
         S = jsAdd_l(jsBitOr_l(seed, 0.0), 101.0)
         j = 0.0
-        var _first56 = true
+        var _first66 = true
         while true {
-            if !_first56 {
+            if !_first66 {
                 j += 1
             }
-            _first56 = false
+            _first66 = false
             if !(j < n) { break }
             i = 0.0
-            var _first57 = true
+            var _first67 = true
             while true {
-                if !_first57 {
+                if !_first67 {
                     i += 1
                 }
-                _first57 = false
+                _first67 = false
                 if !(i < n) { break }
                 ci = jsAdd_l(ci0, i)
                 cj = jsAdd_l(cj0, j)
@@ -265,6 +273,7 @@ final class FloraCoreJS {
 fileprivate let jn_bare = JSName("bare")
 fileprivate let jn_cityAt = JSName("cityAt")
 fileprivate let jn_grass = JSName("grass")
+fileprivate let jn_haw = JSName("haw")
 fileprivate let jn_map = JSName("map")
 fileprivate let jn_push = JSName("push")
 fileprivate let jn_trees = JSName("trees")
