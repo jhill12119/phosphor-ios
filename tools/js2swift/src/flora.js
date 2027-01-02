@@ -52,6 +52,7 @@ function floraCore(C) {
                  * (0.3 + 0.7 * u(ci >> 2, cj >> 2, S + 9)) * (1 - shore);
             if (height.haw) { const w = dens * top * (1 - sand) * (1 - C.smooth(1, 1.3, dry)); P[0] = w * C.smooth(500, 1100, h) * 0.8; P[1] = w * (1 - 0.7 * C.smooth(700, 1500, h)) * (1 - 0.8 * Math.min(1, dry)) * (1 - shore); P[2] = P[4] = 0;
                 P[3] = Math.max((0.25 + 0.5 * forest) * shore * (dry > 1 ? 0.35 : 1), dens * 0.22 * (1 - C.smooth(60, 220, h)) * (1 - 0.6 * Math.min(1, dry))); }   // Hawaii
+            if (height.reg) { const w = dens * (1 - sand) * top; P[0] = w * 0.22; P[1] = w * 0.6; P[2] = w * 0.18; P[3] = P[4] = 0; }   // the rest of the world: temperate woods, no palms
             let sum = P[0] + P[1] + P[2] + P[3] + P[4];
             const keep = Math.min(0.92, sum);
             if (u(ci, cj, S + 3) >= keep) continue;

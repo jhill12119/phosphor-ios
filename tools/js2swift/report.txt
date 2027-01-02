@@ -1,5 +1,5 @@
-TerrainCoreJS: src/terrain.js -> TerrainCoreJS.swift, 2760 lines; parameters typed as numbers 115, as JS values 164; inference rounds 7
-FloraCoreJS: src/flora.js -> FloraCoreJS.swift, 280 lines; parameters typed as numbers 16, as JS values 13; inference rounds 7
+TerrainCoreJS: src/terrain.js -> TerrainCoreJS.swift, 2930 lines; parameters typed as numbers 120, as JS values 178; inference rounds 7
+FloraCoreJS: src/flora.js -> FloraCoreJS.swift, 289 lines; parameters typed as numbers 16, as JS values 13; inference rounds 7
 
 Host globals, read from jsGlobal (1): ArrayBuffer 1
 

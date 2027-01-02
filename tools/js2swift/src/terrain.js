@@ -339,19 +339,38 @@ function core() {
     // loaded near the camera (the page's bayTick below, the workers get each one as it arrives: bayPut); everywhere else
     // an overview (D.bay.ov, every D.bay.os meters). Tiles that hold only open sea are not on the server (D.bay.has).
     const BT_S = 2048, BT_G = 64, BT_N = BT_G + 3, BT_G0 = BT_S / BT_G, BAYT = new Map(); let BAYM = null;
-    const bayPut = (k, a) => { BAYT.set(k, a instanceof ArrayBuffer ? { h: new Int16Array(a, 0, BT_N * BT_N), b: new Uint8Array(a, BT_N * BT_N * 2) } : a); if (a.byteLength === 796706) BAYT.set(k, { h: new Int16Array(a, 0, 515 * 515), b: new Uint8Array(a, 515 * 515 * 2), G: 512, k: 100 }); }, bayDrop = (k) => { BAYT.delete(k); };
+    const bayPut = (k, a) => { if (k[0] === 'e') { BAYT.set(k, { h: new Int16Array(a) }); return; } BAYT.set(k, a instanceof ArrayBuffer ? { h: new Int16Array(a, 0, BT_N * BT_N), b: new Uint8Array(a, BT_N * BT_N * 2) } : a); if (a.byteLength === 796706) BAYT.set(k, { h: new Int16Array(a, 0, 515 * 515), b: new Uint8Array(a, 515 * 515 * 2), G: 512, k: 100 }); }, bayDrop = (k) => { BAYT.delete(k); };
     const b64i16 = (b) => { const t = atob(b || ''), u = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; };
     function bayDecode(D) {
         const B = D.bay, ob = b64i16(B.ov), ov = new Int16Array(ob.buffer, 0, ob.length >> 1), U = b64i16(B.u), has = b64i16(B.has);
         const M = { n: D.n | 0, x0: 0, z0: 0, cells: new Map(), site: new Map(), sites: [], bay: { ov, U, has, ow: B.ow | 0, oh: B.oh | 0, os: B.os, tw: B.tw | 0, th: B.th | 0, url: B.url || 'bay/', w: B.w, h: B.h, hbS: B.hb, bw: B.bw | 0, bh: B.bh | 0,
             haw: !!B.haw, ovs: B.ovs === 1 ? 1 : 10, hg: B.hg ? b64i16(B.hg) : null, gw: B.gw | 0, gh: B.gh | 0, src: B, lm: B.lm, labels: B.labels, mapk: B.mapk, roads: B.roads, hr: B.hr, us: B.us, uw: B.uw | 0, uh: B.uh | 0, ub: B.ub } };   // the landmarks, the map's names and pictures, the roads (build.js bayx.part.js)
+        if (B.haw) M.bay.ll = B.ll || (B.reg === 'tokyo' ? [139.30, 36.00, 111320 * Math.cos(35.65 * Math.PI / 180), 110950] : [-160.35, 22.30, 111320 * Math.cos(20.7 * Math.PI / 180), 110650]);
         mapSites(M, D); BAYM = M; return M;
+    }
+    // the rest of the Earth (build.js earth.part.js): tiles of 4 degrees, a height every 30 arc seconds (E_N + 3 a side, one
+    // round the edge, the samples in the middles of their squares), key 'e<i>_<j>' from 180 W and 90 N. A tile all sea is not there
+    const E_N = 480, E_HAS = b64i16('AAAAAAAAAAAAAAAAAAD//wcAAAAAAAAA8P//f/j3sw8AAAD4//9/wAPf//MH8/P/3/8MHv7//7/+/////g/+///////////7vfz/////v/7/z88B9v////9/fPz/fwDc//////k84P//A/D/////7wwA/v8PgP//////AAD4/x8A//////8BAOD/D2D8////vwEAAP8fAPH/////BwIA/D8B8P////8fyADg/wDA/////08APgD/BwD/////PynBAfz/APz/P/8/iEEAgP+D/P//PP8hSgCAcB/A///z/Kc8EACA/4D+/4Pz3//BAAD+B/D/D8r/+RYDAPb/APyfCP7/vBEAwP8H6D8z+P/HtgYA/x8if9+A/39+EgD4fyD8b4Dy/398AOD/gfj/AcD//t8DAP4P4P8HgP//wT2Y+AcAvwMA/s8EDAjsBwD8BAD4fxMAELAfAOgBAOD/IQAIAD+AiANAgPPBAAAAfAAMAAABAIcPAMHwAIAACgAAGAcAANABAAB8BAAALAAAAB8CAAAwAAAwAAAAPFggAAAAABAAAAAACwEAAAAAAAAAAAAPABBgAD8EQAAAEA8A/P////8fAOD9f8D///////+E//////////////////////////////////////////////////////////8D'), eHas = (i, j) => { if (j < 0 || j > 44) return false; const k = j * 90 + i; return !!(E_HAS[k >> 3] & (1 << (k & 7))); };
+    const eKey = (B, x, z) => { const L = B.ll, a = (x / L[2] + L[0] + 180) / 4, b = (90 - L[1] + z / L[3]) / 4; return [Math.floor(a), Math.floor(b), a, b]; };
+    const eIn = (B, x, z) => Math.min(x, z, B.w - x, B.h - z);                          // meters inside the map's edge
+    function eBase(B, x, z) {
+        const X = x + 420 * noised(x / 1900, z / 1900, 77)[0], Z = z + 420 * noised(x / 1900 + 40, z / 1900, 78)[0];   // the squares' stairs broken up
+        const [i, j, a, b] = eKey(B, X, Z), q = BAYT.get('e' + ((i % 90) + 90) % 90 + '_' + j); if (!q) return -250;
+        const fu = (a - i) * E_N + 0.5, fv = (b - j) * E_N + 0.5, u = Math.floor(fu), v = Math.floor(fv), tu = fu - u, tv = fv - v, W = E_N + 3, h = q.h, row = (r) => { const o = r * W + u; return u < 1 || u > E_N ? h[o] * (1 - tu) + h[o + 1] * tu : cr4(h[o - 1], h[o], h[o + 1], h[o + 2], tu); };
+        let y = v < 1 || v > E_N ? row(v) * (1 - tv) + row(v + 1) * tv : cr4(row(v - 1), row(v), row(v + 1), row(v + 2), tv); if (y > 0.5) y += Math.min(6, (y - 0.5) * 4) * (1 - smooth(10, 40, y)); return y > 8 ? y + Math.min(y - 8, 400) * 0.1 * fbm(x / 1300, z / 1300, 4, 79) : y;
+    }
+    // what a node needs of it: nothing (well inside the map), else its tiles (asked for: the page's hawTick fetches them)
+    const E_WANT = new Map();
+    function eReady(B, x0, z0, size) {
+        if (!B.ll || eIn(B, x0, z0) > 3100 && eIn(B, x0 + size, z0 + size) > 3100) return true; const [i0, j0] = eKey(B, x0 - 600, z0 - 600), [i1, j1] = eKey(B, x0 + size + 600, z0 + size + 600); let ok = true;
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const u = ((i % 90) + 90) % 90, k = 'e' + u + '_' + j; if (!eHas(u, j)) continue; E_WANT.set(k, Date.now()); if (!BAYT.has(k)) ok = false; }
+        return ok;
     }
     const cr4 = (a, b, c, d, t) => b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
     function bayHas(B, i, j) { if (i < 0 || j < 0 || i >= B.tw || j >= B.th) return false; const k = j * B.tw + i; return !!(B.has[k >> 3] & (1 << (k & 7))); }
     function bayOv(B, x, z) {                                                          // the overview, bilinear
         const fu = x / B.os, fv = z / B.os, u = Math.floor(fu), v = Math.floor(fv), tu = fu - u, tv = fv - v;
-        const at = (a, b) => a < 0 || b < 0 || a >= B.ow || b >= B.oh ? -400 : B.ov[b * B.ow + a];
+        const at = (a, b) => B.ll ? B.ov[Math.max(0, Math.min(B.oh - 1, b)) * B.ow + Math.max(0, Math.min(B.ow - 1, a))] : a < 0 || b < 0 || a >= B.ow || b >= B.oh ? -400 : B.ov[b * B.ow + a];
         const h = (at(u, v) * (1 - tu) + at(u + 1, v) * tu) * (1 - tv) + (at(u, v + 1) * (1 - tu) + at(u + 1, v + 1) * tu) * tv;
         return h / B.ovs;
     }
@@ -364,6 +383,9 @@ function core() {
         HT.a = a || null; HT.S = S; HT.i = i; HT.j = j; return a;
     }
     function hawBase(M, x, z) {
+        const B = M.bay, e = B.ll ? eIn(B, x, z) : 1e9; if (e <= 0) return Math.max(-250, eBase(B, x, z)); const h = hawIn(M, x, z); if (e >= 3000) return h; const t = smooth(0, 3000, e); return h * t + Math.max(-250, eBase(B, x, z)) * (1 - t);
+    }
+    function hawIn(M, x, z) {
         const B = M.bay, q = hawTile(B, x, z); if (!q) return Math.max(-250, bayOv(B, x, z)); const a = q.h, BT_G = q.G || 64, BT_N = BT_G + 3, st = HT.S / BT_G;   // Wailea's two tiles: every 4 m, in centimeters
         const fu = (x - HT.i * HT.S) / st + 1, fv = (z - HT.j * HT.S) / st + 1, u = Math.min(BT_G, Math.floor(fu)), v = Math.min(BT_G, Math.floor(fv)), tu = fu - u, tv = fv - v;
         const row = (r) => { const o = r * BT_N + u; return cr4(a[o - 1], a[o], a[o + 1], a[o + 2], tu); };
@@ -378,8 +400,8 @@ function core() {
             d = at(0) / 127; s = at(1) / 255; f = at(2) / 255;
         }
         const pv = smooth(0.12, 0.6, u) * 0.55, low = 1 - smooth(2.2, 4.5, h);
-        out[0] = Math.max(d, low * (1 - smooth(0.15, 0.5, s)) * (1 - u) * 1.7);          // the shore: sand where there is a beach, black rock where not
-        out[1] = smooth(0.1, 0.55, s) * (1 - smooth(5, 9, h)); out[2] = f * (1 - smooth(0.04, 0.2, u)); out[3] = h < 6 ? Math.min(pv, 0) - (1 - out[1]) : pv; return out;
+        out[0] = B.src && B.src.reg ? Math.min(1, d) : Math.max(d, low * (1 - smooth(0.15, 0.5, s)) * (1 - u) * 1.7);          // the shore: sand where there is a beach, black rock where not
+        out[1] = smooth(0.1, 0.55, s) * (1 - smooth(5, 9, h)); out[2] = f * (1 - smooth(0.04, 0.2, u)); out[3] = h < 6 ? Math.min(pv, 0) - (1 - out[1]) : pv; if (B.src && B.src.reg) { const c = smooth(0.08, 0.38, u); out[3] = c > 0.3 || h >= 6 ? c : -(1 - out[1]); } return out;
     }
     function bayBase(M, x, z) {
         if (M.bay.haw) return hawBase(M, x, z);
@@ -392,7 +414,7 @@ function core() {
     // a node or patch can be built once every tile under it has come (the page keeps a ring of them round the camera)
     function bayReady(M, x0, z0, size) {
         if (M.bay.haw) {                                                                // small: the fine tiles; to 8 km: the middle ones; larger: the overview does
-            const B = M.bay, g = size > 1024, S = g ? HG_S : BT_S, p = g ? 'g' : ''; if (size > 8192) return true;
+            const B = M.bay, g = size > 1024, S = g ? HG_S : BT_S, p = g ? 'g' : ''; if (!eReady(B, x0, z0, size)) return false; if (size > 8192) return true;
             for (let j = Math.floor((z0 - 40) / S); j <= Math.floor((z0 + size + 40) / S); j++) for (let i = Math.floor((x0 - 40) / S); i <= Math.floor((x0 + size + 40) / S); i++)
                 if ((g ? hgHas(B, i, j) : bayHas(B, i, j)) && !BAYT.has(p + i + '_' + j)) return false;
             return true;
@@ -489,7 +511,7 @@ function core() {
         };
         height.cityAt = (x, z, m) => mapSiteAt(M, x, z, s, m || 0, 12);
         height.map = M;
-        if (M.bay) { height.ready = (x0, z0, size) => bayReady(M, x0, z0, size); height.bare = (x, z) => bayUrban(M.bay, x, z) > 0.22 || hawHand(M.bay, x, z) > 0.5; height.haw = M.bay.haw; }   // the towns: no woods, no palms, no grass
+        if (M.bay) { height.ready = (x0, z0, size) => bayReady(M, x0, z0, size); height.bare = (x, z) => bayUrban(M.bay, x, z) > 0.22 || hawHand(M.bay, x, z) > 0.5; height.haw = M.bay.haw; height.reg = M.bay.src && M.bay.src.reg || ''; }   // the towns: no woods, no palms, no grass
         return height;
     }
     function makeHeight(seed, isl) {
@@ -652,7 +674,7 @@ function core() {
         return { x0, z0, size, pos, nor, uv, idx, col, minY: minY - skirt, maxY, tris: nTri, surfaceTris: 2 * GRID * GRID };
     }
 
-    return { hgHas, HG_S, hash, noised, fbm, eroded, ridged, smooth, makeHeight, makeBiome, buildNode, islandCell, riverD, riverOf, rivNear, beachD, runwayD, shoreM, cityRim, cityFits, islandD, cityAt, airportO, runwayD, RWY, mapOf, MAP_R, MAP_AIR_B, ISL_CELL, CITY_H, CITY_FLAT, CITY_IN, CITY_SINK, bayPut, bayDrop, bayHas, BT_S };
+    return { eHas, E_WANT, hgHas, HG_S, hash, noised, fbm, eroded, ridged, smooth, makeHeight, makeBiome, buildNode, islandCell, riverD, riverOf, rivNear, beachD, runwayD, shoreM, cityRim, cityFits, islandD, cityAt, airportO, runwayD, RWY, mapOf, MAP_R, MAP_AIR_B, ISL_CELL, CITY_H, CITY_FLAT, CITY_IN, CITY_SINK, bayPut, bayDrop, bayHas, BT_S };
 }
 
 const C = core();
@@ -816,7 +838,7 @@ class Terrain {
 const BAY = { subs: new Set(), have: new Map(), busy: 0, R: 5600, KEEP: 8200, last: 0 };
 function bayBind(post) { BAY.subs.add(post); for (const [k, a] of BAY.have) post({ bt: k, d: a }); return () => BAY.subs.delete(post); }
 // Hawaii's two levels of tiles: the fine ones within R, the middle ones within RG (build.js hawFrame sets them)
-const HAW = { R: 5200, KEEP: 8200, RG: 34000 };
+const HAW = { R: 5200, KEEP: 8200, RG: 34000 }, EQ = { busy: 0 };
 function hawTick(B, cx, cz) {
     const now = (global.performance || Date).now(), want = [], D = (i, j, S) => Math.hypot(Math.max(i * S - cx, 0, cx - (i + 1) * S), Math.max(j * S - cz, 0, cz - (j + 1) * S));
     if (HAW.t && now - HAW.t < 50 && Math.hypot(cx - HAW.x, cz - HAW.z) < 400) return; HAW.t = now; HAW.x = cx; HAW.z = cz;
@@ -826,6 +848,12 @@ function hawTick(B, cx, cz) {
             const k = (g ? 'g' : '') + i + '_' + j; if (!has(B, i, j) || BAY.have.has(k)) continue; const d = D(i, j, S); if (d < R) want.push([d / R, k, g, i, j]);
         }
     }
+    for (const [k, t] of C.E_WANT) {                                                // the rest of the Earth: what the ground asked for
+        if (BAY.have.has(k)) continue; if (Date.now() - t > 3000) { C.E_WANT.delete(k); continue; } if (EQ.busy > 2) break; EQ.busy++; BAY.have.set(k, null);
+        fetch('earth/h/' + k.slice(1) + '.gz').then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(a => new Uint8Array(a)[0] === 31 ? new Response(new Blob([a]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer() : a).then(a => {
+            if (a.byteLength !== 466578) throw 0; BAY.have.set(k, a); C.bayPut(k, a); for (const f of BAY.subs) f({ bt: k, d: a });
+        }).catch(() => setTimeout(() => { if (!BAY.have.get(k)) BAY.have.delete(k); }, 4000)).finally(() => { EQ.busy--; });
+    }
     want.sort((a, b) => a[0] - b[0]);
     for (const [, k, g, i, j] of want) {
         if (BAY.busy >= 6) break; BAY.busy++; BAY.have.set(k, null);
@@ -834,7 +862,7 @@ function hawTick(B, cx, cz) {
         }).catch(() => { BAY.busy--; setTimeout(() => BAY.have.delete(k), 2000); });
     }
     for (const [k, a] of BAY.have) {
-        if (!a) continue; const g = k[0] === 'g', [i, j] = k.slice(g ? 1 : 0).split('_').map(Number); if (D(i, j, g ? C.HG_S : C.BT_S) < (g ? HAW.RG * 1.35 : HAW.KEEP)) continue;
+        if (!a) continue; if (k[0] === 'e') { if ([...BAY.have.keys()].filter(q => q[0] === 'e').length > 9 && Date.now() - (C.E_WANT.get(k) || 0) > 60000) { BAY.have.delete(k); C.E_WANT.delete(k); C.bayDrop(k); for (const f of BAY.subs) f({ bdrop: k }); } continue; } const g = k[0] === 'g', [i, j] = k.slice(g ? 1 : 0).split('_').map(Number); if (D(i, j, g ? C.HG_S : C.BT_S) < (g ? HAW.RG * 1.35 : HAW.KEEP)) continue;
         BAY.have.delete(k); C.bayDrop(k); for (const f of BAY.subs) f({ bdrop: k });
     }
 }
